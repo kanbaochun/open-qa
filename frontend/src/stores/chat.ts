@@ -14,13 +14,17 @@ export const useChatStore = defineStore("chat", () => {
 
   async function loadConversations() {
     const res = await chatApi.getConversations();
-    conversations.value = res.conversations;
+    conversations.value = res.conversations.sort(
+      (a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
+    );
   }
 
   async function selectConversation(id: number) {
     currentConversationId.value = id;
     const conv = await chatApi.getConversation(id);
-    messages.value = conv.messages || [];
+    messages.value = (conv.messages || []).sort(
+      (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+    );
   }
 
   async function createNewConversation() {

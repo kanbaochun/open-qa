@@ -159,11 +159,16 @@ function formatConvTime(dateStr: string) {
   const diff = now.getTime() - d.getTime();
   if (diff < 86400000) {
     return d.toLocaleTimeString("zh-CN", {
+      timeZone: "Asia/Shanghai",
       hour: "2-digit",
       minute: "2-digit",
     });
   }
-  return d.toLocaleDateString("zh-CN", { month: "short", day: "numeric" });
+  return d.toLocaleDateString("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    month: "short",
+    day: "numeric",
+  });
 }
 
 async function handleNewChat() {

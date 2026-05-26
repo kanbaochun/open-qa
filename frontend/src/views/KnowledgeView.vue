@@ -75,7 +75,7 @@ function statusTagType(status: string) {
 
 function formatDate(dateStr: string) {
   if (!dateStr) return "";
-  return new Date(dateStr).toLocaleString();
+  return new Date(dateStr).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" });
 }
 
 async function onUploaded() {

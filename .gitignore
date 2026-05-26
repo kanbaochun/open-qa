@@ -9,6 +9,7 @@ build/
 
 # Environment (keep .env.example)
 .env
+.hermes
 
 # Node / Frontend
 node_modules/

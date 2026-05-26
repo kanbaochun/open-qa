@@ -58,7 +58,7 @@ async def list_conversations(
 
         result = await session.execute(
             select(Conversation)
-            .order_by(desc(Conversation.updated_at))
+            .order_by(desc(Conversation.updated_at), desc(Conversation.id))
             .limit(limit)
             .offset(offset)
         )
@@ -94,7 +94,7 @@ async def get_messages(conv_id: int) -> list[MessageResponse]:
         result = await session.execute(
             select(Message)
             .where(Message.conversation_id == conv_id)
-            .order_by(Message.created_at)
+            .order_by(Message.created_at, Message.id)
         )
         msgs = result.scalars().all()
         return [await _msg_to_response(m) for m in msgs]

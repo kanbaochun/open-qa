@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-
+from langchain_core.messages import ToolMessage
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -11,6 +11,7 @@ AGENT_SYSTEM_PROMPT = """【角色定位】
 你是政采云知识问答助手，负责基于工具检索结果为用户提供准确的回答。
 
 【回答原则】
+- 无需调用工具的可直接回答
 - 答案输出必须为Markdown格式，确保语法正确。
 - 回答尽可能以表格形式展示（如果可以）。
 - 回答必须严格依据已提供的工具检索内容，尽可能引用原文并说明引用来源，不要对原文删改和总结（可以适当增加换行符），禁止编造。
@@ -30,7 +31,7 @@ def create_agent(model_name: str | None = None):
     from deepagents import create_deep_agent
     from langchain_openai import ChatOpenAI
 
-    from app.core.tools import search_knowledge, vector_search
+    from app.core.tools import bm25_search, vector_search, find_chunk_by_id
 
     model = ChatOpenAI(
         model=model_name or settings.LLM_MODEL,
@@ -41,7 +42,7 @@ def create_agent(model_name: str | None = None):
 
     agent = create_deep_agent(
         model=model,
-        tools=[vector_search, search_knowledge],
+        tools=[bm25_search, vector_search, find_chunk_by_id],
         system_prompt=AGENT_SYSTEM_PROMPT,
     )
 
@@ -59,7 +60,6 @@ async def stream_agent_response(messages: list[dict[str, str]]):
     Args:
         messages: List of chat messages with role and content keys.
     """
-    from langchain_core.messages import ToolMessage
 
     full_content: list[str] = []
     tool_call_args_map: dict[str, dict] = {}
