@@ -62,6 +62,7 @@ async def stream_agent_response(messages: list[dict[str, str]]):
     """
 
     full_content: list[str] = []
+    full_thinking: list[str] = []
     tool_call_args_map: dict[str, dict] = {}
 
     agent = create_agent()
@@ -114,7 +115,7 @@ async def stream_agent_response(messages: list[dict[str, str]]):
                         yield ("tool_result", {
                             "name": msg.name,
                             "args": args,
-                            "content": str(msg.content)[:500],
+                            "content": str(msg.content),
                         })
 
         elif mode == "messages":
@@ -133,4 +134,20 @@ async def stream_agent_response(messages: list[dict[str, str]]):
                 full_content.append(content)
                 yield ("token", {"content": content})
 
-    yield ("done", {"content": "".join(full_content)})
+            # Extract reasoning/thinking content from the model
+            reasoning = getattr(msg, "additional_kwargs", {}).get(
+                "reasoning_content", ""
+            )
+            if not reasoning:
+                # Also check response_metadata for some providers
+                reasoning = getattr(msg, "response_metadata", {}).get(
+                    "reasoning_content", ""
+                )
+            if reasoning and node == "model":
+                full_thinking.append(reasoning)
+                yield ("thinking", {"content": reasoning})
+
+    yield ("done", {
+        "content": "".join(full_content),
+        "thinking": "".join(full_thinking),
+    })

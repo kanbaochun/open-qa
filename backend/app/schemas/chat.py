@@ -7,6 +7,8 @@ class MessageCreate(BaseModel):
     content: str
     conversation_id: int | None = None
     role: str = "user"
+    thinking: str | None = None
+    tool_calls: list[dict] | None = None
 
 
 class MessageResponse(BaseModel):
@@ -16,6 +18,8 @@ class MessageResponse(BaseModel):
     conversation_id: int
     role: str
     content: str
+    thinking: str | None = None
+    tool_calls: list[dict] | None = None
     created_at: datetime
 
 

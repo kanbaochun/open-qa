@@ -26,6 +26,8 @@ async def _msg_to_response(msg: Message) -> MessageResponse:
         conversation_id=msg.conversation_id,
         role=msg.role,
         content=msg.content,
+        thinking=msg.thinking,
+        tool_calls=msg.tool_calls,
         created_at=msg.created_at,
     )
 
@@ -75,6 +77,8 @@ async def add_message(data: MessageCreate) -> MessageResponse:
             conversation_id=data.conversation_id,
             role=data.role,
             content=data.content,
+            thinking=data.thinking,
+            tool_calls=data.tool_calls,
         )
         session.add(msg)
         await session.flush()

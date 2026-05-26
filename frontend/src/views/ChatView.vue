@@ -24,18 +24,35 @@
 
     <!-- Chatting State -->
     <template v-else>
-      <div class="chat-messages" ref="messagesContainer">
+      <div class="chat-messages" ref="messagesContainer" @scroll="onScroll">
         <ChatMessage
           v-for="msg in messages"
           :key="msg.id"
           :message="msg"
+          :thinking="getThinking(msg.id)"
+          :tool-calls="getToolCalls(msg.id)"
         />
+        <!-- Streaming message -->
         <ChatMessage
-          v-if="isStreaming && streamingContent"
+          v-if="isStreaming && (streamingContent || streamingThinking || toolCalls.length > 0)"
           :message="{ id: 0, conversation_id: 0, role: 'assistant', content: streamingContent, created_at: '' }"
           :streaming="true"
+          :thinking="streamingThinking"
+          :tool-calls="toolCalls"
         />
       </div>
+
+      <!-- Scroll to bottom button -->
+      <button
+        v-if="userScrolledUp && isStreaming"
+        class="scroll-to-bottom"
+        @click="scrollToBottom"
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="6 9 12 15 18 9"></polyline>
+        </svg>
+        回到底部
+      </button>
 
       <ChatInput
         :disabled="isStreaming"
@@ -52,10 +69,11 @@ import { useChatStore } from "@/stores/chat";
 import { useAppStore } from "@/stores/app";
 import ChatMessage from "@/components/ChatMessage.vue";
 import ChatInput from "@/components/ChatInput.vue";
+import type { ToolCallEvent } from "@/api/chat";
 
 const chatStore = useChatStore();
 const appStore = useAppStore();
-const { messages, isStreaming, streamingContent } = storeToRefs(chatStore);
+const { messages, isStreaming, streamingContent, streamingThinking, toolCalls, messageThinkings, messageToolCalls } = storeToRefs(chatStore);
 
 const hasContent = computed(() => messages.value.length > 0 || isStreaming.value);
 
@@ -68,13 +86,50 @@ async function onSend(content: string) {
   await chatStore.sendMessage(content, useRag);
 }
 
-const messagesContainer = ref<HTMLElement | null>(null);
+function getThinking(msgId: number): string | undefined {
+  return messageThinkings.value.get(msgId);
+}
 
+function getToolCalls(msgId: number): ToolCallEvent[] | undefined {
+  return messageToolCalls.value.get(msgId);
+}
+
+const messagesContainer = ref<HTMLElement | null>(null);
+const userScrolledUp = ref(false);
+
+// 判断是否接近底部（阈值 80px）
+function isNearBottom(el: HTMLElement): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+}
+
+function onScroll() {
+  if (!messagesContainer.value) return;
+  userScrolledUp.value = !isNearBottom(messagesContainer.value);
+}
+
+function scrollToBottom() {
+  userScrolledUp.value = false;
+  if (messagesContainer.value) {
+    messagesContainer.value.scrollTop = messagesContainer.value.scrollHeight;
+  }
+}
+
+// 新增用户消息时重置滚动状态（自动跟随到底部）
 watch(
-  () => [messages.value.length, streamingContent.value],
+  () => messages.value.length,
+  (newLen, oldLen) => {
+    if (newLen > (oldLen ?? 0)) {
+      userScrolledUp.value = false;
+    }
+  }
+);
+
+// 智能滚动：只有用户未上滑时才自动跟随
+watch(
+  () => [messages.value.length, streamingContent.value, streamingThinking.value, toolCalls.value.length],
   async () => {
     await nextTick();
-    if (messagesContainer.value) {
+    if (messagesContainer.value && !userScrolledUp.value) {
       messagesContainer.value.scrollTop =
         messagesContainer.value.scrollHeight;
     }
@@ -123,8 +178,42 @@ watch(
   flex: 1;
   overflow-y: auto;
   padding: 24px 40px;
-  max-width: 800px;
+  max-width: 960px;
   width: 100%;
   margin: 0 auto;
+}
+
+/* ---- Scroll to Bottom Button ---- */
+.scroll-to-bottom {
+  position: fixed;
+  bottom: 100px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border: none;
+  border-radius: 20px;
+  background: rgba(99, 102, 241, 0.9);
+  color: #ffffff;
+  font-size: 13px;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  transition: background 0.2s, transform 0.2s;
+  z-index: 10;
+}
+
+.scroll-to-bottom:hover {
+  background: rgba(99, 102, 241, 1);
+  transform: translateX(-50%) scale(1.05);
+}
+
+.scroll-to-bottom:active {
+  transform: translateX(-50%) scale(0.98);
+}
+
+.scroll-to-bottom svg {
+  flex-shrink: 0;
 }
 </style>

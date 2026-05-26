@@ -5,6 +5,15 @@
     </div>
     <div class="message-body">
       <div class="message-role">{{ message.role === "user" ? "You" : "Assistant" }}</div>
+
+      <!-- Thinking & Tool Calls Panel (assistant only) -->
+      <ThinkingPanel
+        v-if="message.role === 'assistant' && (thinking || (toolCalls && toolCalls.length > 0))"
+        :thinking="thinking"
+        :tool-calls="toolCalls"
+        :streaming="streaming"
+      />
+
       <div v-if="message.role === 'user'" class="message-content text-content">
         {{ message.content }}
       </div>
@@ -18,6 +27,8 @@ import { computed } from "vue";
 import { UserFilled, Service } from "@element-plus/icons-vue";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
+import ThinkingPanel from "./ThinkingPanel.vue";
+import type { ToolCallEvent } from "@/api/chat";
 
 const marked = new Marked();
 
@@ -30,6 +41,8 @@ const props = defineProps<{
     created_at: string;
   };
   streaming?: boolean;
+  thinking?: string;
+  toolCalls?: ToolCallEvent[];
 }>();
 
 const renderedContent = computed(() => {
@@ -108,5 +121,24 @@ const renderedContent = computed(() => {
   padding: 2px 6px;
   border-radius: 2px;
   font-size: 13px;
+}
+
+.markdown-content :deep(table) {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 8px 0;
+  font-size: 14px;
+}
+
+.markdown-content :deep(th),
+.markdown-content :deep(td) {
+  border: 1px solid #dcdfe6;
+  padding: 8px 12px;
+  text-align: left;
+}
+
+.markdown-content :deep(th) {
+  background-color: #f5f7fa;
+  font-weight: 600;
 }
 </style>

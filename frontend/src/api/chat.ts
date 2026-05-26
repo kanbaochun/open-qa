@@ -13,6 +13,8 @@ export interface Message {
   conversation_id: number;
   role: string;
   content: string;
+  thinking?: string | null;
+  tool_calls?: ToolCallEvent[] | null;
   created_at: string;
 }
 
@@ -25,6 +27,18 @@ export interface ToolCallEvent {
   name: string;
   args: Record<string, unknown>;
   content: string;
+}
+
+export interface ThinkingEvent {
+  content: string;
+}
+
+export interface ChatStreamCallbacks {
+  onToken: (chunk: string) => void;
+  onThinking?: (event: ThinkingEvent) => void;
+  onToolResult: (event: ToolCallEvent) => void;
+  onDone: (fullText: string, fullThinking?: string) => void;
+  onError: (err: Error) => void;
 }
 
 export async function createConversation(
@@ -59,11 +73,13 @@ function parseSSEStream(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   onToken: (chunk: string) => void,
   onToolResult: (event: ToolCallEvent) => void,
-  onDone: (fullText: string) => void,
-  onError: (err: Error) => void
+  onDone: (fullText: string, fullThinking?: string) => void,
+  onError: (err: Error) => void,
+  onThinking?: (event: ThinkingEvent) => void,
 ): Promise<void> {
   const decoder = new TextDecoder();
   let fullText = "";
+  let fullThinking = "";
   let buffer = "";
 
   /** Process a single SSE event part. Returns true if the stream is done. */
@@ -91,6 +107,10 @@ function parseSSEStream(
           fullText += parsed.content || "";
           onToken(parsed.content || "");
           return false;
+        case "thinking":
+          fullThinking += parsed.content || "";
+          onThinking?.({ content: parsed.content || "" });
+          return false;
         case "tool_result":
           onToolResult({
             name: parsed.name || "unknown",
@@ -99,7 +119,7 @@ function parseSSEStream(
           });
           return false;
         case "done":
-          onDone(fullText || parsed.content || "");
+          onDone(fullText || parsed.content || "", fullThinking || parsed.thinking || "");
           return true;
         case "error":
           onError(new Error(parsed.message || "Stream error"));
@@ -140,7 +160,7 @@ function parseSSEStream(
 
       // Flush any remaining data in the buffer
       if (drainBuffer()) return;
-      onDone(fullText);
+      onDone(fullText, fullThinking);
     } catch (err) {
       drainBuffer();
       onError(err instanceof Error ? err : new Error(String(err)));
@@ -148,13 +168,6 @@ function parseSSEStream(
   }
 
   return pump();
-}
-
-export interface ChatStreamCallbacks {
-  onToken: (chunk: string) => void;
-  onToolResult: (event: ToolCallEvent) => void;
-  onDone: (fullText: string) => void;
-  onError: (err: Error) => void;
 }
 
 export async function streamChat(
@@ -182,7 +195,8 @@ export async function streamChat(
     cbs.onToken,
     cbs.onToolResult,
     cbs.onDone,
-    cbs.onError
+    cbs.onError,
+    cbs.onThinking,
   );
 }
 

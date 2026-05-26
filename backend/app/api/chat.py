@@ -111,10 +111,16 @@ async def stream_chat_endpoint(
 
     async def event_stream():
         full_response = ""
+        full_thinking = ""
+        collected_tool_calls = []
         try:
             async for event_type, data in stream_agent_response(messages):
                 if event_type == "token":
                     full_response += data.get("content", "")
+                elif event_type == "thinking":
+                    full_thinking += data.get("content", "")
+                elif event_type == "tool_result":
+                    collected_tool_calls.append(data)
                 yield _sse_event(event_type, data)
         except Exception as e:
             logger.exception("Agent stream error")
@@ -127,6 +133,8 @@ async def stream_chat_endpoint(
                     content=full_response,
                     conversation_id=conversation_id,
                     role="assistant",
+                    thinking=full_thinking or None,
+                    tool_calls=collected_tool_calls or None,
                 )
             )
 

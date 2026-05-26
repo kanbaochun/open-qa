@@ -2,15 +2,20 @@ import client from "@/api/client";
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import * as chatApi from "@/api/chat";
-import type { Conversation, Message } from "@/api/chat";
+import type { Conversation, Message, ToolCallEvent } from "@/api/chat";
 
 export const useChatStore = defineStore("chat", () => {
   const conversations = ref<Conversation[]>([]);
   const currentConversationId = ref<number | null>(null);
   const messages = ref<Message[]>([]);
   const streamingContent = ref("");
+  const streamingThinking = ref("");
   const isStreaming = ref(false);
-  const toolCalls = ref<chatApi.ToolCallEvent[]>([]);
+  const toolCalls = ref<ToolCallEvent[]>([]);
+
+  // Persisted per-message data: thinking text and tool calls
+  const messageThinkings = ref<Map<number, string>>(new Map());
+  const messageToolCalls = ref<Map<number, ToolCallEvent[]>>(new Map());
 
   async function loadConversations() {
     const res = await chatApi.getConversations();
@@ -25,6 +30,18 @@ export const useChatStore = defineStore("chat", () => {
     messages.value = (conv.messages || []).sort(
       (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
     );
+
+    // Restore persisted thinking and tool calls
+    messageThinkings.value = new Map();
+    messageToolCalls.value = new Map();
+    for (const msg of messages.value) {
+      if (msg.thinking) {
+        messageThinkings.value.set(msg.id, msg.thinking);
+      }
+      if (msg.tool_calls && msg.tool_calls.length > 0) {
+        messageToolCalls.value.set(msg.id, msg.tool_calls);
+      }
+    }
   }
 
   async function createNewConversation() {
@@ -62,6 +79,7 @@ export const useChatStore = defineStore("chat", () => {
     };
     messages.value.push(userMsg);
     streamingContent.value = "";
+    streamingThinking.value = "";
     toolCalls.value = [];
     isStreaming.value = true;
 
@@ -70,10 +88,13 @@ export const useChatStore = defineStore("chat", () => {
         onToken: (chunk: string) => {
           streamingContent.value += chunk;
         },
-        onToolResult: (event: chatApi.ToolCallEvent) => {
+        onThinking: (event: chatApi.ThinkingEvent) => {
+          streamingThinking.value += event.content;
+        },
+        onToolResult: (event: ToolCallEvent) => {
           toolCalls.value.push(event);
         },
-        onDone: (fullText: string) => {
+        onDone: (fullText: string, fullThinking?: string) => {
           const assistantMsg: Message = {
             id: Date.now() + 1,
             conversation_id: convId!,
@@ -82,7 +103,17 @@ export const useChatStore = defineStore("chat", () => {
             created_at: new Date().toISOString(),
           };
           messages.value.push(assistantMsg);
+
+          // Persist thinking and tool calls for this message
+          if (fullThinking) {
+            messageThinkings.value.set(assistantMsg.id, fullThinking);
+          }
+          if (toolCalls.value.length > 0) {
+            messageToolCalls.value.set(assistantMsg.id, [...toolCalls.value]);
+          }
+
           streamingContent.value = "";
+          streamingThinking.value = "";
           toolCalls.value = [];
           isStreaming.value = false;
 
@@ -98,6 +129,7 @@ export const useChatStore = defineStore("chat", () => {
         onError: (err: Error) => {
           isStreaming.value = false;
           streamingContent.value = "";
+          streamingThinking.value = "";
           console.error("Stream error:", err);
         },
       };
@@ -110,6 +142,7 @@ export const useChatStore = defineStore("chat", () => {
     } catch (err) {
       isStreaming.value = false;
       streamingContent.value = "";
+      streamingThinking.value = "";
       console.error("Stream error:", err);
     }
   }
@@ -129,8 +162,11 @@ export const useChatStore = defineStore("chat", () => {
     currentConversationId,
     messages,
     streamingContent,
+    streamingThinking,
     toolCalls,
     isStreaming,
+    messageThinkings,
+    messageToolCalls,
     loadConversations,
     selectConversation,
     createNewConversation,
