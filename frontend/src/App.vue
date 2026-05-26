@@ -1,0 +1,70 @@
+<template>
+  <div class="app-layout">
+    <aside class="sidebar" :class="{ collapsed: appStore.sidebarCollapsed }">
+      <Sidebar />
+    </aside>
+    <main class="main-area">
+      <router-view />
+    </main>
+  </div>
+</template>
+
+<script setup lang="ts">
+import Sidebar from "./components/Sidebar.vue";
+import { useAppStore } from "@/stores/app";
+
+const appStore = useAppStore();
+</script>
+
+<style>
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+}
+
+:root {
+  --sidebar-width: 280px;
+  --sidebar-bg: #ffffff;
+  --sidebar-text: #303133;
+  --sidebar-text-secondary: #909399;
+  --sidebar-hover: #f0f1f3;
+  --sidebar-active: #f0f1f3;
+  --sidebar-border: #e8eaed;
+}
+</style>
+
+<style scoped>
+.app-layout {
+  display: flex;
+  height: 100%;
+}
+
+.sidebar {
+  width: var(--sidebar-width);
+  min-width: var(--sidebar-width);
+  height: 100%;
+  background-color: var(--sidebar-bg);
+  border-right: 1px solid var(--sidebar-border);
+  overflow: hidden;
+  transition: width 0.2s, min-width 0.2s;
+}
+
+.sidebar.collapsed {
+  width: 0;
+  min-width: 0;
+}
+
+.main-area {
+  flex: 1;
+  height: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background-color: #ffffff;
+}
+</style>
