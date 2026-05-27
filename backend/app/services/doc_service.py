@@ -1,106 +1,168 @@
+"""Document ingestion, parsing, chunking, and deletion service."""
+
 import logging
-import tempfile
+import os
+import re
+import uuid
 from pathlib import Path
 
-import aiofiles
-from fastapi import UploadFile
+from markitdown import MarkItDown
+from sqlalchemy import delete as sa_delete, select
 
 from app.core.embedding import get_embeddings
 from app.core.vector_store import VectorStore
-from app.models import Document
 from app.models.base import async_session
+from app.models.knowledge import Document, DocumentChunk, KnowledgeBase
 from app.schemas.knowledge import DocumentResponse
 
 logger = logging.getLogger(__name__)
 
-ALLOWED_EXTENSIONS = {".pdf", ".docx", ".md", ".txt"}
-MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
+ALLOWED_EXTENSIONS = {".pdf", ".docx", ".md", ".txt", ".markdown"}
+
+UPLOAD_DIR = Path(__file__).parent.parent.parent / "uploads"
+UPLOAD_DIR.mkdir(exist_ok=True)
 
 
-def validate_file(filename: str) -> str:
+def validate_file(filename: str) -> None:
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
-        raise ValueError(f"Unsupported file type: {ext}. Allowed: {ALLOWED_EXTENSIONS}")
-    return ext
+        raise ValueError(
+            f"不支持的文件类型: {ext}，仅支持 {', '.join(ALLOWED_EXTENSIONS)}"
+        )
 
 
-async def parse_file(file: UploadFile) -> tuple[str, str]:
-    ext = Path(file.filename).suffix.lower()  # type: ignore[union-attr]
+# ── 切片策略 ────────────────────────────────────────────
 
-    with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
-        content = await file.read()
-        if len(content) > MAX_FILE_SIZE:
-            raise ValueError(f"File too large (max {MAX_FILE_SIZE // 1024 // 1024}MB)")
-        tmp.write(content)
-        tmp_path = tmp.name
-
-    try:
-        if ext == ".pdf":
-            from PyPDF2 import PdfReader
-
-            reader = PdfReader(tmp_path)
-            text = "\n\n".join(page.extract_text() or "" for page in reader.pages)
-        elif ext == ".docx":
-            from docx import Document as DocxDocument
-
-            doc = DocxDocument(tmp_path)
-            text = "\n".join(p.text for p in doc.paragraphs if p.text)
-        elif ext in (".md", ".txt"):
-            async with aiofiles.open(tmp_path, encoding="utf-8") as f:
-                text = await f.read()
-        else:
-            raise ValueError(f"Unsupported file type: {ext}")
-    finally:
-        Path(tmp_path).unlink(missing_ok=True)
-
-    return text, ext
-
-
-def split_text(
-    text: str, chunk_size: int = 500, chunk_overlap: int = 50
+def chunk_text(
+    text: str,
+    strategy: str = "fixed_length",
+    config: dict | None = None,
 ) -> list[str]:
-    paragraphs = text.split("\n\n")
-    chunks: list[str] = []
+    """Split text into chunks using the configured strategy."""
+    config = config or {}
 
-    for para in paragraphs:
-        para = para.strip()
-        if not para:
-            continue
-        if len(para) <= chunk_size:
-            chunks.append(para)
+    if strategy == "sentence":
+        return _chunk_by_sentence(text, config)
+    elif strategy == "paragraph":
+        return _chunk_by_paragraph(text, config)
+    elif strategy == "recursive":
+        return _chunk_recursive(text, config)
+    else:
+        return _chunk_fixed_length(text, config)
+
+
+def _chunk_fixed_length(text: str, config: dict) -> list[str]:
+    chunk_size = config.get("chunk_size", 500)
+    overlap = config.get("chunk_overlap", 50)
+    chunks = []
+    start = 0
+    while start < len(text):
+        end = start + chunk_size
+        chunk = text[start:end].strip()
+        if chunk:
+            chunks.append(chunk)
+        start = end - overlap
+        if start >= len(text):
+            break
+    return chunks
+
+
+def _chunk_by_sentence(text: str, config: dict) -> list[str]:
+    max_size = config.get("chunk_size", 500)
+    sentences = re.split(r"(?<=[。！？.!?])\s*", text)
+    sentences = [s.strip() for s in sentences if s.strip()]
+    chunks = []
+    current = ""
+    for s in sentences:
+        if len(current) + len(s) > max_size and current:
+            chunks.append(current.strip())
+            current = s
         else:
-            sentences = para.replace("\n", " ").split("。")
-            current = ""
-            for sentence in sentences:
-                sentence = sentence.strip() + "。"
-                if len(current) + len(sentence) <= chunk_size:
-                    current += sentence
-                else:
-                    if current:
-                        chunks.append(current.strip())
-                    current = sentence if len(sentence) <= chunk_size else sentence[:chunk_size]
-            if current.strip():
+            current = current + s if current else s
+    if current.strip():
+        chunks.append(current.strip())
+    return chunks
+
+
+def _chunk_by_paragraph(text: str, config: dict) -> list[str]:
+    max_size = config.get("chunk_size", 1000)
+    paragraphs = re.split(r"\n\s*\n", text)
+    paragraphs = [p.strip() for p in paragraphs if p.strip()]
+    chunks = []
+    current = ""
+    for p in paragraphs:
+        if len(current) + len(p) > max_size and current:
+            chunks.append(current.strip())
+            current = p
+        else:
+            current = f"{current}\n\n{p}" if current else p
+    if current.strip():
+        chunks.append(current.strip())
+    return chunks
+
+
+def _chunk_recursive(text: str, config: dict) -> list[str]:
+    chunk_size = config.get("chunk_size", 500)
+    separators = config.get("separators", ["\n\n", "\n", "。", " ", ""])
+    return _recursive_split(text, chunk_size, separators)
+
+
+def _recursive_split(text: str, chunk_size: int, separators: list[str]) -> list[str]:
+    if len(text) <= chunk_size:
+        return [text.strip()] if text.strip() else []
+    for sep in separators:
+        if sep == "":
+            return _chunk_fixed_length(text, {"chunk_size": chunk_size, "chunk_overlap": 0})
+        parts = text.split(sep)
+        if any(len(p) > chunk_size for p in parts):
+            continue
+        chunks = []
+        current = ""
+        for part in parts:
+            candidate = f"{current}{sep}{part}" if current else part
+            if len(candidate) > chunk_size and current:
                 chunks.append(current.strip())
-
-    overlapped: list[str] = []
-    for i, chunk in enumerate(chunks):
-        if i > 0:
-            prev = chunks[i - 1]
-            overlap_text = prev[-chunk_overlap:] if len(prev) > chunk_overlap else prev
-            chunk = overlap_text + chunk
-        overlapped.append(chunk)
-
-    return overlapped
+                current = part
+            else:
+                current = candidate
+        if current.strip():
+            chunks.append(current.strip())
+        return chunks
+    return _chunk_fixed_length(text, {"chunk_size": chunk_size, "chunk_overlap": 0})
 
 
-async def ingest_document(file: UploadFile) -> DocumentResponse:
-    text, ext = await parse_file(file)
+# ── 文档入库 ────────────────────────────────────────────
+
+async def ingest_document_to_kb(
+    file, kb_id: int
+) -> DocumentResponse:
+    """Save uploaded file, parse, chunk, embed, and store."""
 
     async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            raise ValueError(f"知识库 {kb_id} 不存在")
+        chunk_strategy = kb.chunk_strategy
+        chunk_config = kb.chunk_config or {}
+        collection_name = kb.collection_name
+
+    # Save file to disk
+    ext = Path(file.filename).suffix.lower()
+    saved_name = f"{uuid.uuid4().hex}{ext}"
+    save_path = str(UPLOAD_DIR / saved_name)
+
+    content = await file.read()
+    with open(save_path, "wb") as f:
+        f.write(content)
+
+    # Create document record
+    async with async_session() as session:
         doc = Document(
-            filename=file.filename,  # type: ignore[arg-type]
+            knowledge_base_id=kb_id,
+            filename=file.filename,
             file_type=ext.lstrip("."),
-            status="parsing",
+            file_path=save_path,
+            status="processing",
         )
         session.add(doc)
         await session.commit()
@@ -108,67 +170,131 @@ async def ingest_document(file: UploadFile) -> DocumentResponse:
         doc_id = doc.id
 
     try:
-        chunks = split_text(text)
+        # Parse document to text
+        md = MarkItDown()
+        result = md.convert(save_path)
+        text = result.text_content
+
+        if not text.strip():
+            async with async_session() as session:
+                doc = await session.get(Document, doc_id)
+                doc.status = "failed"
+                await session.commit()
+            raise ValueError("文档解析为空")
+
+        # Chunk text
+        chunks = chunk_text(text, strategy=chunk_strategy, config=chunk_config)
+
         if not chunks:
-            raise ValueError("No text content extracted from file")
+            async with async_session() as session:
+                doc = await session.get(Document, doc_id)
+                doc.status = "failed"
+                await session.commit()
+            raise ValueError("文档切片为空")
 
-        embeddings = await get_embeddings(chunks)
+        # Save chunks to DB
+        async with async_session() as session:
+            for idx, chunk_content in enumerate(chunks):
+                chunk = DocumentChunk(
+                    document_id=doc_id,
+                    chunk_index=idx,
+                    content=chunk_content,
+                )
+                session.add(chunk)
+            await session.commit()
+
+        # Get embeddings and store to Milvus
+        embeddings = get_embeddings(chunks)
+
         store = VectorStore()
-        store.ensure_collection()
-        store.insert(chunks, embeddings, doc_id)
+        data = []
+        for i, (emb, chunk) in enumerate(zip(embeddings, chunks)):
+            data.append({
+                "embeddings": emb,
+                "fileId": str(doc_id),
+                "fileName": file.filename,
+                "chunkId": str(i),
+                "chunk": chunk,
+            })
+        store.insert(data, collection_name=collection_name)
 
+        # Update document status
         async with async_session() as session:
             doc = await session.get(Document, doc_id)
-            if doc:
-                doc.status = "ready"
-                doc.chunk_count = len(chunks)
-                await session.commit()
-                return DocumentResponse(
-                    id=doc.id,
-                    filename=doc.filename,
-                    file_type=doc.file_type,
-                    status=doc.status,
-                    chunk_count=doc.chunk_count,
-                    created_at=doc.created_at,
-                )
+            doc.status = "completed"
+            doc.chunk_count = len(chunks)
+            await session.commit()
+            await session.refresh(doc)
+
+            return DocumentResponse.model_validate(doc)
+
     except Exception:
         async with async_session() as session:
             doc = await session.get(Document, doc_id)
             if doc:
-                doc.status = "error"
+                doc.status = "failed"
                 await session.commit()
         raise
 
 
-async def list_documents() -> list[DocumentResponse]:
-    from sqlalchemy import desc, select
+# ── 文档列表 ────────────────────────────────────────────
 
+async def list_kb_documents(kb_id: int) -> list[DocumentResponse]:
     async with async_session() as session:
         result = await session.execute(
-            select(Document).order_by(desc(Document.created_at))
+            select(Document)
+            .where(Document.knowledge_base_id == kb_id)
+            .order_by(Document.created_at.desc())
         )
         docs = result.scalars().all()
-        return [
-            DocumentResponse(
-                id=d.id,
-                filename=d.filename,
-                file_type=d.file_type,
-                status=d.status,
-                chunk_count=d.chunk_count,
-                created_at=d.created_at,
-            )
-            for d in docs
-        ]
+        return [DocumentResponse.model_validate(d) for d in docs]
 
 
-async def delete_document(doc_id: int) -> bool:
+# ── 文档删除 ────────────────────────────────────────────
+
+async def delete_document(doc_id: int, kb_id: int | None = None) -> bool:
+    """Delete a document, its chunks, and vector entries."""
     async with async_session() as session:
         doc = await session.get(Document, doc_id)
-        if doc is None:
+        if not doc:
             return False
+        if kb_id is not None and doc.knowledge_base_id != kb_id:
+            return False
+
+        # Get collection name
+        kb = await session.get(KnowledgeBase, doc.knowledge_base_id)
+        collection_name = kb.collection_name if kb else None
+
+        # Delete chunks
+        await session.execute(
+            sa_delete(DocumentChunk).where(DocumentChunk.document_id == doc_id)
+        )
+
+        # Delete vector entries
+        if collection_name:
+            try:
+                store = VectorStore()
+                store.delete_by_file_id(str(doc_id), collection_name=collection_name)
+            except Exception:
+                logger.exception("Failed to delete vectors for doc %s", doc_id)
+
+        # Delete file from disk
+        if doc.file_path and os.path.exists(doc.file_path):
+            os.remove(doc.file_path)
+
         await session.delete(doc)
         await session.commit()
 
-    store = VectorStore()
-    store.delete_by_doc(doc_id)
     return True
+
+
+# ── 向后兼容 ────────────────────────────────────────────
+
+async def list_documents() -> list[DocumentResponse]:
+    """List all documents (backward compat)."""
+    async with async_session() as session:
+        result = await session.execute(
+            select(Document).order_by(Document.created_at.desc())
+        )
+        docs = result.scalars().all()
+        return [DocumentResponse.model_validate(d) for d in docs]

@@ -1,13 +1,29 @@
 import logging
+import os
+import uuid
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.core.security import get_current_user
-from app.schemas.knowledge import DocumentListResponse
+from app.models.base import async_session
+from app.models.knowledge import Document, DocumentChunk, KnowledgeBase
+from app.schemas.knowledge import (
+    ChunkConfigUpdate,
+    ChunkListResponse,
+    ChunkResponse,
+    DocumentListResponse,
+    DocumentResponse,
+    KnowledgeBaseCreate,
+    KnowledgeBaseResponse,
+)
 from app.services.doc_service import (
     delete_document,
-    ingest_document,
-    list_documents,
+    ingest_document_to_kb,
+    list_kb_documents,
     validate_file,
 )
 
@@ -15,11 +31,179 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
 
+UPLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "uploads")
+os.makedirs(UPLOAD_DIR, exist_ok=True)
 
-@router.post("/documents")
-async def upload_document(
-    file: UploadFile = File(...), user: dict = Depends(get_current_user)
+
+# ── 知识库 CRUD ────────────────────────────────────────
+
+@router.post("/bases", response_model=KnowledgeBaseResponse)
+async def create_knowledge_base(
+    body: KnowledgeBaseCreate, user: dict = Depends(get_current_user)
 ):
+    async with async_session() as session:
+        # Check for duplicate name
+        existing = await session.execute(
+            select(KnowledgeBase).where(KnowledgeBase.name == body.name)
+        )
+        if existing.scalar_one_or_none():
+            raise HTTPException(status_code=400, detail="知识库名称已存在")
+
+        kb = KnowledgeBase(
+            name=body.name,
+            description=body.description,
+            collection_name=f"kb_{uuid.uuid4().hex[:12]}",
+            chunk_strategy="fixed_length",
+            chunk_config={"chunk_size": 500, "chunk_overlap": 50},
+        )
+        session.add(kb)
+        await session.commit()
+        await session.refresh(kb)
+
+        return KnowledgeBaseResponse(
+            id=kb.id,
+            name=kb.name,
+            description=kb.description,
+            collection_name=kb.collection_name,
+            chunk_strategy=kb.chunk_strategy,
+            chunk_config=kb.chunk_config,
+            created_at=kb.created_at,
+            updated_at=kb.updated_at,
+            document_count=0,
+        )
+
+
+@router.get("/bases", response_model=list[KnowledgeBaseResponse])
+async def list_knowledge_bases(user: dict = Depends(get_current_user)):
+    async with async_session() as session:
+        result = await session.execute(
+            select(
+                KnowledgeBase,
+                func.count(Document.id).label("doc_count"),
+            )
+            .outerjoin(Document, Document.knowledge_base_id == KnowledgeBase.id)
+            .group_by(KnowledgeBase.id)
+            .order_by(KnowledgeBase.created_at.desc())
+        )
+        rows = result.all()
+        return [
+            KnowledgeBaseResponse(
+                id=kb.id,
+                name=kb.name,
+                description=kb.description,
+                collection_name=kb.collection_name,
+                chunk_strategy=kb.chunk_strategy,
+                chunk_config=kb.chunk_config or {},
+                created_at=kb.created_at,
+                updated_at=kb.updated_at,
+                document_count=doc_count,
+            )
+            for kb, doc_count in rows
+        ]
+
+
+@router.get("/bases/{kb_id}", response_model=KnowledgeBaseResponse)
+async def get_knowledge_base(kb_id: int, user: dict = Depends(get_current_user)):
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+
+        doc_count_result = await session.execute(
+            select(func.count(Document.id)).where(Document.knowledge_base_id == kb_id)
+        )
+        doc_count = doc_count_result.scalar() or 0
+
+        return KnowledgeBaseResponse(
+            id=kb.id,
+            name=kb.name,
+            description=kb.description,
+            collection_name=kb.collection_name,
+            chunk_strategy=kb.chunk_strategy,
+            chunk_config=kb.chunk_config or {},
+            created_at=kb.created_at,
+            updated_at=kb.updated_at,
+            document_count=doc_count,
+        )
+
+
+@router.delete("/bases/{kb_id}")
+async def delete_knowledge_base(kb_id: int, user: dict = Depends(get_current_user)):
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+
+        # Delete associated document files from disk
+        docs_result = await session.execute(
+            select(Document).where(Document.knowledge_base_id == kb_id)
+        )
+        docs = docs_result.scalars().all()
+        for doc in docs:
+            if doc.file_path and os.path.exists(doc.file_path):
+                os.remove(doc.file_path)
+            # Delete chunks
+            await session.execute(
+                DocumentChunk.__table__.delete().where(
+                    DocumentChunk.document_id == doc.id
+                )
+            )
+            await session.delete(doc)
+
+        await session.delete(kb)
+        await session.commit()
+
+    return {"detail": "deleted"}
+
+
+@router.put("/bases/{kb_id}/chunk-config", response_model=KnowledgeBaseResponse)
+async def update_chunk_config(
+    kb_id: int,
+    body: ChunkConfigUpdate,
+    user: dict = Depends(get_current_user),
+):
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+
+        kb.chunk_strategy = body.chunk_strategy
+        kb.chunk_config = body.chunk_config
+        kb.updated_at = func.now()
+        await session.commit()
+        await session.refresh(kb)
+
+        doc_count_result = await session.execute(
+            select(func.count(Document.id)).where(Document.knowledge_base_id == kb_id)
+        )
+        doc_count = doc_count_result.scalar() or 0
+
+        return KnowledgeBaseResponse(
+            id=kb.id,
+            name=kb.name,
+            description=kb.description,
+            collection_name=kb.collection_name,
+            chunk_strategy=kb.chunk_strategy,
+            chunk_config=kb.chunk_config or {},
+            created_at=kb.created_at,
+            updated_at=kb.updated_at,
+            document_count=doc_count,
+        )
+
+
+# ── 文档管理 ────────────────────────────────────────────
+
+@router.post("/bases/{kb_id}/documents")
+async def upload_document(
+    kb_id: int,
+    file: UploadFile = File(...),
+    user: dict = Depends(get_current_user),
+):
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+
     if not file.filename:
         raise HTTPException(status_code=400, detail="No file provided")
 
@@ -29,7 +213,7 @@ async def upload_document(
         raise HTTPException(status_code=400, detail=str(e))
 
     try:
-        doc = await ingest_document(file)
+        doc = await ingest_document_to_kb(file, kb_id)
         return doc
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -38,36 +222,98 @@ async def upload_document(
         raise HTTPException(status_code=500, detail=f"Ingestion failed: {e}")
 
 
-@router.get("/documents", response_model=DocumentListResponse)
-async def get_documents(user: dict = Depends(get_current_user)):
-    docs = await list_documents()
+@router.get("/bases/{kb_id}/documents", response_model=DocumentListResponse)
+async def get_kb_documents(kb_id: int, user: dict = Depends(get_current_user)):
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+
+    docs = await list_kb_documents(kb_id)
     return DocumentListResponse(documents=docs, total=len(docs))
 
 
-@router.get("/documents/{doc_id}")
-async def get_document(doc_id: int, user: dict = Depends(get_current_user)):
-    docs = await list_documents()
-    for doc in docs:
-        if doc.id == doc_id:
-            return doc
-    raise HTTPException(status_code=404, detail="Document not found")
-
-
-@router.delete("/documents/{doc_id}")
-async def remove_document(
-    doc_id: int, user: dict = Depends(get_current_user)
+@router.delete("/bases/{kb_id}/documents/{doc_id}")
+async def delete_kb_document(
+    kb_id: int, doc_id: int, user: dict = Depends(get_current_user)
 ):
     try:
-        deleted = await delete_document(doc_id)
+        deleted = await delete_document(doc_id, kb_id)
         if not deleted:
-            raise HTTPException(status_code=404, detail="Document not found")
+            raise HTTPException(status_code=404, detail="文档不存在")
     except Exception as e:
         logger.exception("Document deletion failed")
         raise HTTPException(status_code=500, detail=str(e))
     return {"detail": "deleted"}
 
 
+@router.get("/bases/{kb_id}/documents/{doc_id}/preview")
+async def preview_document(
+    kb_id: int, doc_id: int, user: dict = Depends(get_current_user)
+):
+    async with async_session() as session:
+        doc = await session.get(Document, doc_id)
+        if not doc or doc.knowledge_base_id != kb_id:
+            raise HTTPException(status_code=404, detail="文档不存在")
+
+    if not os.path.exists(doc.file_path):
+        raise HTTPException(status_code=404, detail="文件未找到")
+
+    return FileResponse(
+        doc.file_path,
+        filename=doc.filename,
+        media_type="application/octet-stream",
+    )
+
+
+@router.get("/bases/{kb_id}/documents/{doc_id}/download")
+async def download_document(
+    kb_id: int, doc_id: int, user: dict = Depends(get_current_user)
+):
+    async with async_session() as session:
+        doc = await session.get(Document, doc_id)
+        if not doc or doc.knowledge_base_id != kb_id:
+            raise HTTPException(status_code=404, detail="文档不存在")
+
+    if not os.path.exists(doc.file_path):
+        raise HTTPException(status_code=404, detail="文件未找到")
+
+    return FileResponse(
+        doc.file_path,
+        filename=doc.filename,
+        media_type="application/octet-stream",
+    )
+
+
+# ── 切片详情 ────────────────────────────────────────────
+
+@router.get("/documents/{doc_id}/chunks", response_model=ChunkListResponse)
+async def get_document_chunks(
+    doc_id: int, user: dict = Depends(get_current_user)
+):
+    async with async_session() as session:
+        doc = await session.get(Document, doc_id)
+        if not doc:
+            raise HTTPException(status_code=404, detail="文档不存在")
+
+        result = await session.execute(
+            select(DocumentChunk)
+            .where(DocumentChunk.document_id == doc_id)
+            .order_by(DocumentChunk.chunk_index.asc())
+        )
+        chunks = result.scalars().all()
+
+        return ChunkListResponse(
+            chunks=[ChunkResponse.model_validate(c) for c in chunks],
+            total=len(chunks),
+        )
+
+
 @router.get("/health")
 async def knowledge_health(user: dict = Depends(get_current_user)):
-    docs = await list_documents()
-    return {"status": "ok", "document_count": len(docs)}
+    async with async_session() as session:
+        result = await session.execute(select(func.count(KnowledgeBase.id)))
+        kb_count = result.scalar() or 0
+        doc_result = await session.execute(select(func.count(Document.id)))
+        doc_count = doc_result.scalar() or 0
+    return {"status": "ok", "knowledge_base_count": kb_count, "document_count": doc_count}

@@ -38,7 +38,7 @@ BACKEND_PID=$!
 echo "[4/4] 启动前端 (http://localhost:5173)..."
 cd "$FRONTEND_DIR"
 npm install --silent 2>/dev/null
-npm run dev &
+npm run dev -- --host 0.0.0.0 &
 FRONTEND_PID=$!
 
 echo ""

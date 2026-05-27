@@ -11,9 +11,19 @@ const routes: RouteRecordRaw[] = [
     component: () => import("@/views/ChatView.vue"),
   },
   {
+    path: "/skills",
+    name: "skills",
+    component: () => import("@/views/SkillView.vue"),
+  },
+  {
     path: "/knowledge",
     name: "knowledge",
     component: () => import("@/views/KnowledgeView.vue"),
+  },
+  {
+    path: "/knowledge/:id",
+    name: "knowledge-detail",
+    component: () => import("@/views/KnowledgeDetailView.vue"),
   },
 ];
 

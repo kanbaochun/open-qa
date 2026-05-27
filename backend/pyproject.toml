@@ -20,6 +20,7 @@ dependencies = [
     "deepagents>=0.5.4",
     "langchain-openai>=0.3.0",
     "langchain-core>=0.3.0",
+    "markitdown>=0.0.1a3",
 ]
 
 [project.optional-dependencies]

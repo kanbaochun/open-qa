@@ -14,7 +14,7 @@ from app.models.base import Base
 
 # Import all models so Base.metadata is complete
 from app.models.chat import Conversation, Message  # noqa: F401
-from app.models.knowledge import Document  # noqa: F401
+from app.models.knowledge import Document, DocumentChunk, KnowledgeBase  # noqa: F401
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.DB_URL)

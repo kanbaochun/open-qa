@@ -22,54 +22,29 @@
 
     <div class="sidebar-divider" />
 
-    <!-- Skills Section -->
+    <!-- Skills Navigation -->
     <div class="section">
-      <div class="section-header" @click="appStore.toggleSkills()">
-        <span class="section-title">技能</span>
-        <div class="section-actions">
-          <el-icon class="section-toggle" :class="{ rotated: !appStore.skillsExpanded }">
-            <ArrowDown />
-          </el-icon>
-        </div>
-      </div>
-      <div v-show="appStore.skillsExpanded" class="section-items">
-        <div
-          v-for="skill in appStore.skills"
-          :key="skill.id"
-          class="section-item"
-          :class="{ active: currentSkill === skill.id }"
-          @click="handleSkillClick(skill.id)"
-        >
-          <el-icon class="item-icon"><component :is="skillIcons[skill.icon]" /></el-icon>
-          <span>{{ skill.name }}</span>
-        </div>
+      <div
+        class="nav-item"
+        :class="{ active: route.path === '/skills' }"
+        @click="handleSkillsClick"
+      >
+        <el-icon class="item-icon"><DataAnalysis /></el-icon>
+        <span>技能</span>
       </div>
     </div>
 
     <div class="sidebar-divider" />
 
-    <!-- Knowledge Base Section -->
+    <!-- Knowledge Base Navigation -->
     <div class="section">
-      <div class="section-header" @click="appStore.toggleKnowledge()">
-        <span class="section-title">知识库管理</span>
-        <div class="section-actions">
-          <el-icon class="section-toggle" :class="{ rotated: !appStore.knowledgeExpanded }">
-            <ArrowDown />
-          </el-icon>
-        </div>
-      </div>
-      <div v-show="appStore.knowledgeExpanded" class="section-items">
-        <div
-          v-for="kb in appStore.knowledgeBases"
-          :key="kb.id"
-          class="section-item"
-          :class="{ active: currentKb === kb.id }"
-          @click="handleKbClick(kb.id)"
-        >
-          <el-icon class="item-icon"><FolderOpened /></el-icon>
-          <span>{{ kb.name }}</span>
-          <el-tag size="small" class="doc-count">{{ kb.docCount }}个文档</el-tag>
-        </div>
+      <div
+        class="nav-item"
+        :class="{ active: route.path.startsWith('/knowledge') }"
+        @click="router.push('/knowledge')"
+      >
+        <el-icon class="item-icon"><FolderOpened /></el-icon>
+        <span>知识库管理</span>
       </div>
     </div>
 
@@ -117,25 +92,19 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onMounted } from "vue";
 import { useRouter, useRoute } from "vue-router";
 import {
-  ArrowDown,
   ChatDotRound,
   ChatLineSquare,
   DataAnalysis,
   Delete,
-  Document,
   Fold,
   FolderOpened,
   Setting,
   UserFilled,
 } from "@element-plus/icons-vue";
 
-const skillIcons: Record<string, any> = {
-  DataAnalysis,
-  Document,
-};
 import { useAppStore } from "@/stores/app";
 import { useChatStore } from "@/stores/chat";
 import { ElMessageBox } from "element-plus";
@@ -144,9 +113,6 @@ const router = useRouter();
 const route = useRoute();
 const appStore = useAppStore();
 const chatStore = useChatStore();
-
-const currentSkill = ref<string | null>(null);
-const currentKb = ref<string | null>(null);
 
 onMounted(() => {
   chatStore.loadConversations();
@@ -172,8 +138,6 @@ function formatConvTime(dateStr: string) {
 }
 
 async function handleNewChat() {
-  currentSkill.value = null;
-  currentKb.value = null;
   appStore.setMode("chat");
   await chatStore.createNewConversation();
   if (route.path !== "/chat") {
@@ -181,30 +145,18 @@ async function handleNewChat() {
   }
 }
 
-function handleSkillClick(skillId: string) {
-  currentSkill.value = skillId;
-  currentKb.value = null;
-  if (skillId === "biz-query") {
-    appStore.setMode("chat");
-  } else if (skillId === "policy-qa") {
-    appStore.setMode("rag");
-  }
-  if (route.path !== "/chat") {
-    router.push("/chat");
-  }
-}
-
-function handleKbClick(kbId: string) {
-  currentKb.value = kbId;
-  currentSkill.value = null;
-  appStore.setMode("rag");
-  if (route.path !== "/chat") {
-    router.push("/chat");
+function handleSkillsClick() {
+  appStore.setMode("chat");
+  if (route.path !== "/skills") {
+    router.push("/skills");
   }
 }
 
 async function handleSelectConversation(id: number) {
   await chatStore.selectConversation(id);
+  if (route.path !== "/chat") {
+    router.push("/chat");
+  }
 }
 
 async function handleDeleteConversation(id: number) {
@@ -278,12 +230,16 @@ async function handleDeleteConversation(id: number) {
 .section {
   padding: 4px 0;
 }
-.section-header {
+.section-header,
+.nav-item {
   display: flex;
   align-items: center;
+  cursor: pointer;
+}
+
+.section-header {
   justify-content: space-between;
   padding: 8px 16px;
-  cursor: pointer;
   font-size: 12px;
   color: var(--sidebar-text-secondary);
   text-transform: uppercase;
@@ -295,48 +251,24 @@ async function handleDeleteConversation(id: number) {
 .section-title {
   font-weight: 500;
 }
-.section-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.section-toggle {
-  transition: transform 0.2s;
-  font-size: 12px;
-}
-.section-toggle.rotated {
-  transform: rotate(-90deg);
-}
-.section-items {
-  padding: 0 8px;
-}
-.section-item {
-  display: flex;
-  align-items: center;
+.nav-item {
+  margin: 0 8px;
   padding: 8px 12px;
   border-radius: 8px;
-  cursor: pointer;
   font-size: 13px;
   gap: 8px;
   transition: background 0.15s;
 }
-.section-item:hover {
+.nav-item:hover {
   background: var(--sidebar-hover);
 }
-.section-item.active {
+.nav-item.active {
   background: rgba(99, 102, 241, 0.08);
   color: #6366f1;
 }
 .item-icon {
   font-size: 16px;
   flex-shrink: 0;
-}
-.doc-count {
-  margin-left: auto;
-  font-size: 11px;
-  background: rgba(99, 102, 241, 0.08);
-  color: #6366f1;
-  border: none;
 }
 
 /* History */

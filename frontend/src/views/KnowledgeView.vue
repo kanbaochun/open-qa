@@ -1,115 +1,256 @@
 <template>
-  <div class="knowledge-view">
-    <div class="knowledge-header">
-      <h2>Knowledge Base Management</h2>
+  <div class="knowledge-page">
+    <header class="page-header">
+      <div>
+        <h1>知识库管理</h1>
+        <p>管理用于检索增强生成的文档集合。</p>
+      </div>
+      <div class="header-actions">
+        <el-input
+          v-model="searchKeyword"
+          placeholder="搜索名称或描述"
+          :prefix-icon="Search"
+          clearable
+        />
+        <el-button type="primary" :icon="Plus" @click="showCreateDialog = true">
+          新建知识库
+        </el-button>
+      </div>
+    </header>
+
+    <div v-if="store.kbLoading" class="loading-state">
+      <el-icon :size="24" class="is-loading"><Loading /></el-icon>
+      <span>加载中...</span>
     </div>
 
-    <DocUpload @uploaded="onUploaded" />
+    <div v-else-if="filteredKnowledgeBases.length === 0" class="empty-state">
+      <el-icon :size="52" color="#c0c4cc"><Folder /></el-icon>
+      <h2>{{ searchKeyword ? "没有找到匹配的知识库" : "还没有知识库" }}</h2>
+      <p>
+        {{
+          searchKeyword
+            ? "尝试更换关键词或清空搜索条件"
+            : "创建知识库后即可上传文档并用于问答检索"
+        }}
+      </p>
+      <el-button v-if="searchKeyword" text type="primary" @click="searchKeyword = ''">
+        清空搜索
+      </el-button>
+      <el-button v-else type="primary" :icon="Plus" @click="showCreateDialog = true">
+        新建知识库
+      </el-button>
+    </div>
 
-    <el-table :data="documents" style="width: 100%; margin-top: 20px" v-loading="loading">
-      <el-table-column prop="filename" label="Filename" min-width="200" />
-      <el-table-column prop="file_type" label="Type" width="100" />
-      <el-table-column label="Status" width="120">
-        <template #default="{ row }">
-          <el-tag
-            :type="statusTagType(row.status)"
-            size="small"
-          >
-            {{ row.status }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column prop="chunk_count" label="Chunks" width="100" />
-      <el-table-column prop="created_at" label="Created" width="180">
-        <template #default="{ row }">
-          {{ formatDate(row.created_at) }}
-        </template>
-      </el-table-column>
-      <el-table-column label="Actions" width="100" fixed="right">
-        <template #default="{ row }">
-          <el-button
-            type="danger"
-            :icon="Delete"
-            circle
-            size="small"
-            @click="handleDelete(row.id)"
+    <div v-else class="kb-grid">
+      <KnowledgeCard
+        v-for="kb in filteredKnowledgeBases"
+        :key="kb.id"
+        :kb="kb"
+        @click="router.push(`/knowledge/${kb.id}`)"
+        @delete="handleDelete(kb)"
+      />
+    </div>
+
+    <!-- 新建知识库对话框 -->
+    <el-dialog v-model="showCreateDialog" title="新建知识库" width="480px">
+      <el-form :model="createForm" label-width="80px">
+        <el-form-item label="名称">
+          <el-input
+            v-model="createForm.name"
+            placeholder="请输入知识库名称"
+            maxlength="200"
           />
-        </template>
-      </el-table-column>
-    </el-table>
-
-    <el-empty v-if="!loading && documents.length === 0" description="No documents yet" />
+        </el-form-item>
+        <el-form-item label="描述">
+          <el-input
+            v-model="createForm.description"
+            type="textarea"
+            :rows="3"
+            placeholder="可选：输入知识库描述"
+            maxlength="500"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="showCreateDialog = false">取消</el-button>
+        <el-button
+          type="primary"
+          :disabled="!createForm.name.trim()"
+          :loading="creating"
+          @click="handleCreate"
+        >
+          创建
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
-import { storeToRefs } from "pinia";
-import { Delete } from "@element-plus/icons-vue";
-import { ElMessageBox } from "element-plus";
+import { ref, computed, onMounted } from "vue";
+import { useRouter } from "vue-router";
+import { ElMessageBox, ElMessage } from "element-plus";
+import {
+  Plus,
+  Loading,
+  Folder,
+  Search,
+} from "@element-plus/icons-vue";
 import { useKnowledgeStore } from "@/stores/knowledge";
-import DocUpload from "@/components/DocUpload.vue";
+import KnowledgeCard from "@/components/KnowledgeCard.vue";
+import type { KnowledgeBaseItem } from "@/api/knowledge";
 
-const knowledgeStore = useKnowledgeStore();
-const { documents } = storeToRefs(knowledgeStore);
-const loading = ref(false);
+const router = useRouter();
+const store = useKnowledgeStore();
 
-onMounted(async () => {
-  loading.value = true;
-  await knowledgeStore.loadDocuments();
-  loading.value = false;
+const showCreateDialog = ref(false);
+const creating = ref(false);
+const createForm = ref({ name: "", description: "" });
+const searchKeyword = ref("");
+
+const filteredKnowledgeBases = computed(() => {
+  const kw = searchKeyword.value.trim().toLowerCase();
+  if (!kw) return store.knowledgeBases;
+  return store.knowledgeBases.filter(
+    (kb) =>
+      kb.name.toLowerCase().includes(kw) ||
+      (kb.description || "").toLowerCase().includes(kw)
+  );
 });
 
-function statusTagType(status: string) {
-  switch (status) {
-    case "ready":
-      return "success";
-    case "error":
-      return "danger";
-    case "parsing":
-      return "warning";
-    default:
-      return "info";
+onMounted(() => {
+  store.loadKnowledgeBases();
+});
+
+async function handleCreate() {
+  if (!createForm.value.name.trim()) return;
+  creating.value = true;
+  try {
+    await store.createKnowledgeBase(
+      createForm.value.name.trim(),
+      createForm.value.description.trim()
+    );
+    ElMessage.success("知识库创建成功");
+    showCreateDialog.value = false;
+    createForm.value = { name: "", description: "" };
+  } catch (e) {
+    ElMessage.error("创建失败");
+  } finally {
+    creating.value = false;
   }
 }
 
-function formatDate(dateStr: string) {
-  if (!dateStr) return "";
-  return new Date(dateStr).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" });
-}
-
-async function onUploaded() {
-  loading.value = true;
-  await knowledgeStore.loadDocuments();
-  loading.value = false;
-}
-
-async function handleDelete(id: number) {
+async function handleDelete(kb: KnowledgeBaseItem) {
   try {
-    await ElMessageBox.confirm("Delete this document?", "Confirm", {
-      type: "warning",
-    });
-    await knowledgeStore.removeDocument(id);
+    await ElMessageBox.confirm(
+      `确定要删除知识库"${kb.name}"吗？该知识库下的所有文档和切片数据将被一并删除。`,
+      "确认删除",
+      { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" }
+    );
+    await store.deleteKnowledgeBase(kb.id);
+    ElMessage.success("删除成功");
   } catch {
     // cancelled
   }
 }
+
 </script>
 
 <style scoped>
-.knowledge-view {
-  padding: 24px;
+.knowledge-page {
+  padding: 32px;
+  width: 100%;
   height: 100%;
+  box-sizing: border-box;
   overflow-y: auto;
+  background: #f7f8fa;
 }
 
-.knowledge-header {
+.page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
   margin-bottom: 20px;
 }
 
-.knowledge-header h2 {
+.page-header h1 {
   margin: 0;
-  font-size: 20px;
-  color: #303133;
+  color: #1f2937;
+  font-size: 24px;
+  font-weight: 600;
+}
+
+.page-header p {
+  margin: 8px 0 0;
+  color: #6b7280;
+  font-size: 14px;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 12px;
+}
+
+.header-actions .el-input {
+  width: 320px;
+}
+
+.kb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  justify-content: start;
+  gap: 20px;
+}
+
+.loading-state,
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 300px;
+  gap: 12px;
+  color: #909399;
+  border: 1px dashed #d8dde6;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.empty-state h2 {
+  margin: 0;
+  color: #1f2937;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.empty-state p {
+  margin: 0;
+  color: #6b7280;
+  font-size: 14px;
+}
+
+@media (max-width: 768px) {
+  .knowledge-page {
+    padding: 16px;
+  }
+
+  .page-header {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .header-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .header-actions .el-input,
+  .header-actions .el-button {
+    width: 100%;
+  }
+
 }
 </style>

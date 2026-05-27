@@ -3,10 +3,42 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 
 
+# ── 知识库 ──────────────────────────────────────────────
+
+class KnowledgeBaseCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    description: str = ""
+
+
+class ChunkConfigUpdate(BaseModel):
+    chunk_strategy: str = Field(
+        ...,
+        pattern="^(fixed_length|sentence|paragraph|recursive)$",
+    )
+    chunk_config: dict
+
+
+class KnowledgeBaseResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    description: str
+    collection_name: str
+    chunk_strategy: str
+    chunk_config: dict
+    created_at: datetime
+    updated_at: datetime
+    document_count: int = 0
+
+
+# ── 文档 ────────────────────────────────────────────────
+
 class DocumentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    knowledge_base_id: int
     filename: str
     file_type: str
     status: str
@@ -18,6 +50,25 @@ class DocumentListResponse(BaseModel):
     documents: list[DocumentResponse]
     total: int
 
+
+# ── 文档切片 ────────────────────────────────────────────
+
+class ChunkResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    document_id: int
+    chunk_index: int
+    content: str
+    created_at: datetime
+
+
+class ChunkListResponse(BaseModel):
+    chunks: list[ChunkResponse]
+    total: int
+
+
+# ── RAG ─────────────────────────────────────────────────
 
 class RagQueryRequest(BaseModel):
     question: str

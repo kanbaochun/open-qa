@@ -1,7 +1,22 @@
 import client from "./client";
 
+// ── Types ──────────────────────────────────────────────
+
+export interface KnowledgeBaseItem {
+  id: number;
+  name: string;
+  description: string;
+  collection_name: string;
+  chunk_strategy: string;
+  chunk_config: Record<string, any>;
+  created_at: string;
+  updated_at: string;
+  document_count: number;
+}
+
 export interface DocumentItem {
   id: number;
+  knowledge_base_id: number;
   filename: string;
   file_type: string;
   status: string;
@@ -14,11 +29,70 @@ export interface DocumentListResponse {
   total: number;
 }
 
-export async function uploadDocument(file: File): Promise<DocumentItem> {
+export interface ChunkItem {
+  id: number;
+  document_id: number;
+  chunk_index: number;
+  content: string;
+  created_at: string;
+}
+
+export interface ChunkListResponse {
+  chunks: ChunkItem[];
+  total: number;
+}
+
+// ── 知识库 CRUD ────────────────────────────────────────
+
+export async function createKnowledgeBase(
+  name: string,
+  description: string = ""
+): Promise<KnowledgeBaseItem> {
+  const res = await client.post<KnowledgeBaseItem>("/knowledge/bases", {
+    name,
+    description,
+  });
+  return res.data;
+}
+
+export async function getKnowledgeBases(): Promise<KnowledgeBaseItem[]> {
+  const res = await client.get<KnowledgeBaseItem[]>("/knowledge/bases");
+  return res.data;
+}
+
+export async function getKnowledgeBase(
+  id: number
+): Promise<KnowledgeBaseItem> {
+  const res = await client.get<KnowledgeBaseItem>(`/knowledge/bases/${id}`);
+  return res.data;
+}
+
+export async function deleteKnowledgeBase(id: number): Promise<void> {
+  await client.delete(`/knowledge/bases/${id}`);
+}
+
+export async function updateChunkConfig(
+  id: number,
+  chunk_strategy: string,
+  chunk_config: Record<string, any>
+): Promise<KnowledgeBaseItem> {
+  const res = await client.put<KnowledgeBaseItem>(
+    `/knowledge/bases/${id}/chunk-config`,
+    { chunk_strategy, chunk_config }
+  );
+  return res.data;
+}
+
+// ── 文档管理 ────────────────────────────────────────────
+
+export async function uploadDocument(
+  kbId: number,
+  file: File
+): Promise<DocumentItem> {
   const formData = new FormData();
   formData.append("file", file);
   const res = await client.post<DocumentItem>(
-    "/knowledge/documents",
+    `/knowledge/bases/${kbId}/documents`,
     formData,
     {
       headers: { "Content-Type": "multipart/form-data" },
@@ -27,26 +101,52 @@ export async function uploadDocument(file: File): Promise<DocumentItem> {
   return res.data;
 }
 
-export async function getDocuments(): Promise<DocumentListResponse> {
-  const res = await client.get<DocumentListResponse>("/knowledge/documents");
+export async function getKbDocuments(
+  kbId: number
+): Promise<DocumentListResponse> {
+  const res = await client.get<DocumentListResponse>(
+    `/knowledge/bases/${kbId}/documents`
+  );
   return res.data;
 }
 
-export async function getDocument(id: number): Promise<DocumentItem> {
-  const res = await client.get<DocumentItem>(`/knowledge/documents/${id}`);
+export async function deleteKbDocument(
+  kbId: number,
+  docId: number
+): Promise<void> {
+  await client.delete(`/knowledge/bases/${kbId}/documents/${docId}`);
+}
+
+export async function getDocumentChunks(
+  docId: number
+): Promise<ChunkListResponse> {
+  const res = await client.get<ChunkListResponse>(
+    `/knowledge/documents/${docId}/chunks`
+  );
   return res.data;
 }
 
-export async function deleteDocument(id: number): Promise<void> {
-  await client.delete(`/knowledge/documents/${id}`);
+// ── 下载 / 预览 ────────────────────────────────────────
+
+export function getDownloadUrl(kbId: number, docId: number): string {
+  return `/api/knowledge/bases/${kbId}/documents/${docId}/download`;
 }
+
+export function getPreviewUrl(kbId: number, docId: number): string {
+  return `/api/knowledge/bases/${kbId}/documents/${docId}/preview`;
+}
+
+// ── Health ──────────────────────────────────────────────
 
 export async function getKnowledgeHealth(): Promise<{
   status: string;
+  knowledge_base_count: number;
   document_count: number;
 }> {
-  const res = await client.get<{ status: string; document_count: number }>(
-    "/knowledge/health"
-  );
+  const res = await client.get<{
+    status: string;
+    knowledge_base_count: number;
+    document_count: number;
+  }>("/knowledge/health");
   return res.data;
 }

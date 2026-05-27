@@ -5,19 +5,19 @@
       :auto-upload="false"
       :limit="1"
       :on-change="handleFile"
-      accept=".pdf,.docx,.md,.txt"
+      accept=".pdf,.docx,.md,.txt,.markdown"
       :show-file-list="false"
     >
       <el-icon class="upload-icon"><UploadFilled /></el-icon>
       <div class="upload-text">
-        <p>Click or drag file here</p>
-        <p class="upload-tip">Supports PDF, Word, Markdown, TXT (max 50MB)</p>
+        <p>点击或拖拽文件到此处</p>
+        <p class="upload-tip">支持 PDF、Word、Markdown、TXT（最大 50MB）</p>
       </div>
     </el-upload>
 
     <div v-if="uploading" class="upload-progress">
       <el-progress :percentage="100" :indeterminate="true" />
-      <span>Uploading and processing...</span>
+      <span>上传和处理中...</span>
     </div>
   </div>
 </template>
@@ -28,6 +28,10 @@ import { UploadFilled } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
 import { useKnowledgeStore } from "@/stores/knowledge";
 import type { UploadFile } from "element-plus";
+
+const props = defineProps<{
+  kbId: number;
+}>();
 
 const knowledgeStore = useKnowledgeStore();
 const { uploading } = storeToRefs(knowledgeStore);
@@ -48,21 +52,21 @@ async function handleFile(file: UploadFile) {
   if (!rawFile) return;
 
   if (!ALLOWED_TYPES.includes(rawFile.type) && !rawFile.name.match(/\.(md|txt)$/i)) {
-    ElMessage.error("Unsupported file type. Allowed: PDF, DOCX, MD, TXT");
+    ElMessage.error("不支持的文件类型。允许：PDF、DOCX、MD、TXT");
     return;
   }
 
   if (rawFile.size > 50 * 1024 * 1024) {
-    ElMessage.error("File too large (max 50MB)");
+    ElMessage.error("文件太大（最大 50MB）");
     return;
   }
 
   try {
-    await knowledgeStore.uploadDocument(rawFile);
-    ElMessage.success("Document uploaded and processed successfully");
+    await knowledgeStore.uploadDocument(props.kbId, rawFile);
+    ElMessage.success("文档上传并处理成功");
     emit("uploaded");
   } catch (err) {
-    ElMessage.error("Upload failed");
+    ElMessage.error("上传失败");
   }
 }
 </script>
@@ -80,6 +84,8 @@ async function handleFile(file: UploadFile) {
 
 .upload-text p {
   margin: 4px 0;
+  font-size: 14px;
+  color: #606266;
 }
 
 .upload-tip {
@@ -88,11 +94,11 @@ async function handleFile(file: UploadFile) {
 }
 
 .upload-progress {
-  margin-top: 12px;
   display: flex;
   align-items: center;
   gap: 12px;
-  color: #909399;
+  margin-top: 16px;
   font-size: 13px;
+  color: #909399;
 }
 </style>
