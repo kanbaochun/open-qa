@@ -21,6 +21,8 @@ export interface DocumentItem {
   file_type: string;
   status: string;
   chunk_count: number;
+  chunk_strategy: string;
+  chunk_config: Record<string, any>;
   created_at: string;
 }
 
@@ -115,6 +117,29 @@ export async function deleteKbDocument(
   docId: number
 ): Promise<void> {
   await client.delete(`/knowledge/bases/${kbId}/documents/${docId}`);
+}
+
+export async function parseDocument(
+  kbId: number,
+  docId: number
+): Promise<DocumentItem> {
+  const res = await client.post<DocumentItem>(
+    `/knowledge/bases/${kbId}/documents/${docId}/parse`
+  );
+  return res.data;
+}
+
+export async function updateDocumentChunkConfig(
+  kbId: number,
+  docId: number,
+  chunk_strategy: string,
+  chunk_config: Record<string, any>
+): Promise<DocumentItem> {
+  const res = await client.put<DocumentItem>(
+    `/knowledge/bases/${kbId}/documents/${docId}/chunk-config`,
+    { chunk_strategy, chunk_config }
+  );
+  return res.data;
 }
 
 export async function getDocumentChunks(

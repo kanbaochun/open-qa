@@ -21,6 +21,7 @@ dependencies = [
     "langchain-openai>=0.3.0",
     "langchain-core>=0.3.0",
     "markitdown>=0.0.1a3",
+    "minio>=7.2.20",
 ]
 
 [project.optional-dependencies]

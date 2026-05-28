@@ -1,4 +1,5 @@
 import logging
+import mimetypes
 import os
 import uuid
 
@@ -22,8 +23,10 @@ from app.schemas.knowledge import (
 )
 from app.services.doc_service import (
     delete_document,
-    ingest_document_to_kb,
     list_kb_documents,
+    mark_document_parsing,
+    save_uploaded_document,
+    update_document_chunk_config,
     validate_file,
 )
 
@@ -33,6 +36,11 @@ router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
 
 UPLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+
+def get_preview_media_type(filename: str) -> str:
+    media_type, _ = mimetypes.guess_type(filename)
+    return media_type or "application/octet-stream"
 
 
 # ── 知识库 CRUD ────────────────────────────────────────
@@ -193,7 +201,7 @@ async def update_chunk_config(
 
 # ── 文档管理 ────────────────────────────────────────────
 
-@router.post("/bases/{kb_id}/documents")
+@router.post("/bases/{kb_id}/documents", response_model=DocumentResponse)
 async def upload_document(
     kb_id: int,
     file: UploadFile = File(...),
@@ -213,13 +221,13 @@ async def upload_document(
         raise HTTPException(status_code=400, detail=str(e))
 
     try:
-        doc = await ingest_document_to_kb(file, kb_id)
+        doc = await save_uploaded_document(file, kb_id)
         return doc
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        logger.exception("Document ingestion failed")
-        raise HTTPException(status_code=500, detail=f"Ingestion failed: {e}")
+        logger.exception("Document upload failed")
+        raise HTTPException(status_code=500, detail=f"Upload failed: {e}")
 
 
 @router.get("/bases/{kb_id}/documents", response_model=DocumentListResponse)
@@ -231,6 +239,40 @@ async def get_kb_documents(kb_id: int, user: dict = Depends(get_current_user)):
 
     docs = await list_kb_documents(kb_id)
     return DocumentListResponse(documents=docs, total=len(docs))
+
+
+@router.post(
+    "/bases/{kb_id}/documents/{doc_id}/parse",
+    response_model=DocumentResponse,
+)
+async def parse_kb_document(
+    kb_id: int, doc_id: int, user: dict = Depends(get_current_user)
+):
+    doc = await mark_document_parsing(doc_id, kb_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    return doc
+
+
+@router.put(
+    "/bases/{kb_id}/documents/{doc_id}/chunk-config",
+    response_model=DocumentResponse,
+)
+async def update_document_config(
+    kb_id: int,
+    doc_id: int,
+    body: ChunkConfigUpdate,
+    user: dict = Depends(get_current_user),
+):
+    doc = await update_document_chunk_config(
+        doc_id,
+        kb_id,
+        body.chunk_strategy,
+        body.chunk_config,
+    )
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    return doc
 
 
 @router.delete("/bases/{kb_id}/documents/{doc_id}")
@@ -262,7 +304,8 @@ async def preview_document(
     return FileResponse(
         doc.file_path,
         filename=doc.filename,
-        media_type="application/octet-stream",
+        media_type=get_preview_media_type(doc.filename),
+        content_disposition_type="inline",
     )
 
 

@@ -18,6 +18,8 @@ from app.schemas.knowledge import DocumentResponse
 logger = logging.getLogger(__name__)
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".md", ".txt", ".markdown"}
+DEFAULT_DOCUMENT_CHUNK_STRATEGY = "fixed_length"
+DEFAULT_DOCUMENT_CHUNK_CONFIG = {"chunk_size": 500, "chunk_overlap": 50}
 
 UPLOAD_DIR = Path(__file__).parent.parent.parent / "uploads"
 UPLOAD_DIR.mkdir(exist_ok=True)
@@ -133,6 +135,68 @@ def _recursive_split(text: str, chunk_size: int, separators: list[str]) -> list[
 
 # ── 文档入库 ────────────────────────────────────────────
 
+async def save_uploaded_document(file, kb_id: int) -> DocumentResponse:
+    """Save uploaded file and create a document record without parsing."""
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            raise ValueError(f"知识库 {kb_id} 不存在")
+
+    ext = Path(file.filename).suffix.lower()
+    saved_name = f"{uuid.uuid4().hex}{ext}"
+    save_path = str(UPLOAD_DIR / saved_name)
+
+    content = await file.read()
+    with open(save_path, "wb") as f:
+        f.write(content)
+
+    async with async_session() as session:
+        doc = Document(
+            knowledge_base_id=kb_id,
+            filename=file.filename,
+            file_type=ext.lstrip("."),
+            file_path=save_path,
+            status="uploaded",
+            chunk_count=0,
+            chunk_strategy=DEFAULT_DOCUMENT_CHUNK_STRATEGY,
+            chunk_config=DEFAULT_DOCUMENT_CHUNK_CONFIG.copy(),
+        )
+        session.add(doc)
+        await session.commit()
+        await session.refresh(doc)
+        return DocumentResponse.model_validate(doc)
+
+
+async def mark_document_parsing(doc_id: int, kb_id: int) -> DocumentResponse | None:
+    """Placeholder parse trigger: mark the document as parsing."""
+    async with async_session() as session:
+        doc = await session.get(Document, doc_id)
+        if not doc or doc.knowledge_base_id != kb_id:
+            return None
+        doc.status = "parsing"
+        await session.commit()
+        await session.refresh(doc)
+        return DocumentResponse.model_validate(doc)
+
+
+async def update_document_chunk_config(
+    doc_id: int,
+    kb_id: int,
+    strategy: str,
+    config: dict,
+) -> DocumentResponse | None:
+    """Update chunk configuration for a single document."""
+    async with async_session() as session:
+        doc = await session.get(Document, doc_id)
+        if not doc or doc.knowledge_base_id != kb_id:
+            return None
+        doc.chunk_strategy = strategy
+        doc.chunk_config = config
+        await session.commit()
+        await session.refresh(doc)
+        return DocumentResponse.model_validate(doc)
+
+
 async def ingest_document_to_kb(
     file, kb_id: int
 ) -> DocumentResponse:
@@ -163,6 +227,8 @@ async def ingest_document_to_kb(
             file_type=ext.lstrip("."),
             file_path=save_path,
             status="processing",
+            chunk_strategy=chunk_strategy,
+            chunk_config=chunk_config,
         )
         session.add(doc)
         await session.commit()

@@ -49,8 +49,15 @@ class Document(Base):
     filename: Mapped[str] = mapped_column(String(500), nullable=False)
     file_type: Mapped[str] = mapped_column(String(50), nullable=False)
     file_path: Mapped[str] = mapped_column(String(1000), nullable=False)
-    status: Mapped[str] = mapped_column(String(50), default="uploading")
+    status: Mapped[str] = mapped_column(String(50), default="uploaded")
     chunk_count: Mapped[int] = mapped_column(Integer, default=0)
+    chunk_strategy: Mapped[str] = mapped_column(String(50), default="fixed_length")
+    chunk_config: Mapped[dict] = mapped_column(
+        JSONB,
+        default=dict,
+        nullable=False,
+        server_default="{}",
+    )
     created_at: Mapped[DateTime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

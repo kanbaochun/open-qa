@@ -55,6 +55,30 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     documents.value = documents.value.filter((d) => d.id !== id);
   }
 
+  async function parseDocument(kbId: number, id: number) {
+    const updated = await knowledgeApi.parseDocument(kbId, id);
+    documents.value = documents.value.map((doc) =>
+      doc.id === id ? updated : doc
+    );
+  }
+
+  async function saveDocumentChunkConfig(
+    kbId: number,
+    id: number,
+    strategy: string,
+    config: Record<string, any>
+  ) {
+    const updated = await knowledgeApi.updateDocumentChunkConfig(
+      kbId,
+      id,
+      strategy,
+      config
+    );
+    documents.value = documents.value.map((doc) =>
+      doc.id === id ? updated : doc
+    );
+  }
+
   // ── 切片详情 ──────────────────────────────────────────
   const chunks = ref<ChunkItem[]>([]);
 
@@ -83,6 +107,8 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     loadDocuments,
     uploadDocument,
     removeDocument,
+    parseDocument,
+    saveDocumentChunkConfig,
     chunks,
     loadChunks,
     saveChunkConfig,

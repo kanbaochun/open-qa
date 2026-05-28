@@ -17,7 +17,7 @@
 
     <div v-if="uploading" class="upload-progress">
       <el-progress :percentage="100" :indeterminate="true" />
-      <span>上传和处理中...</span>
+      <span>上传中...</span>
     </div>
   </div>
 </template>
@@ -63,7 +63,7 @@ async function handleFile(file: UploadFile) {
 
   try {
     await knowledgeStore.uploadDocument(props.kbId, rawFile);
-    ElMessage.success("文档上传并处理成功");
+    ElMessage.success("文档上传成功，等待解析");
     emit("uploaded");
   } catch (err) {
     ElMessage.error("上传失败");

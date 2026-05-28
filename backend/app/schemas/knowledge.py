@@ -43,6 +43,8 @@ class DocumentResponse(BaseModel):
     file_type: str
     status: str
     chunk_count: int
+    chunk_strategy: str
+    chunk_config: dict
     created_at: datetime
 
 
