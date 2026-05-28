@@ -21,6 +21,43 @@ class Settings(BaseSettings):
     MILVUS_DB_NAME: str = "smart_qa"
     COLLECTION_NAME: str = "finance_collection"
 
+    # MinIO 配置
+    MINIO_ENDPOINT: str = "web-sucai-smart-minio.test.cai-inc.com"
+    MINIO_ACCESS_KEY: str = "admin"
+    MINIO_SECRET_KEY: str = "gm0Hp7RMfhxQKiYaiUFkNXd"
+    MINIO_BUCKET: str = "open-qa"
+    MINIO_FILE_PREFIX: str = "files"
+    MINIO_IMAGE_PREFIX: str = "images"
+    MINIO_SECURE: bool = False
+    MINIO_PUBLIC_BASE_URL: str = "http://web-sucai-smart-minio.test.cai-inc.com"
+
+    # 文档解析服务配置
+    DOCUMENT_PARSE_URL: str = "http://mineu.a800.prod-ai.cai-inc.com/file_parse"
+    DOCUMENT_PARSE_IMAGE_ANALYSIS: bool = True
+    DOCUMENT_PARSE_RETURN_MIDDLE_JSON: bool = False
+    DOCUMENT_PARSE_RETURN_MODEL_OUTPUT: bool = False
+    DOCUMENT_PARSE_RETURN_MD: bool = True
+    DOCUMENT_PARSE_RETURN_IMAGES: bool = True
+    DOCUMENT_PARSE_END_PAGE_ID: int = 99999
+    DOCUMENT_PARSE_PARSE_METHOD: str = "auto"
+    DOCUMENT_PARSE_START_PAGE_ID: int = 0
+    DOCUMENT_PARSE_LANG_LIST: str = "ch"
+    DOCUMENT_PARSE_SERVER_URL: str = "string"
+    DOCUMENT_PARSE_RETURN_CONTENT_LIST: bool = False
+    DOCUMENT_PARSE_BACKEND: str = "hybrid-auto-engine"
+    DOCUMENT_PARSE_TABLE_ENABLE: bool = True
+    DOCUMENT_PARSE_RESPONSE_FORMAT_ZIP: bool = False
+    DOCUMENT_PARSE_RETURN_ORIGINAL_FILE: bool = False
+    DOCUMENT_PARSE_FORMULA_ENABLE: bool = True
+    DOCUMENT_PARSE_TIMEOUT_SECONDS: float = 300.0
+
+    # LLM 文档切分配置
+    LLM_CHUNK_MAX_CHAR: int = 20000
+    LLM_CHUNK_OVERLAP_LINES: int = 1
+    LLM_CHUNK_TEMPERATURE: float = 0.0
+    LLM_CHUNK_TOP_K: int = 20
+    LLM_CHUNK_ENABLE_THINKING: bool = False
+
     # 数据库配置
     DB_URL: str = "postgresql+asyncpg://openqa:openqa123@localhost:5432/openqa"
 

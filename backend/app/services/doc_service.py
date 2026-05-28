@@ -1,15 +1,31 @@
 """Document ingestion, parsing, chunking, and deletion service."""
 
+import base64
+from dataclasses import dataclass
+from io import BytesIO
 import logging
+import json
+import mimetypes
 import os
 import re
 import uuid
 from pathlib import Path
 
+import httpx
 from markitdown import MarkItDown
 from sqlalchemy import delete as sa_delete, select
 
+from app.config import settings
 from app.core.embedding import get_embeddings
+from app.core.llm import llm_client
+from app.core.minio_storage import (
+    delete_objects,
+    download_object_bytes,
+    make_image_folder,
+    object_name_from_public_url,
+    upload_file_bytes,
+    upload_image_bytes,
+)
 from app.core.vector_store import VectorStore
 from app.models.base import async_session
 from app.models.knowledge import Document, DocumentChunk, KnowledgeBase
@@ -18,11 +34,38 @@ from app.schemas.knowledge import DocumentResponse
 logger = logging.getLogger(__name__)
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".md", ".txt", ".markdown"}
-DEFAULT_DOCUMENT_CHUNK_STRATEGY = "fixed_length"
-DEFAULT_DOCUMENT_CHUNK_CONFIG = {"chunk_size": 500, "chunk_overlap": 50}
+DEFAULT_DOCUMENT_CHUNK_STRATEGY = "markdown_llm"
+DEFAULT_DOCUMENT_CHUNK_CONFIG = {"max_char": 6000, "overlap_lines": 1}
+LLM_MARKDOWN_CHUNK_PROMPT = """【任务描述】
+你是一个智能文档切分助手，按照【切分原则】对【输入文本】进行切分，严格按照【输出格式】回复。
+
+【切分原则】
+- Markdown表格必须整块完整划分，严禁把一张表格拆成两段。
+- 优先按照章节切分，保证单块语义完整、逻辑连贯，若章节过长超过6000字可以切分成多块。
+- 【输入文本】是一段包含连续文本内容的字符串，每行前面标有原始行号(见【示例输入】)。
+
+【示例输入】
+0: xxxxx
+1: xxxxx
+2: xxxxx
+......
+
+【输出格式】
+[{"summary": "该段落总结标题50字以内", "index": [开始行号, 结束行号]},{"summary": "该段落总结标题50字以内", "index": [开始行号, 结束行号]}]
+ 
+注意：
+- 上一个段落的结束行号和下一个段落的开始行号一定相等，避免遗漏文字。
+- 结束行号是开区间，切片范围包含开始行号，不包含结束行号；最后一个切片的结束行号必须等于总行数，确保覆盖到最后一行。
+- 只返回 JSON 数组，不要返回 Markdown 代码块或额外解释。"""
 
 UPLOAD_DIR = Path(__file__).parent.parent.parent / "uploads"
 UPLOAD_DIR.mkdir(exist_ok=True)
+
+
+@dataclass
+class ChunkItem:
+    summary: str
+    content: str
 
 
 def validate_file(filename: str) -> None:
@@ -31,6 +74,204 @@ def validate_file(filename: str) -> None:
         raise ValueError(
             f"不支持的文件类型: {ext}，仅支持 {', '.join(ALLOWED_EXTENSIONS)}"
         )
+
+
+def _form_bool(value: bool) -> str:
+    return str(value).lower()
+
+
+def build_document_parse_form() -> dict[str, str]:
+    return {
+        "image_analysis": _form_bool(settings.DOCUMENT_PARSE_IMAGE_ANALYSIS),
+        "return_middle_json": _form_bool(settings.DOCUMENT_PARSE_RETURN_MIDDLE_JSON),
+        "return_model_output": _form_bool(settings.DOCUMENT_PARSE_RETURN_MODEL_OUTPUT),
+        "return_md": _form_bool(settings.DOCUMENT_PARSE_RETURN_MD),
+        "return_images": _form_bool(settings.DOCUMENT_PARSE_RETURN_IMAGES),
+        "end_page_id": str(settings.DOCUMENT_PARSE_END_PAGE_ID),
+        "parse_method": settings.DOCUMENT_PARSE_PARSE_METHOD,
+        "start_page_id": str(settings.DOCUMENT_PARSE_START_PAGE_ID),
+        "lang_list": settings.DOCUMENT_PARSE_LANG_LIST,
+        "server_url": settings.DOCUMENT_PARSE_SERVER_URL,
+        "return_content_list": _form_bool(settings.DOCUMENT_PARSE_RETURN_CONTENT_LIST),
+        "backend": settings.DOCUMENT_PARSE_BACKEND,
+        "table_enable": _form_bool(settings.DOCUMENT_PARSE_TABLE_ENABLE),
+        "response_format_zip": _form_bool(settings.DOCUMENT_PARSE_RESPONSE_FORMAT_ZIP),
+        "return_original_file": _form_bool(settings.DOCUMENT_PARSE_RETURN_ORIGINAL_FILE),
+        "formula_enable": _form_bool(settings.DOCUMENT_PARSE_FORMULA_ENABLE),
+    }
+
+
+def extract_markdown_from_parse_response(payload: dict) -> str:
+    keys = (
+        "md",
+        "markdown",
+        "md_content",
+        "content",
+        "text",
+        "text_content",
+    )
+    candidates = [payload]
+    for parent_key in ("data", "result", "results"):
+        value = payload.get(parent_key)
+        if isinstance(value, dict):
+            candidates.append(value)
+        elif isinstance(value, list):
+            candidates.extend(item for item in value if isinstance(item, dict))
+
+    for candidate in candidates:
+        for key in keys:
+            value = candidate.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+
+    raise ValueError("文档解析服务未返回 Markdown 内容")
+
+
+def get_parse_result_for_document(payload: dict, filename: str) -> dict:
+    results = payload.get("results")
+    if isinstance(results, dict) and results:
+        stem = Path(filename).stem
+        for key in (filename, stem):
+            value = results.get(key)
+            if isinstance(value, dict):
+                return value
+
+        for key, value in results.items():
+            if Path(str(key)).stem == stem and isinstance(value, dict):
+                return value
+
+        first_value = next(iter(results.values()))
+        if isinstance(first_value, dict):
+            return first_value
+
+    return payload
+
+
+def _image_extension_from_media_type(media_type: str) -> str:
+    extension = mimetypes.guess_extension(media_type)
+    if extension == ".jpe":
+        return ".jpg"
+    return extension or ".jpg"
+
+
+def decode_base64_image(value: str) -> tuple[bytes, str, str]:
+    media_type = "image/jpeg"
+    data = value.strip()
+    if data.startswith("data:"):
+        match = re.match(r"^data:(?P<media>[^;]+);base64,(?P<data>.+)$", data, re.S)
+        if not match:
+            raise ValueError("Invalid image data URL")
+        media_type = match.group("media")
+        data = match.group("data")
+
+    content = base64.b64decode(data, validate=False)
+    return content, media_type, _image_extension_from_media_type(media_type)
+
+
+def _markdown_image_refs(markdown: str) -> list[str]:
+    return re.findall(r"!\[[^\]]*\]\(([^)]+)\)", markdown)
+
+
+def upload_parse_images(images: dict | list | None, filename: str) -> dict[str, str]:
+    image_urls: dict[str, str] = {}
+    if not images:
+        return image_urls
+
+    image_folder = make_image_folder(filename)
+    items: list[tuple[str, str]] = []
+    if isinstance(images, dict):
+        items = [
+            (str(name), value)
+            for name, value in images.items()
+            if isinstance(value, str) and value.strip()
+        ]
+    elif isinstance(images, list):
+        for idx, item in enumerate(images):
+            if isinstance(item, dict):
+                name = str(item.get("name") or item.get("filename") or f"image_{idx}")
+                value = item.get("data") or item.get("base64") or item.get("content")
+                if isinstance(value, str) and value.strip():
+                    items.append((name, value))
+            elif isinstance(item, str) and item.strip():
+                items.append((f"image_{idx}", item))
+
+    for name, value in items:
+        content, media_type, extension = decode_base64_image(value)
+        image_urls[name] = upload_image_bytes(
+            content,
+            extension,
+            media_type,
+            folder=image_folder,
+            filename=name,
+        )
+
+    return image_urls
+
+
+def replace_markdown_images(markdown: str, image_urls: dict[str, str]) -> str:
+    if not image_urls:
+        return markdown
+
+    refs = _markdown_image_refs(markdown)
+    basename_urls = {Path(name).name: url for name, url in image_urls.items()}
+    sequential_urls = list(image_urls.values())
+    ref_index = 0
+
+    def replace(match: re.Match) -> str:
+        nonlocal ref_index
+        alt = match.group(1)
+        src = match.group(2)
+        current_ref_index = ref_index
+        ref_index += 1
+        src_basename = Path(src).name
+        url = image_urls.get(src) or basename_urls.get(src_basename)
+        if not url and len(refs) == len(sequential_urls):
+            url = sequential_urls[current_ref_index]
+        if not url:
+            return match.group(0)
+        return f"![{alt}]({url})"
+
+    return re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", replace, markdown)
+
+
+def extract_minio_object_names_from_markdown(markdown: str) -> set[str]:
+    object_names: set[str] = set()
+    for ref in _markdown_image_refs(markdown):
+        object_name = object_name_from_public_url(ref)
+        if object_name:
+            object_names.add(object_name)
+    return object_names
+
+
+def extract_markdown_with_uploaded_images(payload: dict, filename: str) -> str:
+    result = get_parse_result_for_document(payload, filename)
+    markdown = extract_markdown_from_parse_response(result)
+    image_urls = upload_parse_images(result.get("images"), filename)
+    return replace_markdown_images(markdown, image_urls)
+
+
+async def parse_document_with_remote_service(file_path: str, filename: str) -> dict:
+    with open(file_path, "rb") as f:
+        return await parse_document_bytes_with_remote_service(f.read(), filename)
+
+
+async def parse_document_bytes_with_remote_service(content: bytes, filename: str) -> dict:
+    media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    data = build_document_parse_form()
+
+    files = {"files": (filename, BytesIO(content), media_type)}
+    async with httpx.AsyncClient(
+        timeout=settings.DOCUMENT_PARSE_TIMEOUT_SECONDS
+    ) as client:
+        response = await client.post(
+            settings.DOCUMENT_PARSE_URL,
+            data=data,
+            files=files,
+            headers={"accept": "application/json"},
+        )
+        response.raise_for_status()
+
+    return response.json()
 
 
 # ── 切片策略 ────────────────────────────────────────────
@@ -51,6 +292,225 @@ def chunk_text(
         return _chunk_recursive(text, config)
     else:
         return _chunk_fixed_length(text, config)
+
+
+async def chunk_text_async(
+    text: str,
+    strategy: str = "fixed_length",
+    config: dict | None = None,
+) -> list[str]:
+    """Split text, using the LLM-assisted Markdown strategy when configured."""
+    config = config or {}
+
+    if strategy == "markdown_llm":
+        chunks = await _chunk_markdown_by_llm(text, config)
+        if chunks:
+            return chunks
+        logger.warning("LLM markdown chunking returned no chunks; falling back to paragraph chunking")
+        return _chunk_by_paragraph(text, {"chunk_size": config.get("chunk_size", 1000)})
+
+    return chunk_text(text, strategy=strategy, config=config)
+
+
+async def query_llm_for_markdown_split(messages: list[dict[str, str]]) -> str:
+    response = await llm_client.chat.completions.create(
+        model=settings.LLM_MODEL,
+        messages=messages,
+        temperature=settings.LLM_CHUNK_TEMPERATURE,
+        stream=False,
+        extra_body={
+            "top_k": settings.LLM_CHUNK_TOP_K,
+            "chat_template_kwargs": {
+                "enable_thinking": settings.LLM_CHUNK_ENABLE_THINKING,
+            },
+        },
+    )
+    return response.choices[0].message.content or ""
+
+
+def _strip_json_code_fence(text: str) -> str:
+    text = text.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    return text.strip()
+
+
+def _parse_llm_split_response(response: str) -> list[dict]:
+    response = _strip_json_code_fence(response)
+    try:
+        data = json.loads(response)
+    except json.JSONDecodeError:
+        match = re.search(r"\[[\s\S]*\]", response)
+        if not match:
+            raise
+        data = json.loads(match.group(0))
+
+    if not isinstance(data, list):
+        raise ValueError("LLM chunk response is not a JSON array")
+
+    return [item for item in data if isinstance(item, dict)]
+
+
+def _dedupe_segments(segments: list[dict]) -> list[dict]:
+    seen: set[tuple[int, int]] = set()
+    deduped = []
+    for item in segments:
+        index = item.get("index")
+        if (
+            not isinstance(index, list)
+            or len(index) != 2
+            or not all(isinstance(i, int) for i in index)
+        ):
+            continue
+        key = (index[0], index[1])
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(item)
+    return sorted(deduped, key=lambda item: item["index"][0])
+
+
+def _segments_to_chunks(lines: list[str], segments: list[dict]) -> list[str]:
+    return [item.content for item in _segments_to_chunk_items(lines, segments)]
+
+
+def _segments_to_chunk_items(lines: list[str], segments: list[dict]) -> list[ChunkItem]:
+    chunks = []
+    total_lines = len(lines)
+    normalized_segments = _normalize_segment_ranges(_dedupe_segments(segments), total_lines)
+    for item in normalized_segments:
+        start, end = item["index"]
+        chunk = "\n".join(lines[start:end]).strip()
+        if chunk:
+            summary = item.get("summary")
+            chunks.append(
+                ChunkItem(
+                    summary=summary.strip() if isinstance(summary, str) and summary.strip() else "文档片段",
+                    content=chunk,
+                )
+            )
+    return chunks
+
+
+def _normalize_segment_ranges(segments: list[dict], total_lines: int) -> list[dict]:
+    if not segments:
+        return []
+
+    inclusive_end_count = 0
+    adjacent_pairs = 0
+    for current, next_item in zip(segments, segments[1:]):
+        current_end = current["index"][1]
+        next_start = next_item["index"][0]
+        if next_start == current_end + 1:
+            inclusive_end_count += 1
+            adjacent_pairs += 1
+        elif next_start == current_end:
+            adjacent_pairs += 1
+
+    use_inclusive_end = adjacent_pairs > 0 and inclusive_end_count > adjacent_pairs / 2
+    normalized = []
+    for item in segments:
+        start, end = item["index"]
+        if use_inclusive_end:
+            end += 1
+        start = max(0, min(start, total_lines))
+        end = max(start + 1, min(end, total_lines))
+        normalized.append({**item, "index": [start, end]})
+
+    last = normalized[-1]
+    if last["index"][1] < total_lines:
+        last["index"] = [last["index"][0], total_lines]
+
+    return normalized
+
+
+async def _chunk_markdown_by_llm(text: str, config: dict) -> list[str]:
+    return [item.content for item in await _chunk_markdown_items_by_llm(text, config)]
+
+
+async def _chunk_markdown_items_by_llm(text: str, config: dict) -> list[ChunkItem]:
+    lines = text.splitlines()
+    if not lines:
+        return []
+
+    max_char = int(config.get("max_char") or settings.LLM_CHUNK_MAX_CHAR)
+    overlap_lines = int(config.get("overlap_lines") or settings.LLM_CHUNK_OVERLAP_LINES)
+    total_lines = len(lines)
+    all_segments: list[dict] = []
+    current_idx = 0
+
+    while current_idx < total_lines:
+        current_batch: list[tuple[int, str]] = []
+        current_len = 0
+        batch_start_idx = current_idx
+
+        while current_idx < total_lines:
+            line = f"{current_idx}: {lines[current_idx]}\n"
+            if current_batch and current_len + len(line) > max_char:
+                break
+            current_batch.append((current_idx, lines[current_idx]))
+            current_len += len(line)
+            current_idx += 1
+
+        if current_idx < total_lines:
+            current_idx = max(current_idx - overlap_lines, batch_start_idx + 1)
+
+        batch_text = "".join(f"{line_no}: {row}\n" for line_no, row in current_batch)
+        if not batch_text.strip():
+            continue
+
+        messages = [
+            {"role": "system", "content": LLM_MARKDOWN_CHUNK_PROMPT},
+            {"role": "user", "content": "【输入文本】\n" + batch_text},
+        ]
+        response = await query_llm_for_markdown_split(messages)
+
+        try:
+            all_segments.extend(_parse_llm_split_response(response))
+        except Exception:
+            logger.exception(
+                "Failed to parse LLM markdown split response for lines %s-%s",
+                current_batch[0][0],
+                current_batch[-1][0],
+            )
+
+    return _segments_to_chunk_items(lines, all_segments)
+
+
+def format_document_chunk(filename: str, item: ChunkItem) -> str:
+    display_filename = Path(filename).stem
+    return (
+        f"【文件名】\n{display_filename}\n\n"
+        f"【切片摘要】\n{item.summary or '文档片段'}\n\n"
+        f"【切片正文】\n{item.content}"
+    )
+
+
+async def build_formatted_chunks(
+    text: str,
+    filename: str,
+    strategy: str = "fixed_length",
+    config: dict | None = None,
+) -> list[str]:
+    config = config or {}
+    items: list[ChunkItem]
+
+    if strategy == "markdown_llm":
+        items = await _chunk_markdown_items_by_llm(text, config)
+        if not items:
+            logger.warning("LLM markdown chunking returned no chunks; falling back to paragraph chunking")
+            items = [
+                ChunkItem(summary="文档片段", content=chunk)
+                for chunk in _chunk_by_paragraph(text, {"chunk_size": config.get("chunk_size", 1000)})
+            ]
+    else:
+        items = [
+            ChunkItem(summary="文档片段", content=chunk)
+            for chunk in chunk_text(text, strategy=strategy, config=config)
+        ]
+
+    return [format_document_chunk(filename, item) for item in items]
 
 
 def _chunk_fixed_length(text: str, config: dict) -> list[str]:
@@ -114,7 +574,7 @@ def _recursive_split(text: str, chunk_size: int, separators: list[str]) -> list[
         return [text.strip()] if text.strip() else []
     for sep in separators:
         if sep == "":
-            return _chunk_fixed_length(text, {"chunk_size": chunk_size, "chunk_overlap": 0})
+            return _chunk_fixed_length(text, {"chunk_size": chunk_size, "chunk_overlap": 2})
         parts = text.split(sep)
         if any(len(p) > chunk_size for p in parts):
             continue
@@ -130,7 +590,7 @@ def _recursive_split(text: str, chunk_size: int, separators: list[str]) -> list[
         if current.strip():
             chunks.append(current.strip())
         return chunks
-    return _chunk_fixed_length(text, {"chunk_size": chunk_size, "chunk_overlap": 0})
+    return _chunk_fixed_length(text, {"chunk_size": chunk_size, "chunk_overlap": 2})
 
 
 # ── 文档入库 ────────────────────────────────────────────
@@ -149,6 +609,17 @@ async def save_uploaded_document(file, kb_id: int) -> DocumentResponse:
     content = await file.read()
     with open(save_path, "wb") as f:
         f.write(content)
+    try:
+        stored_object = upload_file_bytes(
+            content,
+            file.filename,
+            mimetypes.guess_type(file.filename)[0] or "application/octet-stream",
+        )
+    except Exception as e:
+        if os.path.exists(save_path):
+            os.remove(save_path)
+        logger.exception("Failed to upload document to MinIO: %s", file.filename)
+        raise ValueError("对象存储上传失败，请检查 MinIO 配置或服务连通性") from e
 
     async with async_session() as session:
         doc = Document(
@@ -156,6 +627,8 @@ async def save_uploaded_document(file, kb_id: int) -> DocumentResponse:
             filename=file.filename,
             file_type=ext.lstrip("."),
             file_path=save_path,
+            minio_object_name=stored_object.object_name,
+            minio_url=stored_object.url,
             status="uploaded",
             chunk_count=0,
             chunk_strategy=DEFAULT_DOCUMENT_CHUNK_STRATEGY,
@@ -167,16 +640,121 @@ async def save_uploaded_document(file, kb_id: int) -> DocumentResponse:
         return DocumentResponse.model_validate(doc)
 
 
-async def mark_document_parsing(doc_id: int, kb_id: int) -> DocumentResponse | None:
-    """Placeholder parse trigger: mark the document as parsing."""
+async def start_document_parse(doc_id: int, kb_id: int) -> DocumentResponse | None:
+    """Mark a document as parsing before the background parse task starts."""
     async with async_session() as session:
         doc = await session.get(Document, doc_id)
         if not doc or doc.knowledge_base_id != kb_id:
             return None
+        if not doc.minio_object_name:
+            raise ValueError("文档缺少 MinIO 对象信息，请重新上传后解析")
+
         doc.status = "parsing"
+        doc.chunk_count = 0
         await session.commit()
         await session.refresh(doc)
         return DocumentResponse.model_validate(doc)
+
+
+async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | None:
+    """Parse an uploaded document, chunk it, embed it, and store vectors."""
+    async with async_session() as session:
+        doc = await session.get(Document, doc_id)
+        if not doc or doc.knowledge_base_id != kb_id:
+            return None
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            return None
+
+        doc.status = "parsing"
+        doc.chunk_count = 0
+        await session.commit()
+        await session.refresh(doc)
+
+        minio_object_name = doc.minio_object_name
+        filename = doc.filename
+        chunk_strategy = doc.chunk_strategy or kb.chunk_strategy
+        chunk_config = doc.chunk_config or kb.chunk_config or {}
+        collection_name = kb.collection_name
+
+    if not minio_object_name:
+        async with async_session() as session:
+            doc = await session.get(Document, doc_id)
+            if doc:
+                doc.status = "failed"
+                await session.commit()
+        raise ValueError("文档缺少 MinIO 对象信息，请重新上传后解析")
+
+    try:
+        content = download_object_bytes(minio_object_name)
+        parse_payload = await parse_document_bytes_with_remote_service(content, filename)
+        text = extract_markdown_with_uploaded_images(parse_payload, filename)
+        if not text.strip():
+            raise ValueError("文档解析为空")
+
+        async with async_session() as session:
+            doc = await session.get(Document, doc_id)
+            if doc:
+                doc.status = "chunking"
+                await session.commit()
+
+        chunks = await build_formatted_chunks(
+            text,
+            filename,
+            strategy=chunk_strategy,
+            config=chunk_config,
+        )
+        if not chunks:
+            raise ValueError("文档切片为空")
+
+        async with async_session() as session:
+            await session.execute(
+                sa_delete(DocumentChunk).where(DocumentChunk.document_id == doc_id)
+            )
+            for idx, chunk_content in enumerate(chunks):
+                session.add(
+                    DocumentChunk(
+                        document_id=doc_id,
+                        chunk_index=idx,
+                        content=chunk_content,
+                    )
+                )
+            await session.commit()
+
+        embeddings = get_embeddings(chunks)
+
+        store = VectorStore()
+        try:
+            store.delete_by_file_id(str(doc_id), collection_name=collection_name)
+        except Exception:
+            logger.exception("Failed to delete stale vectors for doc %s", doc_id)
+
+        data = []
+        for i, (emb, chunk) in enumerate(zip(embeddings, chunks)):
+            data.append({
+                "embeddings": emb,
+                "fileId": str(doc_id),
+                "fileName": filename,
+                "chunkId": str(i),
+                "chunk": chunk,
+            })
+        store.insert(data, collection_name=collection_name)
+
+        async with async_session() as session:
+            doc = await session.get(Document, doc_id)
+            doc.status = "completed"
+            doc.chunk_count = len(chunks)
+            await session.commit()
+            await session.refresh(doc)
+            return DocumentResponse.model_validate(doc)
+
+    except Exception:
+        async with async_session() as session:
+            doc = await session.get(Document, doc_id)
+            if doc:
+                doc.status = "failed"
+                await session.commit()
+        raise
 
 
 async def update_document_chunk_config(
@@ -218,6 +796,11 @@ async def ingest_document_to_kb(
     content = await file.read()
     with open(save_path, "wb") as f:
         f.write(content)
+    upload_file_bytes(
+        content,
+        file.filename,
+        mimetypes.guess_type(file.filename)[0] or "application/octet-stream",
+    )
 
     # Create document record
     async with async_session() as session:
@@ -249,7 +832,12 @@ async def ingest_document_to_kb(
             raise ValueError("文档解析为空")
 
         # Chunk text
-        chunks = chunk_text(text, strategy=chunk_strategy, config=chunk_config)
+        chunks = await build_formatted_chunks(
+            text,
+            file.filename,
+            strategy=chunk_strategy,
+            config=chunk_config,
+        )
 
         if not chunks:
             async with async_session() as session:
@@ -318,8 +906,29 @@ async def list_kb_documents(kb_id: int) -> list[DocumentResponse]:
 
 # ── 文档删除 ────────────────────────────────────────────
 
+def best_effort_delete_minio_objects(object_names: set[str]) -> None:
+    if not object_names:
+        return
+    try:
+        delete_objects(sorted(object_names))
+    except Exception:
+        logger.exception("Failed to delete MinIO objects: %s", sorted(object_names))
+
+
+def collect_document_minio_object_names(
+    doc: Document,
+    chunks: list[DocumentChunk],
+) -> set[str]:
+    object_names: set[str] = set()
+    if doc.minio_object_name:
+        object_names.add(doc.minio_object_name)
+    for chunk in chunks:
+        object_names.update(extract_minio_object_names_from_markdown(chunk.content))
+    return object_names
+
 async def delete_document(doc_id: int, kb_id: int | None = None) -> bool:
     """Delete a document, its chunks, and vector entries."""
+    minio_object_names: set[str] = set()
     async with async_session() as session:
         doc = await session.get(Document, doc_id)
         if not doc:
@@ -330,6 +939,12 @@ async def delete_document(doc_id: int, kb_id: int | None = None) -> bool:
         # Get collection name
         kb = await session.get(KnowledgeBase, doc.knowledge_base_id)
         collection_name = kb.collection_name if kb else None
+
+        chunks_result = await session.execute(
+            select(DocumentChunk).where(DocumentChunk.document_id == doc_id)
+        )
+        chunks = list(chunks_result.scalars().all())
+        minio_object_names = collect_document_minio_object_names(doc, chunks)
 
         # Delete chunks
         await session.execute(
@@ -349,6 +964,31 @@ async def delete_document(doc_id: int, kb_id: int | None = None) -> bool:
             os.remove(doc.file_path)
 
         await session.delete(doc)
+        await session.commit()
+
+    best_effort_delete_minio_objects(minio_object_names)
+    return True
+
+
+async def delete_knowledge_base_documents(kb_id: int) -> bool:
+    """Delete a knowledge base and all documents with shared cleanup behavior."""
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            return False
+        docs_result = await session.execute(
+            select(Document.id).where(Document.knowledge_base_id == kb_id)
+        )
+        doc_ids = list(docs_result.scalars().all())
+
+    for doc_id in doc_ids:
+        await delete_document(doc_id, kb_id)
+
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            return True
+        await session.delete(kb)
         await session.commit()
 
     return True

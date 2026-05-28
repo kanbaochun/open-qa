@@ -34,6 +34,39 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
   // ── 文档管理 ──────────────────────────────────────────
   const documents = ref<DocumentItem[]>([]);
   const uploading = ref(false);
+  const parsePollTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+  function isParsingStatus(status: string): boolean {
+    return status === "parsing" || status === "chunking";
+  }
+
+  function stopParsePolling(id: number) {
+    const timer = parsePollTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      parsePollTimers.delete(id);
+    }
+  }
+
+  function scheduleParsePolling(kbId: number, id: number, attemptsLeft = 120) {
+    stopParsePolling(id);
+    if (attemptsLeft <= 0) return;
+
+    const timer = setTimeout(async () => {
+      try {
+        await loadDocuments(kbId);
+        const doc = documents.value.find((item) => item.id === id);
+        if (doc && isParsingStatus(doc.status)) {
+          scheduleParsePolling(kbId, id, attemptsLeft - 1);
+        } else {
+          stopParsePolling(id);
+        }
+      } catch {
+        scheduleParsePolling(kbId, id, attemptsLeft - 1);
+      }
+    }, 2000);
+    parsePollTimers.set(id, timer);
+  }
 
   async function loadDocuments(kbId: number) {
     const res = await knowledgeApi.getKbDocuments(kbId);
@@ -60,6 +93,9 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     documents.value = documents.value.map((doc) =>
       doc.id === id ? updated : doc
     );
+    if (isParsingStatus(updated.status)) {
+      scheduleParsePolling(kbId, id);
+    }
   }
 
   async function saveDocumentChunkConfig(

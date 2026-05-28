@@ -65,8 +65,8 @@ async function handleFile(file: UploadFile) {
     await knowledgeStore.uploadDocument(props.kbId, rawFile);
     ElMessage.success("文档上传成功，等待解析");
     emit("uploaded");
-  } catch (err) {
-    ElMessage.error("上传失败");
+  } catch {
+    // The axios interceptor displays the backend error detail.
   }
 }
 </script>

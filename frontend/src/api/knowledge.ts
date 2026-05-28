@@ -19,6 +19,8 @@ export interface DocumentItem {
   knowledge_base_id: number;
   filename: string;
   file_type: string;
+  minio_object_name?: string | null;
+  minio_url?: string | null;
   status: string;
   chunk_count: number;
   chunk_strategy: string;

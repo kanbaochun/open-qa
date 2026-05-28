@@ -3,12 +3,10 @@ import mimetypes
 import os
 import uuid
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
 from app.core.security import get_current_user
 from app.models.base import async_session
 from app.models.knowledge import Document, DocumentChunk, KnowledgeBase
@@ -23,9 +21,11 @@ from app.schemas.knowledge import (
 )
 from app.services.doc_service import (
     delete_document,
+    delete_knowledge_base_documents,
     list_kb_documents,
-    mark_document_parsing,
+    parse_document_to_kb,
     save_uploaded_document,
+    start_document_parse,
     update_document_chunk_config,
     validate_file,
 )
@@ -41,6 +41,13 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 def get_preview_media_type(filename: str) -> str:
     media_type, _ = mimetypes.guess_type(filename)
     return media_type or "application/octet-stream"
+
+
+async def run_parse_document_task(doc_id: int, kb_id: int) -> None:
+    try:
+        await parse_document_to_kb(doc_id, kb_id)
+    except Exception:
+        logger.exception("Background document parse failed: doc_id=%s kb_id=%s", doc_id, kb_id)
 
 
 # ── 知识库 CRUD ────────────────────────────────────────
@@ -61,8 +68,8 @@ async def create_knowledge_base(
             name=body.name,
             description=body.description,
             collection_name=f"kb_{uuid.uuid4().hex[:12]}",
-            chunk_strategy="fixed_length",
-            chunk_config={"chunk_size": 500, "chunk_overlap": 50},
+            chunk_strategy="markdown_llm",
+            chunk_config={"max_char": 10000, "overlap_lines": 1},
         )
         session.add(kb)
         await session.commit()
@@ -137,30 +144,9 @@ async def get_knowledge_base(kb_id: int, user: dict = Depends(get_current_user))
 
 @router.delete("/bases/{kb_id}")
 async def delete_knowledge_base(kb_id: int, user: dict = Depends(get_current_user)):
-    async with async_session() as session:
-        kb = await session.get(KnowledgeBase, kb_id)
-        if not kb:
-            raise HTTPException(status_code=404, detail="知识库不存在")
-
-        # Delete associated document files from disk
-        docs_result = await session.execute(
-            select(Document).where(Document.knowledge_base_id == kb_id)
-        )
-        docs = docs_result.scalars().all()
-        for doc in docs:
-            if doc.file_path and os.path.exists(doc.file_path):
-                os.remove(doc.file_path)
-            # Delete chunks
-            await session.execute(
-                DocumentChunk.__table__.delete().where(
-                    DocumentChunk.document_id == doc.id
-                )
-            )
-            await session.delete(doc)
-
-        await session.delete(kb)
-        await session.commit()
-
+    deleted = await delete_knowledge_base_documents(kb_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="知识库不存在")
     return {"detail": "deleted"}
 
 
@@ -246,12 +232,24 @@ async def get_kb_documents(kb_id: int, user: dict = Depends(get_current_user)):
     response_model=DocumentResponse,
 )
 async def parse_kb_document(
-    kb_id: int, doc_id: int, user: dict = Depends(get_current_user)
+    kb_id: int,
+    doc_id: int,
+    background_tasks: BackgroundTasks,
+    user: dict = Depends(get_current_user),
 ):
-    doc = await mark_document_parsing(doc_id, kb_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail="文档不存在")
-    return doc
+    try:
+        doc = await start_document_parse(doc_id, kb_id)
+        if not doc:
+            raise HTTPException(status_code=404, detail="文档不存在")
+        background_tasks.add_task(run_parse_document_task, doc_id, kb_id)
+        return doc
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.exception("Document parse failed")
+        raise HTTPException(status_code=500, detail=f"Parse failed: {e}")
 
 
 @router.put(

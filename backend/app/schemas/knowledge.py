@@ -13,7 +13,7 @@ class KnowledgeBaseCreate(BaseModel):
 class ChunkConfigUpdate(BaseModel):
     chunk_strategy: str = Field(
         ...,
-        pattern="^(fixed_length|sentence|paragraph|recursive)$",
+        pattern="^(markdown_llm|fixed_length|sentence|paragraph|recursive)$",
     )
     chunk_config: dict
 
@@ -41,6 +41,8 @@ class DocumentResponse(BaseModel):
     knowledge_base_id: int
     filename: str
     file_type: str
+    minio_object_name: str | None = None
+    minio_url: str | None = None
     status: str
     chunk_count: int
     chunk_strategy: str

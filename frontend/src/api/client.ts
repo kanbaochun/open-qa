@@ -1,6 +1,30 @@
 import axios, { type AxiosError, type InternalAxiosRequestConfig } from "axios";
 import { ElMessage } from "element-plus";
 
+type ApiErrorResponse = {
+  detail?: unknown;
+  message?: string;
+};
+
+function formatErrorDetail(detail: unknown): string | undefined {
+  if (!detail) return undefined;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item && typeof item === "object" && "msg" in item) {
+          return String((item as { msg: unknown }).msg);
+        }
+        return JSON.stringify(item);
+      })
+      .filter(Boolean)
+      .join("; ");
+  }
+  if (typeof detail === "object") return JSON.stringify(detail);
+  return String(detail);
+}
+
 const client = axios.create({
   baseURL: "/api",
   timeout: 30000,
@@ -20,7 +44,7 @@ client.interceptors.request.use(
 
 client.interceptors.response.use(
   (response) => response,
-  (error: AxiosError<{ message?: string }>) => {
+  (error: AxiosError<ApiErrorResponse>) => {
     if (axios.isAxiosError(error)) {
       const status = error.response?.status;
       if (status === 401) {
@@ -29,7 +53,10 @@ client.interceptors.response.use(
       } else if (!error.response) {
         ElMessage.error("Network error, please check your connection");
       } else {
-        const msg = error.response.data?.message || "Request failed";
+        const msg =
+          formatErrorDetail(error.response.data?.detail) ||
+          error.response.data?.message ||
+          "Request failed";
         ElMessage.error(msg);
       }
     }
