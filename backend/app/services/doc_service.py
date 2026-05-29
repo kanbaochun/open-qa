@@ -12,7 +12,9 @@ import uuid
 from pathlib import Path
 
 import httpx
+import jieba
 from markitdown import MarkItDown
+from rank_bm25 import BM25Okapi
 from sqlalchemy import delete as sa_delete, select
 
 from app.config import settings
@@ -66,6 +68,10 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 class ChunkItem:
     summary: str
     content: str
+
+
+def tokenize_for_bm25(text: str) -> list[str]:
+    return [token.strip() for token in jieba.lcut(text) if token.strip()]
 
 
 def validate_file(filename: str) -> None:
@@ -707,21 +713,24 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
         if not chunks:
             raise ValueError("文档切片为空")
 
+        embeddings = get_embeddings(chunks)
+        if len(embeddings) != len(chunks):
+            raise ValueError("切片向量化结果数量与切片数量不一致")
+
         async with async_session() as session:
             await session.execute(
                 sa_delete(DocumentChunk).where(DocumentChunk.document_id == doc_id)
             )
-            for idx, chunk_content in enumerate(chunks):
+            for idx, (chunk_content, embedding) in enumerate(zip(chunks, embeddings)):
                 session.add(
                     DocumentChunk(
                         document_id=doc_id,
                         chunk_index=idx,
                         content=chunk_content,
+                        embedding=embedding,
                     )
                 )
             await session.commit()
-
-        embeddings = get_embeddings(chunks)
 
         store = VectorStore()
         try:
@@ -902,6 +911,158 @@ async def list_kb_documents(kb_id: int) -> list[DocumentResponse]:
         )
         docs = result.scalars().all()
         return [DocumentResponse.model_validate(d) for d in docs]
+
+
+# ── 切片查询 ────────────────────────────────────────────
+
+async def search_chunks_by_bm25(kb_id: int, query: str, top_k: int = 5) -> list[dict]:
+    async with async_session() as session:
+        result = await session.execute(
+            select(DocumentChunk, Document.filename)
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(Document.knowledge_base_id == kb_id)
+            .where(Document.status == "completed")
+            .order_by(DocumentChunk.document_id, DocumentChunk.chunk_index)
+        )
+        rows = result.all()
+
+    if not rows:
+        return []
+
+    corpus_tokens = [tokenize_for_bm25(chunk.content) for chunk, _ in rows]
+    if not any(corpus_tokens):
+        return []
+    query_tokens = tokenize_for_bm25(query)
+    if not query_tokens:
+        return []
+
+    bm25 = BM25Okapi(corpus_tokens)
+    scores = bm25.get_scores(query_tokens)
+    ranked = sorted(
+        zip(rows, scores),
+        key=lambda item: float(item[1]),
+        reverse=True,
+    )
+    ranked = [item for item in ranked if float(item[1]) > 0.0][:top_k]
+
+    return [
+        {
+            "id": chunk.id,
+            "document_id": chunk.document_id,
+            "filename": filename,
+            "chunk_index": chunk.chunk_index,
+            "content": chunk.content,
+            "score": float(score),
+        }
+        for (chunk, filename), score in ranked
+    ]
+
+
+async def search_chunks_by_embedding(
+    kb_id: int, query: str, top_k: int = 5
+) -> list[dict]:
+    query_embedding = get_embeddings([query])[0]
+    async with async_session() as session:
+        distance = DocumentChunk.embedding.cosine_distance(query_embedding)
+        result = await session.execute(
+            select(
+                DocumentChunk,
+                Document.filename,
+                distance.label("distance"),
+            )
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(Document.knowledge_base_id == kb_id)
+            .where(Document.status == "completed")
+            .where(DocumentChunk.embedding.is_not(None))
+            .order_by(distance)
+            .limit(top_k)
+        )
+        rows = result.all()
+
+    return [
+        {
+            "id": chunk.id,
+            "document_id": chunk.document_id,
+            "filename": filename,
+            "chunk_index": chunk.chunk_index,
+            "content": chunk.content,
+            "score": 1.0 - float(distance),
+        }
+        for chunk, filename, distance in rows
+    ]
+
+
+async def get_chunk_by_document_and_index(
+    kb_id: int,
+    document_id: int,
+    chunk_index: int,
+) -> DocumentChunk | None:
+    async with async_session() as session:
+        result = await session.execute(
+            select(DocumentChunk)
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(Document.knowledge_base_id == kb_id)
+            .where(Document.status == "completed")
+            .where(DocumentChunk.document_id == document_id)
+            .where(DocumentChunk.chunk_index == chunk_index)
+        )
+        return result.scalar_one_or_none()
+
+
+async def get_chunks_by_document_and_indices(
+    kb_id: int,
+    document_id: int,
+    chunk_indices: list[int],
+) -> list[DocumentChunk]:
+    unique_indices = list(dict.fromkeys(chunk_indices))
+    if not unique_indices:
+        return []
+
+    async with async_session() as session:
+        result = await session.execute(
+            select(DocumentChunk)
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(Document.knowledge_base_id == kb_id)
+            .where(Document.status == "completed")
+            .where(DocumentChunk.document_id == document_id)
+            .where(DocumentChunk.chunk_index.in_(unique_indices))
+            .order_by(DocumentChunk.chunk_index.asc())
+        )
+        return list(result.scalars().all())
+
+
+async def get_chunk_search_items_by_document_and_indices(
+    kb_id: int,
+    document_id: int,
+    chunk_indices: list[int],
+) -> list[dict]:
+    unique_indices = list(dict.fromkeys(chunk_indices))
+    if not unique_indices:
+        return []
+
+    async with async_session() as session:
+        result = await session.execute(
+            select(DocumentChunk, Document.filename)
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(Document.knowledge_base_id == kb_id)
+            .where(Document.status == "completed")
+            .where(DocumentChunk.document_id == document_id)
+            .where(DocumentChunk.chunk_index.in_(unique_indices))
+            .order_by(DocumentChunk.chunk_index.asc())
+        )
+        rows = result.all()
+
+    return [
+        {
+            "id": chunk.id,
+            "document_id": chunk.document_id,
+            "filename": filename,
+            "chunk_index": chunk.chunk_index,
+            "content": chunk.content,
+            "score": 1.0,
+        }
+        for chunk, filename in rows
+    ]
 
 
 # ── 文档删除 ────────────────────────────────────────────

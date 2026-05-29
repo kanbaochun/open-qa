@@ -50,7 +50,6 @@
 
     <div class="sidebar-divider" />
 
-    <!-- Chat History Section -->
     <div class="history-section">
       <div class="section-header">
         <span class="section-title">会话记录</span>
@@ -88,11 +87,46 @@
       </div>
       <el-button class="settings-btn" :icon="Setting" text size="small" />
     </div>
+
+    <el-dialog
+      v-model="newChatDialogVisible"
+      title="新建对话"
+      width="360px"
+      align-center
+    >
+      <el-form label-position="top">
+        <el-form-item label="知识库">
+          <el-select
+            v-model="newChatKnowledgeBaseIds"
+            clearable
+            filterable
+            multiple
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="直接大模型聊天"
+            :loading="kbLoading"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="kb in knowledgeBases"
+              :key="kb.id"
+              :label="kb.name"
+              :value="kb.id"
+            />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="newChatDialogVisible = false">取消</el-button>
+        <el-button type="primary" @click="confirmNewChat">创建</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted } from "vue";
+import { ref, onMounted } from "vue";
+import { storeToRefs } from "pinia";
 import { useRouter, useRoute } from "vue-router";
 import {
   ChatDotRound,
@@ -107,15 +141,21 @@ import {
 
 import { useAppStore } from "@/stores/app";
 import { useChatStore } from "@/stores/chat";
+import { useKnowledgeStore } from "@/stores/knowledge";
 import { ElMessageBox } from "element-plus";
 
 const router = useRouter();
 const route = useRoute();
 const appStore = useAppStore();
 const chatStore = useChatStore();
+const knowledgeStore = useKnowledgeStore();
+const { knowledgeBases, kbLoading } = storeToRefs(knowledgeStore);
+const newChatDialogVisible = ref(false);
+const newChatKnowledgeBaseIds = ref<number[]>([]);
 
 onMounted(() => {
   chatStore.loadConversations();
+  knowledgeStore.loadKnowledgeBases();
 });
 
 function formatConvTime(dateStr: string) {
@@ -137,9 +177,15 @@ function formatConvTime(dateStr: string) {
   });
 }
 
-async function handleNewChat() {
+function handleNewChat() {
   appStore.setMode("chat");
-  await chatStore.createNewConversation();
+  newChatKnowledgeBaseIds.value = [];
+  newChatDialogVisible.value = true;
+}
+
+function confirmNewChat() {
+  chatStore.startNewConversation(newChatKnowledgeBaseIds.value);
+  newChatDialogVisible.value = false;
   if (route.path !== "/chat") {
     router.push("/chat");
   }
@@ -152,8 +198,8 @@ function handleSkillsClick() {
   }
 }
 
-async function handleSelectConversation(id: number) {
-  await chatStore.selectConversation(id);
+function handleSelectConversation(id: number) {
+  chatStore.selectConversation(id);
   if (route.path !== "/chat") {
     router.push("/chat");
   }
@@ -164,11 +210,12 @@ async function handleDeleteConversation(id: number) {
     await ElMessageBox.confirm("删除该对话记录？", "确认", {
       type: "warning",
     });
-    await chatStore.removeConversation(id);
+    chatStore.removeConversation(id);
   } catch {
     // cancelled
   }
 }
+
 </script>
 
 <style scoped>
@@ -340,6 +387,7 @@ async function handleDeleteConversation(id: number) {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  margin-top: auto;
   padding: 10px 16px;
   border-top: 1px solid var(--sidebar-border);
   flex-shrink: 0;

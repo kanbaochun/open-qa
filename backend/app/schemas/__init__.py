@@ -1,9 +1,3 @@
-from app.schemas.chat import (
-    ConversationListResponse,
-    ConversationResponse,
-    MessageCreate,
-    MessageResponse,
-)
 from app.schemas.knowledge import (
     DocumentListResponse,
     DocumentResponse,
@@ -11,10 +5,6 @@ from app.schemas.knowledge import (
 )
 
 __all__ = [
-    "ConversationListResponse",
-    "ConversationResponse",
-    "MessageCreate",
-    "MessageResponse",
     "DocumentListResponse",
     "DocumentResponse",
     "RagQueryRequest",

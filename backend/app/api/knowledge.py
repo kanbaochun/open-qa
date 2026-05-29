@@ -2,8 +2,9 @@ import logging
 import mimetypes
 import os
 import uuid
+from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 
@@ -14,6 +15,8 @@ from app.schemas.knowledge import (
     ChunkConfigUpdate,
     ChunkListResponse,
     ChunkResponse,
+    ChunkSearchRequest,
+    ChunkSearchResponse,
     DocumentListResponse,
     DocumentResponse,
     KnowledgeBaseCreate,
@@ -22,9 +25,13 @@ from app.schemas.knowledge import (
 from app.services.doc_service import (
     delete_document,
     delete_knowledge_base_documents,
+    get_chunk_by_document_and_index,
+    get_chunks_by_document_and_indices,
     list_kb_documents,
     parse_document_to_kb,
     save_uploaded_document,
+    search_chunks_by_bm25,
+    search_chunks_by_embedding,
     start_document_parse,
     update_document_chunk_config,
     validate_file,
@@ -91,13 +98,20 @@ async def create_knowledge_base(
 @router.get("/bases", response_model=list[KnowledgeBaseResponse])
 async def list_knowledge_bases(user: dict = Depends(get_current_user)):
     async with async_session() as session:
+        doc_counts = (
+            select(
+                Document.knowledge_base_id.label("knowledge_base_id"),
+                func.count(Document.id).label("doc_count"),
+            )
+            .group_by(Document.knowledge_base_id)
+            .subquery()
+        )
         result = await session.execute(
             select(
                 KnowledgeBase,
-                func.count(Document.id).label("doc_count"),
+                func.coalesce(doc_counts.c.doc_count, 0).label("doc_count"),
             )
-            .outerjoin(Document, Document.knowledge_base_id == KnowledgeBase.id)
-            .group_by(KnowledgeBase.id)
+            .outerjoin(doc_counts, doc_counts.c.knowledge_base_id == KnowledgeBase.id)
             .order_by(KnowledgeBase.created_at.desc())
         )
         rows = result.all()
@@ -348,6 +362,81 @@ async def get_document_chunks(
             chunks=[ChunkResponse.model_validate(c) for c in chunks],
             total=len(chunks),
         )
+
+
+@router.post(
+    "/bases/{kb_id}/chunks/search/bm25",
+    response_model=ChunkSearchResponse,
+)
+async def search_chunks_bm25(
+    kb_id: int,
+    body: ChunkSearchRequest,
+    user: dict = Depends(get_current_user),
+):
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+
+    results = await search_chunks_by_bm25(kb_id, body.query, body.top_k)
+    return ChunkSearchResponse(results=results, total=len(results))
+
+
+@router.post(
+    "/bases/{kb_id}/chunks/search/vector",
+    response_model=ChunkSearchResponse,
+)
+async def search_chunks_vector(
+    kb_id: int,
+    body: ChunkSearchRequest,
+    user: dict = Depends(get_current_user),
+):
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+
+    results = await search_chunks_by_embedding(kb_id, body.query, body.top_k)
+    return ChunkSearchResponse(results=results, total=len(results))
+
+
+@router.get(
+    "/bases/{kb_id}/documents/{document_id}/chunks",
+    response_model=ChunkListResponse,
+)
+async def get_document_chunks_by_indices(
+    kb_id: int,
+    document_id: int,
+    chunk_index: Annotated[list[int], Query(min_length=1)],
+    user: dict = Depends(get_current_user),
+):
+    chunks = await get_chunks_by_document_and_indices(
+        kb_id,
+        document_id,
+        chunk_index,
+    )
+    if not chunks:
+        raise HTTPException(status_code=404, detail="切片不存在")
+    return ChunkListResponse(
+        chunks=[ChunkResponse.model_validate(chunk) for chunk in chunks],
+        total=len(chunks),
+    )
+
+
+@router.get(
+    "/bases/{kb_id}/documents/{document_id}/chunks/{chunk_index}",
+    response_model=ChunkResponse,
+)
+async def get_document_chunk_by_index(
+    kb_id: int,
+    document_id: int,
+    chunk_index: int,
+    user: dict = Depends(get_current_user),
+):
+    chunk = await get_chunk_by_document_and_index(kb_id, document_id, chunk_index)
+    if not chunk:
+        raise HTTPException(status_code=404, detail="切片不存在")
+    return ChunkResponse.model_validate(chunk)
 
 
 @router.get("/health")

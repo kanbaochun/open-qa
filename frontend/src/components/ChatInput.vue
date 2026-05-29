@@ -39,20 +39,24 @@
           <el-icon v-else><Promotion /></el-icon>
         </el-button>
       </div>
-    </div>
-    <div class="input-disclaimer">
-      AI 生成的内容可能存在错误，请核查关键信息。
+      <div class="input-disclaimer">
+        {{ footerText }}
+      </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { nextTick, ref } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { Plus, Promotion } from "@element-plus/icons-vue";
 
-defineProps<{
+const props = withDefaults(defineProps<{
   disabled?: boolean;
-}>();
+  knowledgeBaseNames?: string[];
+}>(), {
+  disabled: false,
+  knowledgeBaseNames: () => [],
+});
 
 const emit = defineEmits<{
   send: [content: string];
@@ -61,6 +65,12 @@ const emit = defineEmits<{
 const inputText = ref("");
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
 const isChatting = ref(false);
+const footerText = computed(() => {
+  if (props.knowledgeBaseNames.length === 0) {
+    return "AI 生成的内容可能存在错误，请核查关键信息。";
+  }
+  return `当前知识库：${props.knowledgeBaseNames.join("、")}`;
+});
 
 function autoResize() {
   nextTick(() => {
@@ -138,7 +148,8 @@ function handleSend() {
 .toolbar-left {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
+  min-width: 0;
 }
 
 .tool-btn {
@@ -182,10 +193,12 @@ function handleSend() {
 }
 
 .input-disclaimer {
-  text-align: center;
+  text-align: left;
   font-size: 11px;
   color: #c0c4cc;
-  margin-top: 8px;
+  margin-top: 4px;
+  padding-left: 2px;
+  padding-bottom: 2px;
   pointer-events: none;
 }
 </style>

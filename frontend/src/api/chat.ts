@@ -1,13 +1,3 @@
-import client from "./client";
-
-export interface Conversation {
-  id: number;
-  title: string | null;
-  created_at: string;
-  updated_at: string;
-  messages: Message[];
-}
-
 export interface Message {
   id: number;
   conversation_id: number;
@@ -16,11 +6,6 @@ export interface Message {
   thinking?: string | null;
   tool_calls?: ToolCallEvent[] | null;
   created_at: string;
-}
-
-export interface ConversationListResponse {
-  conversations: Conversation[];
-  total: number;
 }
 
 export interface ToolCallEvent {
@@ -33,40 +18,17 @@ export interface ThinkingEvent {
   content: string;
 }
 
+export interface ChatHistoryMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
 export interface ChatStreamCallbacks {
   onToken: (chunk: string) => void;
   onThinking?: (event: ThinkingEvent) => void;
   onToolResult: (event: ToolCallEvent) => void;
   onDone: (fullText: string, fullThinking?: string) => void;
   onError: (err: Error) => void;
-}
-
-export async function createConversation(
-  title: string
-): Promise<Conversation> {
-  const res = await client.post<Conversation>("/chat/conversations", { title });
-  return res.data;
-}
-
-export async function getConversations(): Promise<ConversationListResponse> {
-  const res = await client.get<ConversationListResponse>("/chat/conversations");
-  return res.data;
-}
-
-export async function getConversation(id: number): Promise<Conversation> {
-  const res = await client.get<Conversation>(`/chat/conversations/${id}`);
-  return res.data;
-}
-
-export async function deleteConversation(id: number): Promise<void> {
-  await client.delete(`/chat/conversations/${id}`);
-}
-
-export async function getMessages(id: number): Promise<Message[]> {
-  const res = await client.get<Message[]>(
-    `/chat/conversations/${id}/messages`
-  );
-  return res.data;
 }
 
 function parseSSEStream(
@@ -82,7 +44,6 @@ function parseSSEStream(
   let fullThinking = "";
   let buffer = "";
 
-  /** Process a single SSE event part. Returns true if the stream is done. */
   function processPart(part: string): boolean {
     if (!part.trim()) return false;
 
@@ -131,7 +92,6 @@ function parseSSEStream(
     return false;
   }
 
-  /** Process buffered data and flush any remaining events. */
   function drainBuffer(): boolean {
     if (!buffer.trim()) return false;
     buffer += "\n\n";
@@ -158,7 +118,6 @@ function parseSSEStream(
         }
       }
 
-      // Flush any remaining data in the buffer
       if (drainBuffer()) return;
       onDone(fullText, fullThinking);
     } catch (err) {
@@ -170,9 +129,30 @@ function parseSSEStream(
   return pump();
 }
 
+async function readErrorMessage(response: Response): Promise<string> {
+  try {
+    const data = await response.clone().json();
+    if (typeof data?.detail === "string") return data.detail;
+    if (typeof data?.message === "string") return data.message;
+  } catch {
+    // fall through to text body
+  }
+
+  try {
+    const text = await response.text();
+    if (text.trim()) return text;
+  } catch {
+    // fall through to status message
+  }
+
+  return `HTTP ${response.status}`;
+}
+
 export async function streamChat(
   content: string,
-  conversationId: number | null,
+  knowledgeBaseIds: number[],
+  history: ChatHistoryMessage[],
+  topK: number,
   cbs: ChatStreamCallbacks
 ): Promise<void> {
   const response = await fetch("/api/chat/stream", {
@@ -181,11 +161,16 @@ export async function streamChat(
       "Content-Type": "application/json",
       Accept: "text/event-stream",
     },
-    body: JSON.stringify({ content, conversation_id: conversationId }),
+    body: JSON.stringify({
+      content,
+      knowledge_base_ids: knowledgeBaseIds,
+      history,
+      top_k: topK,
+    }),
   });
 
   if (!response.ok) {
-    cbs.onError(new Error(`HTTP ${response.status}`));
+    cbs.onError(new Error(await readErrorMessage(response)));
     return;
   }
 
@@ -198,13 +183,4 @@ export async function streamChat(
     cbs.onError,
     cbs.onThinking,
   );
-}
-
-export async function streamRag(
-  question: string,
-  conversationId: number | null,
-  _topK: number,
-  cbs: ChatStreamCallbacks
-): Promise<void> {
-  return streamChat(question, conversationId, cbs);
 }

@@ -5,14 +5,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from starlette.responses import StreamingResponse
 
 from app.core.agent import stream_agent_response
-from app.core.llm import chat
 from app.core.security import get_current_user
-from app.schemas.chat import (
-    ConversationListResponse,
-    ConversationResponse,
-    MessageCreate,
-)
-from app.services import chat_service
+from app.models.base import async_session
+from app.models.knowledge import KnowledgeBase
 
 logger = logging.getLogger(__name__)
 
@@ -20,136 +15,71 @@ router = APIRouter(prefix="/api/chat", tags=["chat"])
 
 
 def _sse_event(event: str, data: dict) -> str:
-    """Format a Server-Sent Events chunk with JSON data."""
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-@router.post("/conversations", response_model=ConversationResponse)
-async def create_conversation(
-    body: dict, user: dict = Depends(get_current_user)
-):
-    title = body.get("title", "New Chat")
-    return await chat_service.create_conversation(title)
+def _parse_int_list(value, field_name: str) -> list[int]:
+    if value in (None, ""):
+        return []
+    raw_items = value if isinstance(value, list) else [value]
+    ids: list[int] = []
+    for item in raw_items:
+        try:
+            parsed = int(item)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"{field_name} 必须是数字数组") from exc
+        if parsed not in ids:
+            ids.append(parsed)
+    return ids
 
 
-@router.get("/conversations", response_model=ConversationListResponse)
-async def list_conversations(
-    limit: int = 50, offset: int = 0, user: dict = Depends(get_current_user)
-):
-    return await chat_service.list_conversations(limit, offset)
+def _parse_history(value) -> list[dict[str, str]]:
+    if not isinstance(value, list):
+        return []
+
+    history: list[dict[str, str]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        content = item.get("content")
+        if role not in ("user", "assistant") or not isinstance(content, str):
+            continue
+        if content.strip():
+            history.append({"role": role, "content": content})
+    return history
 
 
-@router.get("/conversations/{conv_id}", response_model=ConversationResponse)
-async def get_conversation(
-    conv_id: int, user: dict = Depends(get_current_user)
-):
-    conv = await chat_service.get_conversation(conv_id)
-    if conv is None:
-        raise HTTPException(status_code=404, detail="Conversation not found")
-    messages = await chat_service.get_messages(conv_id)
-    conv.messages = messages
-    return conv
-
-
-@router.delete("/conversations/{conv_id}")
-async def delete_conversation(
-    conv_id: int, user: dict = Depends(get_current_user)
-):
-    deleted = await chat_service.delete_conversation(conv_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Conversation not found")
-    return {"detail": "deleted"}
-
-
-@router.patch("/conversations/{conv_id}")
-async def update_conversation_title(
-    conv_id: int, body: dict, user: dict = Depends(get_current_user)
-):
-    title = body.get("title", "")
-    conv = await chat_service.update_conversation_title(conv_id, title)
-    if conv is None:
-        raise HTTPException(status_code=404, detail="Conversation not found")
-    return conv
-
-
-@router.get("/conversations/{conv_id}/messages")
-async def get_messages(
-    conv_id: int, user: dict = Depends(get_current_user)
-):
-    return await chat_service.get_messages(conv_id)
+async def _ensure_knowledge_bases(knowledge_base_ids: list[int]) -> None:
+    async with async_session() as session:
+        for knowledge_base_id in knowledge_base_ids:
+            kb = await session.get(KnowledgeBase, knowledge_base_id)
+            if not kb:
+                raise HTTPException(status_code=404, detail="知识库不存在")
 
 
 @router.post("/stream")
-async def stream_chat_endpoint(
-    body: dict, user: dict = Depends(get_current_user)
-):
-    """Unified streaming endpoint using DeepAgent with tool calling.
+async def stream_chat_endpoint(body: dict, user: dict = Depends(get_current_user)):
+    content = str(body.get("content", "")).strip()
+    knowledge_base_ids = _parse_int_list(body.get("knowledge_base_ids"), "knowledge_base_ids")
+    chat_history = _parse_history(body.get("history"))
 
-    Accepts SSE via the agent, which can invoke knowledge search tools
-    automatically when needed.
-    """
-    content = body.get("content", "")
-    conversation_id = body.get("conversation_id")
-
-    if not content.strip():
+    if not content:
         raise HTTPException(status_code=400, detail="Content is required")
 
-    if not conversation_id:
-        conv = await chat_service.create_conversation("New Chat")
-        conversation_id = conv.id
-
-    await chat_service.add_message(
-        MessageCreate(content=content, conversation_id=conversation_id, role="user")
-    )
-
-    history = await chat_service.get_messages(conversation_id)
-    messages = [
-        {"role": m.role, "content": m.content}
-        for m in history
-        if m.role in ("user", "assistant")
-    ]
+    await _ensure_knowledge_bases(knowledge_base_ids)
 
     async def event_stream():
-        full_response = ""
-        full_thinking = ""
-        collected_tool_calls = []
         try:
-            async for event_type, data in stream_agent_response(messages):
-                if event_type == "token":
-                    full_response += data.get("content", "")
-                elif event_type == "thinking":
-                    full_thinking += data.get("content", "")
-                elif event_type == "tool_result":
-                    collected_tool_calls.append(data)
+            messages = [*chat_history, {"role": "user", "content": content}]
+            async for event_type, data in stream_agent_response(
+                messages,
+                knowledge_base_ids=knowledge_base_ids,
+            ):
                 yield _sse_event(event_type, data)
         except Exception as e:
-            logger.exception("Agent stream error")
+            logger.exception("Chat stream error")
             yield _sse_event("error", {"message": str(e)})
-
-        # Always save the assistant response — even partial ones
-        if full_response:
-            await chat_service.add_message(
-                MessageCreate(
-                    content=full_response,
-                    conversation_id=conversation_id,
-                    role="assistant",
-                    thinking=full_thinking or None,
-                    tool_calls=collected_tool_calls or None,
-                )
-            )
-
-        # Auto-title new conversations from first user message
-        msgs = await chat_service.get_messages(conversation_id)
-        if len(msgs) <= 2:
-            try:
-                title_msg = [
-                    {"role": "system", "content": "Summarize the user message into a short title (max 20 chars). Reply with only the title, no quotes."},
-                    {"role": "user", "content": content},
-                ]
-                title = (await chat(title_msg)).strip()[:50]
-                await chat_service.update_conversation_title(conversation_id, title)
-            except Exception:
-                pass
 
     return StreamingResponse(
         event_stream(),
@@ -160,11 +90,3 @@ async def stream_chat_endpoint(
             "X-Accel-Buffering": "no",
         },
     )
-
-
-@router.post("/rag")
-async def stream_rag_endpoint(
-    body: dict, user: dict = Depends(get_current_user)
-):
-    """RAG endpoint — uses the same agent under the hood."""
-    return await stream_chat_endpoint(body, user)

@@ -72,6 +72,25 @@ class ChunkListResponse(BaseModel):
     total: int
 
 
+class ChunkSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1)
+    top_k: int = Field(default=5, ge=1, le=50)
+
+
+class ChunkSearchItem(BaseModel):
+    id: int
+    document_id: int
+    filename: str
+    chunk_index: int
+    content: str
+    score: float
+
+
+class ChunkSearchResponse(BaseModel):
+    results: list[ChunkSearchItem]
+    total: int
+
+
 # ── RAG ─────────────────────────────────────────────────
 
 class RagQueryRequest(BaseModel):

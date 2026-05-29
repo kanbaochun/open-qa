@@ -141,4 +141,13 @@ const renderedContent = computed(() => {
   background-color: #f5f7fa;
   font-weight: 600;
 }
+
+.markdown-content :deep(img) {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 10px 0;
+  border-radius: 6px;
+  border: 1px solid #e4e7ed;
+}
 </style>

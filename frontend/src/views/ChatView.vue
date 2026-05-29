@@ -15,9 +15,18 @@
         </svg>
       </div>
       <h1 class="empty-greeting">有什么可以帮你的?</h1>
+      <el-alert
+        v-if="streamError"
+        class="chat-error"
+        type="error"
+        :title="streamError"
+        :closable="false"
+        show-icon
+      />
       <ChatInput
         class="center-input"
         :disabled="false"
+        :knowledge-base-names="selectedKnowledgeBaseNames"
         @send="onSend"
       />
     </div>
@@ -56,34 +65,45 @@
 
       <ChatInput
         :disabled="isStreaming"
+        :knowledge-base-names="selectedKnowledgeBaseNames"
         @send="onSend"
+      />
+      <el-alert
+        v-if="streamError"
+        class="chat-error"
+        type="error"
+        :title="streamError"
+        :closable="false"
+        show-icon
       />
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useChatStore } from "@/stores/chat";
-import { useAppStore } from "@/stores/app";
+import { useKnowledgeStore } from "@/stores/knowledge";
 import ChatMessage from "@/components/ChatMessage.vue";
 import ChatInput from "@/components/ChatInput.vue";
 import type { ToolCallEvent } from "@/api/chat";
 
 const chatStore = useChatStore();
-const appStore = useAppStore();
-const { messages, isStreaming, streamingContent, streamingThinking, toolCalls, messageThinkings, messageToolCalls } = storeToRefs(chatStore);
+const knowledgeStore = useKnowledgeStore();
+const { messages, selectedKnowledgeBaseIds, isStreaming, streamingContent, streamingThinking, toolCalls, streamError, messageThinkings, messageToolCalls } = storeToRefs(chatStore);
+const { knowledgeBases } = storeToRefs(knowledgeStore);
 
 const hasContent = computed(() => messages.value.length > 0 || isStreaming.value);
-
-onMounted(() => {
-  chatStore.loadConversations();
+const selectedKnowledgeBaseNames = computed(() => {
+  const selected = new Set(selectedKnowledgeBaseIds.value);
+  return knowledgeBases.value
+    .filter((kb) => selected.has(kb.id))
+    .map((kb) => kb.name);
 });
 
 async function onSend(content: string) {
-  const useRag = appStore.currentMode === "rag";
-  await chatStore.sendMessage(content, useRag);
+  await chatStore.sendMessage(content);
 }
 
 function getThinking(msgId: number): string | undefined {
@@ -166,6 +186,11 @@ watch(
   font-weight: 500;
   color: #1a1a1a;
   margin: 0 0 28px;
+}
+
+.chat-error {
+  max-width: 800px;
+  margin: 0 auto 12px;
 }
 
 .center-input {

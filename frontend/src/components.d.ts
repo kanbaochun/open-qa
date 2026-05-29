@@ -10,6 +10,7 @@ declare module 'vue' {
     ChatInput: typeof import('./components/ChatInput.vue')['default']
     ChatMessage: typeof import('./components/ChatMessage.vue')['default']
     DocUpload: typeof import('./components/DocUpload.vue')['default']
+    ElAlert: typeof import('element-plus/es')['ElAlert']
     ElAvatar: typeof import('element-plus/es')['ElAvatar']
     ElButton: typeof import('element-plus/es')['ElButton']
     ElCollapse: typeof import('element-plus/es')['ElCollapse']

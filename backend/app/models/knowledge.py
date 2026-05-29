@@ -3,6 +3,7 @@ import uuid
 from sqlalchemy import (
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -10,8 +11,10 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
+from pgvector.sqlalchemy import Vector
 
 from app.models.base import Base
+from app.core.embedding import get_embedding_dim
 
 
 class KnowledgeBase(Base):
@@ -74,6 +77,13 @@ class DocumentChunk(Base):
     )
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(get_embedding_dim()), nullable=True
+    )
     created_at: Mapped[DateTime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+Index("ix_documents_knowledge_base_id", Document.knowledge_base_id)
+Index("ix_document_chunks_document_id", DocumentChunk.document_id)

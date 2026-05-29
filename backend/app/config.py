@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     # 向量模型配置
     EMBEDDING_URL: str = "http://models.prod.cai-inc.com/bge-m3/v1/embeddings"
     EMBEDDING_MODEL: str = "bge-m3"
+    EMBEDDING_TIMEOUT_SECONDS: float = 30.0
 
     # Milvus 配置
     MILVUS_URI: str = "http://10.170.182.199:19530"

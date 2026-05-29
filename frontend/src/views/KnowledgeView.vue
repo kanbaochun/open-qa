@@ -23,6 +23,15 @@
       <span>加载中...</span>
     </div>
 
+    <div v-else-if="store.kbError" class="empty-state">
+      <el-icon :size="52" color="#c0c4cc"><Folder /></el-icon>
+      <h2>知识库加载失败</h2>
+      <p>{{ store.kbError }}</p>
+      <el-button type="primary" @click="store.loadKnowledgeBases(true)">
+        重试
+      </el-button>
+    </div>
+
     <div v-else-if="filteredKnowledgeBases.length === 0" class="empty-state">
       <el-icon :size="52" color="#c0c4cc"><Folder /></el-icon>
       <h2>{{ searchKeyword ? "没有找到匹配的知识库" : "还没有知识库" }}</h2>
@@ -134,7 +143,8 @@ async function handleCreate() {
     showCreateDialog.value = false;
     createForm.value = { name: "", description: "" };
   } catch (e) {
-    ElMessage.error("创建失败");
+    const message = e instanceof Error ? e.message : "创建失败";
+    ElMessage.error(message);
   } finally {
     creating.value = false;
   }

@@ -11,19 +11,38 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
   // ── 知识库列表 ────────────────────────────────────────
   const knowledgeBases = ref<KnowledgeBaseItem[]>([]);
   const kbLoading = ref(false);
+  const kbLoaded = ref(false);
+  const kbError = ref("");
+  let kbLoadPromise: Promise<void> | null = null;
 
-  async function loadKnowledgeBases() {
+  async function loadKnowledgeBases(force = false) {
+    if (kbLoadPromise) return kbLoadPromise;
+    if (kbLoaded.value && !force) return;
+
     kbLoading.value = true;
-    try {
-      knowledgeBases.value = await knowledgeApi.getKnowledgeBases();
-    } finally {
-      kbLoading.value = false;
-    }
+    kbError.value = "";
+    kbLoadPromise = knowledgeApi
+      .getKnowledgeBases()
+      .then((items) => {
+        knowledgeBases.value = items;
+        kbLoaded.value = true;
+      })
+      .catch((err) => {
+        kbError.value = err instanceof Error ? err.message : "知识库加载失败";
+        throw err;
+      })
+      .finally(() => {
+        kbLoading.value = false;
+        kbLoadPromise = null;
+      });
+    return kbLoadPromise;
   }
 
   async function createKnowledgeBase(name: string, description: string = "") {
-    await knowledgeApi.createKnowledgeBase(name, description);
-    await loadKnowledgeBases();
+    const kb = await knowledgeApi.createKnowledgeBase(name, description);
+    knowledgeBases.value = [kb, ...knowledgeBases.value.filter((item) => item.id !== kb.id)];
+    kbLoaded.value = true;
+    return kb;
   }
 
   async function deleteKnowledgeBase(id: number) {
@@ -135,6 +154,8 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
   return {
     knowledgeBases,
     kbLoading,
+    kbLoaded,
+    kbError,
     loadKnowledgeBases,
     createKnowledgeBase,
     deleteKnowledgeBase,
