@@ -13,7 +13,7 @@ class KnowledgeBaseCreate(BaseModel):
 class ChunkConfigUpdate(BaseModel):
     chunk_strategy: str = Field(
         ...,
-        pattern="^(markdown_llm|fixed_length|sentence|paragraph|recursive)$",
+        pattern="^(markdown_structure|markdown_llm|fixed_length|sentence|paragraph|recursive)$",
     )
     chunk_config: dict
 

@@ -1,6 +1,7 @@
 """LangChain DeepAgent setup — agent creation and streaming."""
 
 import asyncio
+import json
 import logging
 import re
 from langchain_core.messages import ToolMessage
@@ -16,13 +17,22 @@ from app.services.doc_service import (
 
 logger = logging.getLogger(__name__)
 
+
+def format_tool_content_for_client(content) -> str:
+    if isinstance(content, str):
+        return content
+    try:
+        return json.dumps(content, ensure_ascii=False)
+    except TypeError:
+        return str(content)
+
 AGENT_SYSTEM_PROMPT = """【角色定位】
 你是政采云知识问答助手，负责基于工具检索结果为用户提供准确的回答。
 
 【回答原则】
 - 无需调用工具的可直接回答。
 - 回答必须严格依据已提供的工具检索内容，尽可能引用原文并说明引用来源，不要对原文删改和总结（可以适当增加换行符），禁止编造。
-- 如果工具检索内容中包含 Markdown 图片（例如 ![](http://...)），回答相关步骤或内容时必须将这些图片 Markdown 原样输出，不能改写、删除或只描述图片。
+- 如果工具检索内容中包含 Markdown 图片（例如 ![](http://...)），回答相关步骤或内容时必须将这些图片 Markdown 原样输出（若未引用到则无需输出），不能改写、删除或只描述图片。
 - 答案输出必须为Markdown格式，回答尽可能以表格形式展示，确保语法正确（如标题、列表、链接完整）。
 - 无需说明来自于（fileId: 122, chunkId: 7），只需要说明来自于某一文件和具体章节（若有）。
 - 多份文档存在关联时，需自动整合并梳理完整流程；如制度口径冲突，优先采用最新正式文件。"""
@@ -304,13 +314,14 @@ async def stream_agent_response(
                 for msg in data["tools"].get("messages", []):
                     if isinstance(msg, ToolMessage):
                         args = tool_call_args_map.get(msg.tool_call_id, {})
-                        for url in re.findall(r"!\[[^\]]*\]\((https?://[^)\s]+)\)", str(msg.content)):
+                        content = format_tool_content_for_client(msg.content)
+                        for url in re.findall(r"!\[[^\]]*\]\((https?://[^)\s]+)\)", content):
                             if url not in tool_image_urls:
                                 tool_image_urls.append(url)
                         yield ("tool_result", {
                             "name": msg.name,
                             "args": args,
-                            "content": str(msg.content),
+                            "content": content,
                         })
 
         elif mode == "messages":

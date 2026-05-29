@@ -67,7 +67,7 @@ const textareaRef = ref<HTMLTextAreaElement | null>(null);
 const isChatting = ref(false);
 const footerText = computed(() => {
   if (props.knowledgeBaseNames.length === 0) {
-    return "AI 生成的内容可能存在错误，请核查关键信息。";
+    return "未选择知识库，将直接与大模型对话";
   }
   return `当前知识库：${props.knowledgeBaseNames.join("、")}`;
 });

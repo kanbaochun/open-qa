@@ -115,6 +115,7 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     if (isParsingStatus(updated.status)) {
       scheduleParsePolling(kbId, id);
     }
+    return updated;
   }
 
   async function saveDocumentChunkConfig(
@@ -132,6 +133,25 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     documents.value = documents.value.map((doc) =>
       doc.id === id ? updated : doc
     );
+    return updated;
+  }
+
+  async function waitForDocumentParseDone(
+    kbId: number,
+    id: number,
+    attemptsLeft = 120
+  ): Promise<DocumentItem | null> {
+    if (attemptsLeft <= 0) {
+      return documents.value.find((item) => item.id === id) || null;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await loadDocuments(kbId);
+    const doc = documents.value.find((item) => item.id === id) || null;
+    if (!doc || !isParsingStatus(doc.status)) {
+      return doc;
+    }
+    return waitForDocumentParseDone(kbId, id, attemptsLeft - 1);
   }
 
   // ── 切片详情 ──────────────────────────────────────────
@@ -166,6 +186,7 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     removeDocument,
     parseDocument,
     saveDocumentChunkConfig,
+    waitForDocumentParseDone,
     chunks,
     loadChunks,
     saveChunkConfig,

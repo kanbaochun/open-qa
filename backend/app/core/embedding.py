@@ -11,14 +11,22 @@ def get_embedding_dim() -> int:
     return 1024
 
 
+def truncate_embedding_text(text: str) -> str:
+    max_chars = settings.EMBEDDING_MAX_CHARS
+    if max_chars <= 0 or len(text) <= max_chars:
+        return text
+    return text[:max_chars]
+
+
 def get_embeddings(texts: list[str]) -> list[list[float]]:
     if not texts:
         return []
+    embedding_texts = [truncate_embedding_text(text) for text in texts]
 
     try:
         response = requests.post(
             settings.EMBEDDING_URL,
-            json={"input": texts, "model": settings.EMBEDDING_MODEL},
+            json={"input": embedding_texts, "model": settings.EMBEDDING_MODEL},
             timeout=settings.EMBEDDING_TIMEOUT_SECONDS,
         )
         response.raise_for_status()

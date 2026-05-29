@@ -36,14 +36,19 @@ from app.schemas.knowledge import DocumentResponse
 logger = logging.getLogger(__name__)
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".md", ".txt", ".markdown"}
-DEFAULT_DOCUMENT_CHUNK_STRATEGY = "markdown_llm"
-DEFAULT_DOCUMENT_CHUNK_CONFIG = {"max_char": 6000, "overlap_lines": 1}
+DEFAULT_DOCUMENT_CHUNK_STRATEGY = "markdown_structure"
+DEFAULT_DOCUMENT_CHUNK_CONFIG = {
+    "max_chars": 8000,
+    "min_chars": 600,
+    "max_heading_level": 3,
+}
+MARKDOWN_STRUCTURE_MIN_MAX_CHARS = DEFAULT_DOCUMENT_CHUNK_CONFIG["max_chars"]
 LLM_MARKDOWN_CHUNK_PROMPT = """【任务描述】
 你是一个智能文档切分助手，按照【切分原则】对【输入文本】进行切分，严格按照【输出格式】回复。
 
 【切分原则】
 - Markdown表格必须整块完整划分，严禁把一张表格拆成两段。
-- 优先按照章节切分，保证单块语义完整、逻辑连贯，若章节过长超过6000字可以切分成多块。
+- 优先按照章节切分，保证单块语义完整、逻辑连贯，若章节过长超过8000字可以切分成多块。
 - 【输入文本】是一段包含连续文本内容的字符串，每行前面标有原始行号(见【示例输入】)。
 
 【示例输入】
@@ -68,6 +73,15 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 class ChunkItem:
     summary: str
     content: str
+
+
+@dataclass
+class MarkdownSection:
+    level: int
+    title: str
+    path: str
+    start_line: int
+    end_line: int
 
 
 def tokenize_for_bm25(text: str) -> list[str]:
@@ -305,8 +319,12 @@ async def chunk_text_async(
     strategy: str = "fixed_length",
     config: dict | None = None,
 ) -> list[str]:
-    """Split text, using the LLM-assisted Markdown strategy when configured."""
+    """Split text, using Markdown-specific strategies when configured."""
     config = config or {}
+
+    if strategy == "markdown_structure":
+        config = normalize_chunk_config(strategy, config)
+        return [item.content for item in _chunk_markdown_items_by_structure(text, config)]
 
     if strategy == "markdown_llm":
         chunks = await _chunk_markdown_by_llm(text, config)
@@ -316,6 +334,396 @@ async def chunk_text_async(
         return _chunk_by_paragraph(text, {"chunk_size": config.get("chunk_size", 1000)})
 
     return chunk_text(text, strategy=strategy, config=config)
+
+
+def _coerce_positive_int(value: object, default: int) -> int:
+    try:
+        parsed = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed > 0 else default
+
+
+def normalize_chunk_config(strategy: str, config: dict | None) -> dict:
+    normalized = dict(config or {})
+    if strategy != "markdown_structure":
+        return normalized
+
+    normalized = {**DEFAULT_DOCUMENT_CHUNK_CONFIG, **normalized}
+    max_chars = _coerce_positive_int(
+        normalized.get(
+            "max_chars",
+            normalized.get("max_char", normalized.get("chunk_size")),
+        ),
+        MARKDOWN_STRUCTURE_MIN_MAX_CHARS,
+    )
+    normalized["max_chars"] = max(max_chars, MARKDOWN_STRUCTURE_MIN_MAX_CHARS)
+    normalized["min_chars"] = _coerce_positive_int(
+        normalized.get("min_chars"),
+        DEFAULT_DOCUMENT_CHUNK_CONFIG["min_chars"],
+    )
+    normalized["max_heading_level"] = min(
+        3,
+        _coerce_positive_int(
+            normalized.get("max_heading_level"),
+            DEFAULT_DOCUMENT_CHUNK_CONFIG["max_heading_level"],
+        ),
+    )
+    return normalized
+
+
+def _detect_markdown_heading(
+    line: str,
+    max_heading_level: int = 3,
+) -> tuple[int, str] | None:
+    stripped = line.strip()
+    if not stripped or len(stripped) > 160:
+        return None
+    if stripped.startswith(("|", "![", "- ", "* ", "+ ", ">")):
+        return None
+
+    atx_match = re.match(r"^(#{1,6})\s+(.+?)\s*#*\s*$", stripped)
+    if atx_match:
+        level = len(atx_match.group(1))
+        if level <= max_heading_level:
+            return level, atx_match.group(2).strip()
+        return None
+
+    chapter_match = re.match(
+        r"^(第[一二三四五六七八九十百千万零〇两\d]+章[^\n]*)$",
+        stripped,
+    )
+    if chapter_match:
+        return 1, chapter_match.group(1).strip()
+
+    section_match = re.match(
+        r"^(第[一二三四五六七八九十百千万零〇两\d]+节[^\n]*)$",
+        stripped,
+    )
+    if section_match and max_heading_level >= 2:
+        return 2, section_match.group(1).strip()
+
+    numeric_match = re.match(r"^(\d+(?:\.\d+){0,2})[\.、\s]+(\S.*)$", stripped)
+    if numeric_match:
+        level = min(numeric_match.group(1).count(".") + 1, max_heading_level)
+        return level, stripped
+
+    chinese_number_match = re.match(
+        r"^([一二三四五六七八九十百千万零〇两]+、\s*\S.*)$",
+        stripped,
+    )
+    if chinese_number_match and max_heading_level >= 2:
+        return min(3, max_heading_level), chinese_number_match.group(1).strip()
+
+    parenthesized_match = re.match(
+        r"^(（[一二三四五六七八九十百千万零〇两\d]+）\s*\S.*)$",
+        stripped,
+    )
+    if parenthesized_match and max_heading_level >= 3:
+        return 3, parenthesized_match.group(1).strip()
+
+    return None
+
+
+def _build_markdown_sections(
+    lines: list[str],
+    max_heading_level: int,
+) -> list[MarkdownSection]:
+    headings: list[tuple[int, int, str]] = []
+    in_fence = False
+
+    for index, line in enumerate(lines):
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        heading = _detect_markdown_heading(line, max_heading_level)
+        if heading:
+            level, title = heading
+            headings.append((index, level, title))
+
+    if not headings:
+        return []
+
+    sections: list[MarkdownSection] = []
+    stack: list[tuple[int, str]] = []
+
+    if headings[0][0] > 0 and "\n".join(lines[: headings[0][0]]).strip():
+        sections.append(
+            MarkdownSection(
+                level=1,
+                title="文档开头",
+                path="文档开头",
+                start_line=0,
+                end_line=headings[0][0],
+            )
+        )
+
+    for position, (start_line, level, title) in enumerate(headings):
+        while stack and stack[-1][0] >= level:
+            stack.pop()
+        stack.append((level, title))
+        path = " > ".join(item_title for _, item_title in stack)
+        end_line = len(lines)
+        for next_start_line, next_level, _ in headings[position + 1 :]:
+            if next_level <= level:
+                end_line = next_start_line
+                break
+        sections.append(
+            MarkdownSection(
+                level=level,
+                title=title,
+                path=path,
+                start_line=start_line,
+                end_line=end_line,
+            )
+        )
+
+    return sections
+
+
+def _is_table_line(line: str) -> bool:
+    stripped = line.strip()
+    return stripped.startswith("|") and stripped.endswith("|") and stripped.count("|") >= 2
+
+
+def _markdown_blocks(text: str) -> list[str]:
+    lines = text.splitlines()
+    blocks: list[str] = []
+    current: list[str] = []
+    index = 0
+
+    def flush_current() -> None:
+        nonlocal current
+        block = "\n".join(current).strip()
+        if block:
+            blocks.append(block)
+        current = []
+
+    while index < len(lines):
+        line = lines[index]
+        stripped = line.strip()
+
+        if not stripped:
+            flush_current()
+            index += 1
+            continue
+
+        if stripped.startswith("```"):
+            flush_current()
+            fence = [line]
+            index += 1
+            while index < len(lines):
+                fence.append(lines[index])
+                if lines[index].strip().startswith("```"):
+                    index += 1
+                    break
+                index += 1
+            blocks.append("\n".join(fence).strip())
+            continue
+
+        if _is_table_line(line):
+            flush_current()
+            table = [line]
+            index += 1
+            while index < len(lines) and _is_table_line(lines[index]):
+                table.append(lines[index])
+                index += 1
+            blocks.append("\n".join(table).strip())
+            continue
+
+        if re.match(r"^!\[[^\]]*\]\([^)]+\)\s*$", stripped):
+            flush_current()
+            blocks.append(line.strip())
+            index += 1
+            continue
+
+        current.append(line)
+        index += 1
+
+    flush_current()
+    return blocks
+
+
+def _split_large_markdown_content(
+    content: str,
+    summary: str,
+    max_chars: int,
+) -> list[ChunkItem]:
+    blocks = _markdown_blocks(content)
+    if not blocks:
+        return []
+
+    items: list[ChunkItem] = []
+    current = ""
+    for block in blocks:
+        if len(block) > max_chars:
+            if current.strip():
+                items.append(ChunkItem(summary=summary, content=current.strip()))
+                current = ""
+            for chunk in _chunk_fixed_length(
+                block,
+                {"chunk_size": max_chars, "chunk_overlap": 0},
+            ):
+                items.append(ChunkItem(summary=summary, content=chunk))
+            continue
+
+        candidate = f"{current}\n\n{block}" if current else block
+        if len(candidate) > max_chars and current:
+            items.append(ChunkItem(summary=summary, content=current.strip()))
+            current = block
+        else:
+            current = candidate
+
+    if current.strip():
+        items.append(ChunkItem(summary=summary, content=current.strip()))
+
+    return items
+
+
+def _same_parent_path(left: str, right: str) -> bool:
+    if " > " not in left or " > " not in right:
+        return left == right
+    return left.rsplit(" > ", 1)[0] == right.rsplit(" > ", 1)[0]
+
+
+def _merge_small_markdown_chunks(
+    items: list[ChunkItem],
+    min_chars: int,
+    max_chars: int,
+) -> list[ChunkItem]:
+    if not items:
+        return []
+
+    merged: list[ChunkItem] = []
+    current = items[0]
+    for item in items[1:]:
+        combined = f"{current.content}\n\n{item.content}"
+        can_merge = (
+            len(current.content) < min_chars
+            and len(combined) <= max_chars
+            and _same_parent_path(current.summary, item.summary)
+        )
+        if can_merge:
+            summary = (
+                current.summary
+                if current.summary == item.summary
+                else f"{current.summary} / {item.summary}"
+            )
+            current = ChunkItem(summary=summary, content=combined.strip())
+        else:
+            merged.append(current)
+            current = item
+
+    merged.append(current)
+    return merged
+
+
+def _is_child_section(parent: MarkdownSection, child: MarkdownSection) -> bool:
+    return parent.start_line < child.start_line < parent.end_line
+
+
+def _immediate_child_sections(
+    section: MarkdownSection,
+    sections: list[MarkdownSection],
+) -> list[MarkdownSection]:
+    children = [item for item in sections if _is_child_section(section, item)]
+    if not children:
+        return []
+    child_level = min(item.level for item in children)
+    return [item for item in children if item.level == child_level]
+
+
+def _top_level_sections(sections: list[MarkdownSection]) -> list[MarkdownSection]:
+    top_level: list[MarkdownSection] = []
+    for section in sections:
+        if any(_is_child_section(parent, section) for parent in sections):
+            continue
+        top_level.append(section)
+    return top_level
+
+
+def _content_for_lines(lines: list[str], start_line: int, end_line: int) -> str:
+    return "\n".join(lines[start_line:end_line]).strip()
+
+
+def _split_markdown_section_by_structure(
+    section: MarkdownSection,
+    sections: list[MarkdownSection],
+    lines: list[str],
+    max_chars: int,
+) -> list[ChunkItem]:
+    content = _content_for_lines(lines, section.start_line, section.end_line)
+    if not content:
+        return []
+    if len(content) <= max_chars:
+        return [ChunkItem(summary=section.path, content=content)]
+
+    children = _immediate_child_sections(section, sections)
+    if not children:
+        return _split_large_markdown_content(content, section.path, max_chars)
+
+    items: list[ChunkItem] = []
+    intro = _content_for_lines(lines, section.start_line, children[0].start_line)
+    if intro:
+        if len(intro) <= max_chars:
+            items.append(ChunkItem(summary=section.path, content=intro))
+        else:
+            items.extend(_split_large_markdown_content(intro, section.path, max_chars))
+
+    for child in children:
+        items.extend(
+            _split_markdown_section_by_structure(
+                child,
+                sections,
+                lines,
+                max_chars,
+            )
+        )
+
+    return items
+
+
+def _chunk_markdown_items_by_structure(text: str, config: dict) -> list[ChunkItem]:
+    max_chars = _coerce_positive_int(
+        config.get("max_chars", config.get("max_char", config.get("chunk_size"))),
+        DEFAULT_DOCUMENT_CHUNK_CONFIG["max_chars"],
+    )
+    min_chars = _coerce_positive_int(
+        config.get("min_chars"),
+        DEFAULT_DOCUMENT_CHUNK_CONFIG["min_chars"],
+    )
+    max_heading_level = min(
+        3,
+        _coerce_positive_int(
+            config.get("max_heading_level"),
+            DEFAULT_DOCUMENT_CHUNK_CONFIG["max_heading_level"],
+        ),
+    )
+    lines = text.splitlines()
+    if not lines:
+        return []
+
+    sections = _build_markdown_sections(lines, max_heading_level)
+    if not sections:
+        fallback_strategy = str(config.get("fallback_strategy") or "paragraph")
+        fallback_config = {"chunk_size": max_chars}
+        chunks = chunk_text(text, strategy=fallback_strategy, config=fallback_config)
+        return [ChunkItem(summary="文档片段", content=chunk) for chunk in chunks]
+
+    items: list[ChunkItem] = []
+    for section in _top_level_sections(sections):
+        items.extend(
+            _split_markdown_section_by_structure(
+                section,
+                sections,
+                lines,
+                max_chars,
+            )
+        )
+
+    return _merge_small_markdown_chunks(items, min_chars, max_chars)
 
 
 async def query_llm_for_markdown_split(messages: list[dict[str, str]]) -> str:
@@ -499,10 +907,12 @@ async def build_formatted_chunks(
     strategy: str = "fixed_length",
     config: dict | None = None,
 ) -> list[str]:
-    config = config or {}
+    config = normalize_chunk_config(strategy, config)
     items: list[ChunkItem]
 
-    if strategy == "markdown_llm":
+    if strategy == "markdown_structure":
+        items = _chunk_markdown_items_by_structure(text, config)
+    elif strategy == "markdown_llm":
         items = await _chunk_markdown_items_by_llm(text, config)
         if not items:
             logger.warning("LLM markdown chunking returned no chunks; falling back to paragraph chunking")

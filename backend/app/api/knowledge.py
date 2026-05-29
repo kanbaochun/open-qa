@@ -23,6 +23,8 @@ from app.schemas.knowledge import (
     KnowledgeBaseResponse,
 )
 from app.services.doc_service import (
+    DEFAULT_DOCUMENT_CHUNK_CONFIG,
+    DEFAULT_DOCUMENT_CHUNK_STRATEGY,
     delete_document,
     delete_knowledge_base_documents,
     get_chunk_by_document_and_index,
@@ -75,8 +77,8 @@ async def create_knowledge_base(
             name=body.name,
             description=body.description,
             collection_name=f"kb_{uuid.uuid4().hex[:12]}",
-            chunk_strategy="markdown_llm",
-            chunk_config={"max_char": 10000, "overlap_lines": 1},
+            chunk_strategy=DEFAULT_DOCUMENT_CHUNK_STRATEGY,
+            chunk_config=DEFAULT_DOCUMENT_CHUNK_CONFIG.copy(),
         )
         session.add(kb)
         await session.commit()
