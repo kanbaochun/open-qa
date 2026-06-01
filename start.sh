@@ -30,6 +30,7 @@ echo "[2/4] 准备后端..."
 #uv run alembic upgrade head 2>/dev/null || echo "   数据库迁移跳过(请确认 PostgreSQL 已启动)"
 
 # 3. Start backend
+cd "$BACKEND_DIR"
 echo "[3/4] 启动后端 (http://localhost:8000)..."
 uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000 &
 BACKEND_PID=$!
