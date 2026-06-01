@@ -8,7 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Qu
 from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_admin
 from app.models.base import async_session
 from app.models.knowledge import Document, DocumentChunk, KnowledgeBase
 from app.schemas.knowledge import (
@@ -63,7 +63,7 @@ async def run_parse_document_task(doc_id: int, kb_id: int) -> None:
 
 @router.post("/bases", response_model=KnowledgeBaseResponse)
 async def create_knowledge_base(
-    body: KnowledgeBaseCreate, user: dict = Depends(get_current_user)
+    body: KnowledgeBaseCreate, user: dict = Depends(require_admin)
 ):
     async with async_session() as session:
         # Check for duplicate name
@@ -159,7 +159,7 @@ async def get_knowledge_base(kb_id: int, user: dict = Depends(get_current_user))
 
 
 @router.delete("/bases/{kb_id}")
-async def delete_knowledge_base(kb_id: int, user: dict = Depends(get_current_user)):
+async def delete_knowledge_base(kb_id: int, user: dict = Depends(require_admin)):
     deleted = await delete_knowledge_base_documents(kb_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="知识库不存在")
@@ -170,7 +170,7 @@ async def delete_knowledge_base(kb_id: int, user: dict = Depends(get_current_use
 async def update_chunk_config(
     kb_id: int,
     body: ChunkConfigUpdate,
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     async with async_session() as session:
         kb = await session.get(KnowledgeBase, kb_id)
@@ -207,7 +207,7 @@ async def update_chunk_config(
 async def upload_document(
     kb_id: int,
     file: UploadFile = File(...),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     async with async_session() as session:
         kb = await session.get(KnowledgeBase, kb_id)
@@ -251,7 +251,7 @@ async def parse_kb_document(
     kb_id: int,
     doc_id: int,
     background_tasks: BackgroundTasks,
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     try:
         doc = await start_document_parse(doc_id, kb_id)
@@ -276,7 +276,7 @@ async def update_document_config(
     kb_id: int,
     doc_id: int,
     body: ChunkConfigUpdate,
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin),
 ):
     doc = await update_document_chunk_config(
         doc_id,
@@ -291,7 +291,7 @@ async def update_document_config(
 
 @router.delete("/bases/{kb_id}/documents/{doc_id}")
 async def delete_kb_document(
-    kb_id: int, doc_id: int, user: dict = Depends(get_current_user)
+    kb_id: int, doc_id: int, user: dict = Depends(require_admin)
 ):
     try:
         deleted = await delete_document(doc_id, kb_id)

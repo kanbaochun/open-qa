@@ -1,6 +1,10 @@
 <template>
-  <div class="app-layout">
-    <aside class="sidebar" :class="{ collapsed: appStore.sidebarCollapsed }">
+  <div class="app-layout" :class="{ 'auth-layout': isLoginRoute }">
+    <aside
+      v-if="!isLoginRoute"
+      class="sidebar"
+      :class="{ collapsed: appStore.sidebarCollapsed }"
+    >
       <Sidebar />
     </aside>
     <main class="main-area">
@@ -12,8 +16,12 @@
 <script setup lang="ts">
 import Sidebar from "./components/Sidebar.vue";
 import { useAppStore } from "@/stores/app";
+import { computed } from "vue";
+import { useRoute } from "vue-router";
 
 const appStore = useAppStore();
+const route = useRoute();
+const isLoginRoute = computed(() => route.path === "/login");
 </script>
 
 <style>
@@ -42,6 +50,10 @@ body,
 .app-layout {
   display: flex;
   height: 100%;
+}
+
+.app-layout.auth-layout {
+  display: block;
 }
 
 .sidebar {

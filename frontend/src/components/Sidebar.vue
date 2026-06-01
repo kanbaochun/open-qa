@@ -83,9 +83,14 @@
     <div class="sidebar-footer">
       <div class="user-info">
         <el-avatar :size="28" :icon="UserFilled" />
-        <span class="user-name">用户</span>
+        <div class="user-meta">
+          <span class="user-name">{{ authStore.user?.username || "用户" }}</span>
+          <span class="user-role">{{ authStore.isAdmin ? "管理员" : "普通用户" }}</span>
+        </div>
       </div>
-      <el-button class="settings-btn" :icon="Setting" text size="small" />
+      <el-tooltip content="退出登录" placement="top">
+        <el-button class="settings-btn" :icon="SwitchButton" text size="small" @click="handleLogout" />
+      </el-tooltip>
     </div>
 
     <el-dialog
@@ -135,13 +140,14 @@ import {
   Delete,
   Fold,
   FolderOpened,
-  Setting,
+  SwitchButton,
   UserFilled,
 } from "@element-plus/icons-vue";
 
 import { useAppStore } from "@/stores/app";
 import { useChatStore } from "@/stores/chat";
 import { useKnowledgeStore } from "@/stores/knowledge";
+import { useAuthStore } from "@/stores/auth";
 import { ElMessageBox } from "element-plus";
 
 const router = useRouter();
@@ -149,6 +155,7 @@ const route = useRoute();
 const appStore = useAppStore();
 const chatStore = useChatStore();
 const knowledgeStore = useKnowledgeStore();
+const authStore = useAuthStore();
 const { knowledgeBases, kbLoading } = storeToRefs(knowledgeStore);
 const newChatDialogVisible = ref(false);
 const newChatKnowledgeBaseIds = ref<number[]>([]);
@@ -214,6 +221,11 @@ async function handleDeleteConversation(id: number) {
   } catch {
     // cancelled
   }
+}
+
+function handleLogout() {
+  authStore.logout();
+  router.replace("/login");
 }
 
 </script>
@@ -396,8 +408,25 @@ async function handleDeleteConversation(id: number) {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   font-size: 13px;
   color: var(--sidebar-text);
+}
+.user-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+.user-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.user-role {
+  color: var(--sidebar-text-secondary);
+  font-size: 12px;
 }
 .settings-btn {
   color: var(--sidebar-text-secondary);

@@ -156,11 +156,17 @@ export async function getDocumentChunks(
 // ── 下载 / 预览 ────────────────────────────────────────
 
 export function getDownloadUrl(kbId: number, docId: number): string {
-  return `/api/knowledge/bases/${kbId}/documents/${docId}/download`;
+  return withToken(`/api/knowledge/bases/${kbId}/documents/${docId}/download`);
 }
 
 export function getPreviewUrl(kbId: number, docId: number): string {
-  return `/api/knowledge/bases/${kbId}/documents/${docId}/preview`;
+  return withToken(`/api/knowledge/bases/${kbId}/documents/${docId}/preview`);
+}
+
+function withToken(url: string): string {
+  const token = localStorage.getItem("token");
+  if (!token) return url;
+  return `${url}?token=${encodeURIComponent(token)}`;
 }
 
 // ── Health ──────────────────────────────────────────────

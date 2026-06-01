@@ -155,12 +155,18 @@ export async function streamChat(
   topK: number,
   cbs: ChatStreamCallbacks
 ): Promise<void> {
+  const token = localStorage.getItem("token");
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "text/event-stream",
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
   const response = await fetch("/api/chat/stream", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-    },
+    headers,
     body: JSON.stringify({
       content,
       knowledge_base_ids: knowledgeBaseIds,

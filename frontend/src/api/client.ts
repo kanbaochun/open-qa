@@ -49,7 +49,11 @@ client.interceptors.response.use(
       const status = error.response?.status;
       if (status === 401) {
         localStorage.removeItem("token");
-        ElMessage.error("Authentication expired, please log in again");
+        localStorage.removeItem("openqa.auth.user");
+        ElMessage.error("登录已失效，请重新登录");
+        if (window.location.pathname !== "/login") {
+          window.location.href = "/login";
+        }
       } else if (!error.response) {
         ElMessage.error("Network error, please check your connection");
       } else {

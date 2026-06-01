@@ -12,7 +12,12 @@
           :prefix-icon="Search"
           clearable
         />
-        <el-button type="primary" :icon="Plus" @click="showCreateDialog = true">
+        <el-button
+          v-if="authStore.isAdmin"
+          type="primary"
+          :icon="Plus"
+          @click="showCreateDialog = true"
+        >
           新建知识库
         </el-button>
       </div>
@@ -39,13 +44,20 @@
         {{
           searchKeyword
             ? "尝试更换关键词或清空搜索条件"
-            : "创建知识库后即可上传文档并用于问答检索"
+            : authStore.isAdmin
+              ? "创建知识库后即可上传文档并用于问答检索"
+              : "当前没有可查看的知识库"
         }}
       </p>
       <el-button v-if="searchKeyword" text type="primary" @click="searchKeyword = ''">
         清空搜索
       </el-button>
-      <el-button v-else type="primary" :icon="Plus" @click="showCreateDialog = true">
+      <el-button
+        v-else-if="authStore.isAdmin"
+        type="primary"
+        :icon="Plus"
+        @click="showCreateDialog = true"
+      >
         新建知识库
       </el-button>
     </div>
@@ -55,6 +67,7 @@
         v-for="kb in filteredKnowledgeBases"
         :key="kb.id"
         :kb="kb"
+        :can-delete="authStore.isAdmin"
         @click="router.push(`/knowledge/${kb.id}`)"
         @delete="handleDelete(kb)"
       />
@@ -106,11 +119,13 @@ import {
   Search,
 } from "@element-plus/icons-vue";
 import { useKnowledgeStore } from "@/stores/knowledge";
+import { useAuthStore } from "@/stores/auth";
 import KnowledgeCard from "@/components/KnowledgeCard.vue";
 import type { KnowledgeBaseItem } from "@/api/knowledge";
 
 const router = useRouter();
 const store = useKnowledgeStore();
+const authStore = useAuthStore();
 
 const showCreateDialog = ref(false);
 const creating = ref(false);
@@ -132,6 +147,7 @@ onMounted(() => {
 });
 
 async function handleCreate() {
+  if (!authStore.isAdmin) return;
   if (!createForm.value.name.trim()) return;
   creating.value = true;
   try {
@@ -151,6 +167,7 @@ async function handleCreate() {
 }
 
 async function handleDelete(kb: KnowledgeBaseItem) {
+  if (!authStore.isAdmin) return;
   try {
     await ElMessageBox.confirm(
       `确定要删除知识库"${kb.name}"吗？该知识库下的所有文档和切片数据将被一并删除。`,

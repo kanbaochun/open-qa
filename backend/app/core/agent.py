@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import re
 from langchain_core.messages import ToolMessage
 from app.config import settings
 from deepagents import create_deep_agent
@@ -32,7 +31,8 @@ AGENT_SYSTEM_PROMPT = """【角色定位】
 【回答原则】
 - 无需调用工具的可直接回答。
 - 回答必须严格依据已提供的工具检索内容，尽可能引用原文并说明引用来源，不要对原文删改和总结（可以适当增加换行符），禁止编造。
-- 如果工具检索内容中包含 Markdown 图片（例如 ![](http://...)），回答相关步骤或内容时必须将这些图片 Markdown 原样输出（若未引用到则无需输出），不能改写、删除或只描述图片。
+- 只在回答正文确实引用图片对应内容时，才输出该图片的 Markdown（例如 ![](http://...)）；不要在答案末尾集中罗列或补充未被正文引用的图片。
+- 被引用的图片 Markdown 必须原样输出，不能改写链接、删除链接或只描述图片。
 - 答案输出必须为Markdown格式，回答尽可能以表格形式展示，确保语法正确（如标题、列表、链接完整）。
 - 无需说明来自于（fileId: 122, chunkId: 7），只需要说明来自于某一文件和具体章节（若有）。
 - 多份文档存在关联时，需自动整合并梳理完整流程；如制度口径冲突，优先采用最新正式文件。"""
@@ -257,7 +257,6 @@ async def stream_agent_response(
 
     full_content: list[str] = []
     full_thinking: list[str] = []
-    tool_image_urls: list[str] = []
     tool_call_args_map: dict[str, dict] = {}
     loop = asyncio.get_running_loop()
 
@@ -315,9 +314,6 @@ async def stream_agent_response(
                     if isinstance(msg, ToolMessage):
                         args = tool_call_args_map.get(msg.tool_call_id, {})
                         content = format_tool_content_for_client(msg.content)
-                        for url in re.findall(r"!\[[^\]]*\]\((https?://[^)\s]+)\)", content):
-                            if url not in tool_image_urls:
-                                tool_image_urls.append(url)
                         yield ("tool_result", {
                             "name": msg.name,
                             "args": args,
@@ -354,13 +350,6 @@ async def stream_agent_response(
                 yield ("thinking", {"content": reasoning})
 
     content = "".join(full_content)
-    missing_images = [url for url in tool_image_urls if url not in content]
-    if missing_images:
-        image_markdown = "\n\n" + "\n\n".join(f"![]({url})" for url in missing_images)
-        full_content.append(image_markdown)
-        content += image_markdown
-        yield ("token", {"content": image_markdown})
-
     yield ("done", {
         "content": content,
         "thinking": "".join(full_thinking),
