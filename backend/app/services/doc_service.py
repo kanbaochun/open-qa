@@ -23,7 +23,7 @@ from sqlalchemy import delete as sa_delete, select
 
 from app.config import settings
 from app.core.embedding import get_embeddings
-from app.core.llm import llm_client
+from app.core.llm import create_chat_completion_with_retry
 from app.core.minio_storage import (
     delete_objects,
     download_object_bytes,
@@ -798,7 +798,7 @@ def _chunk_markdown_items_by_structure(text: str, config: dict) -> list[ChunkIte
 
 
 async def query_llm_for_markdown_split(messages: list[dict[str, str]]) -> str:
-    response = await llm_client.chat.completions.create(
+    response = await create_chat_completion_with_retry(
         model=settings.LLM_MODEL,
         messages=messages,
         temperature=settings.LLM_CHUNK_TEMPERATURE,

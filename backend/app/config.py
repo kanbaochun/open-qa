@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     LLM_API_KEY: str = "sk-43619cead74546ea9b46b314cfe03ca2"
     LLM_BASE_URL: str = "https://ai-platform.cai-inc.com/api/biz-ai/ai-model/api/11/compatible-mode/v1"
     LLM_MODEL: str = "deepseek-v4-pro"
+    LLM_MAX_RETRIES: int = 3
 
     # 向量模型配置
     EMBEDDING_URL: str = "http://models.prod.cai-inc.com/bge-m3/v1/embeddings"

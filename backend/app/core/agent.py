@@ -260,6 +260,7 @@ def create_agent(
         api_key=settings.LLM_API_KEY,
         base_url=settings.LLM_BASE_URL,
         temperature=0,
+        max_retries=settings.LLM_MAX_RETRIES,
     )
 
     agent = create_deep_agent(

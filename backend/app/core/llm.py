@@ -1,4 +1,5 @@
 from collections.abc import AsyncGenerator
+from typing import Any
 
 from openai import AsyncOpenAI
 
@@ -10,8 +11,20 @@ llm_client = AsyncOpenAI(
 )
 
 
+async def create_chat_completion_with_retry(**kwargs: Any) -> Any:
+    last_exc: Exception | None = None
+    for attempt in range(1, settings.LLM_MAX_RETRIES + 1):
+        try:
+            return await llm_client.chat.completions.create(**kwargs)
+        except Exception as exc:
+            last_exc = exc
+            if attempt >= settings.LLM_MAX_RETRIES:
+                raise
+    raise last_exc or RuntimeError("LLM call failed")
+
+
 async def stream_chat(messages: list[dict[str, str]]) -> AsyncGenerator[str, None]:
-    response = await llm_client.chat.completions.create(
+    response = await create_chat_completion_with_retry(
         model=settings.LLM_MODEL,
         messages=messages,
         stream=True,
@@ -23,7 +36,7 @@ async def stream_chat(messages: list[dict[str, str]]) -> AsyncGenerator[str, Non
 
 
 async def chat(messages: list[dict[str, str]]) -> str:
-    response = await llm_client.chat.completions.create(
+    response = await create_chat_completion_with_retry(
         model=settings.LLM_MODEL,
         messages=messages,
         stream=False,
