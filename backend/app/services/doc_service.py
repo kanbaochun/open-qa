@@ -36,13 +36,17 @@ from app.schemas.knowledge import DocumentResponse
 logger = logging.getLogger(__name__)
 
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".md", ".txt", ".markdown"}
-DEFAULT_DOCUMENT_CHUNK_STRATEGY = "markdown_structure"
+DEFAULT_DOCUMENT_CHUNK_STRATEGY = "markdown_llm"
 DEFAULT_DOCUMENT_CHUNK_CONFIG = {
+    "max_char": 10000,
+    "overlap_lines": 1,
+}
+MARKDOWN_STRUCTURE_CHUNK_CONFIG = {
     "max_chars": 8000,
     "min_chars": 600,
     "max_heading_level": 3,
 }
-MARKDOWN_STRUCTURE_MIN_MAX_CHARS = DEFAULT_DOCUMENT_CHUNK_CONFIG["max_chars"]
+MARKDOWN_STRUCTURE_MIN_MAX_CHARS = MARKDOWN_STRUCTURE_CHUNK_CONFIG["max_chars"]
 LLM_MARKDOWN_CHUNK_PROMPT = """【任务描述】
 你是一个智能文档切分助手，按照【切分原则】对【输入文本】进行切分，严格按照【输出格式】回复。
 
@@ -349,7 +353,7 @@ def normalize_chunk_config(strategy: str, config: dict | None) -> dict:
     if strategy != "markdown_structure":
         return normalized
 
-    normalized = {**DEFAULT_DOCUMENT_CHUNK_CONFIG, **normalized}
+    normalized = {**MARKDOWN_STRUCTURE_CHUNK_CONFIG, **normalized}
     max_chars = _coerce_positive_int(
         normalized.get(
             "max_chars",
@@ -360,13 +364,13 @@ def normalize_chunk_config(strategy: str, config: dict | None) -> dict:
     normalized["max_chars"] = max(max_chars, MARKDOWN_STRUCTURE_MIN_MAX_CHARS)
     normalized["min_chars"] = _coerce_positive_int(
         normalized.get("min_chars"),
-        DEFAULT_DOCUMENT_CHUNK_CONFIG["min_chars"],
+        MARKDOWN_STRUCTURE_CHUNK_CONFIG["min_chars"],
     )
     normalized["max_heading_level"] = min(
         3,
         _coerce_positive_int(
             normalized.get("max_heading_level"),
-            DEFAULT_DOCUMENT_CHUNK_CONFIG["max_heading_level"],
+            MARKDOWN_STRUCTURE_CHUNK_CONFIG["max_heading_level"],
         ),
     )
     return normalized
@@ -688,17 +692,17 @@ def _split_markdown_section_by_structure(
 def _chunk_markdown_items_by_structure(text: str, config: dict) -> list[ChunkItem]:
     max_chars = _coerce_positive_int(
         config.get("max_chars", config.get("max_char", config.get("chunk_size"))),
-        DEFAULT_DOCUMENT_CHUNK_CONFIG["max_chars"],
+        MARKDOWN_STRUCTURE_CHUNK_CONFIG["max_chars"],
     )
     min_chars = _coerce_positive_int(
         config.get("min_chars"),
-        DEFAULT_DOCUMENT_CHUNK_CONFIG["min_chars"],
+        MARKDOWN_STRUCTURE_CHUNK_CONFIG["min_chars"],
     )
     max_heading_level = min(
         3,
         _coerce_positive_int(
             config.get("max_heading_level"),
-            DEFAULT_DOCUMENT_CHUNK_CONFIG["max_heading_level"],
+            MARKDOWN_STRUCTURE_CHUNK_CONFIG["max_heading_level"],
         ),
     )
     lines = text.splitlines()

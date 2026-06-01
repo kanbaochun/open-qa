@@ -27,7 +27,7 @@ class KnowledgeBase(Base):
         String(200), unique=True, nullable=False,
         default=lambda: f"kb_{uuid.uuid4().hex[:12]}",
     )
-    chunk_strategy: Mapped[str] = mapped_column(String(50), default="markdown_structure")
+    chunk_strategy: Mapped[str] = mapped_column(String(50), default="markdown_llm")
     chunk_config: Mapped[dict] = mapped_column(
         JSONB,
         default=dict,
@@ -56,7 +56,7 @@ class Document(Base):
     minio_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     status: Mapped[str] = mapped_column(String(50), default="uploaded")
     chunk_count: Mapped[int] = mapped_column(Integer, default=0)
-    chunk_strategy: Mapped[str] = mapped_column(String(50), default="markdown_structure")
+    chunk_strategy: Mapped[str] = mapped_column(String(50), default="markdown_llm")
     chunk_config: Mapped[dict] = mapped_column(
         JSONB,
         default=dict,

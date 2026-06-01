@@ -3,9 +3,9 @@
     <el-upload
       drag
       :auto-upload="false"
-      :limit="1"
       :on-change="handleFile"
       accept=".pdf,.docx,.md,.txt,.markdown"
+      multiple
       :show-file-list="false"
     >
       <el-icon class="upload-icon"><UploadFilled /></el-icon>
