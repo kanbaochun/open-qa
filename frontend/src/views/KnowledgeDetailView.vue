@@ -58,7 +58,7 @@
                   type="button"
                   class="file-name"
                   :title="row.filename"
-                  @click="previewFile(row)"
+                  @click="previewFile(asDocumentItem(row))"
                 >
                   {{ row.filename }}
                 </button>
@@ -91,7 +91,7 @@
                     text
                     circle
                     :disabled="isParsing(row.status)"
-                    @click="handleParseDoc(row)"
+                    @click="handleParseDoc(asDocumentItem(row))"
                   >
                     <el-icon><Refresh /></el-icon>
                   </el-button>
@@ -100,8 +100,8 @@
                   <el-button
                     text
                     circle
-                    :disabled="!canViewChunks(row)"
-                    @click="openChunksDrawer(row)"
+                    :disabled="!canViewChunks(asDocumentItem(row))"
+                    @click="openChunksDrawer(asDocumentItem(row))"
                   >
                     <el-icon><Tickets /></el-icon>
                   </el-button>
@@ -111,7 +111,7 @@
                     v-if="authStore.isAdmin"
                     text
                     circle
-                    @click="openConfigDialog(row)"
+                    @click="openConfigDialog(asDocumentItem(row))"
                   >
                     <el-icon><Setting /></el-icon>
                   </el-button>
@@ -122,13 +122,13 @@
                     text
                     circle
                     class="delete-action"
-                    @click="handleDeleteDoc(row)"
+                    @click="handleDeleteDoc(asDocumentItem(row))"
                   >
                     <el-icon><Delete /></el-icon>
                   </el-button>
                 </el-tooltip>
                 <el-tooltip content="下载" placement="top">
-                  <el-button text circle @click="downloadFile(row)">
+                  <el-button text circle @click="downloadFile(asDocumentItem(row))">
                     <el-icon><Download /></el-icon>
                   </el-button>
                 </el-tooltip>
@@ -461,6 +461,10 @@ function statusLabel(status: string): string {
 
 function isParsing(status: string): boolean {
   return status === "parsing" || status === "chunking";
+}
+
+function asDocumentItem(row: unknown): DocumentItem {
+  return row as DocumentItem;
 }
 
 function canViewChunks(doc: DocumentItem): boolean {
