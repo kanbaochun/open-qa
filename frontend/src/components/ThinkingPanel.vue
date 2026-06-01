@@ -159,12 +159,8 @@ function formatArgs(args: Record<string, unknown>): string {
 }
 
 function renderMarkdown(content: string): string {
-  const raw = marked.parse(stripMarkdownImages(content)) as string;
+  const raw = marked.parse(content) as string;
   return DOMPurify.sanitize(raw);
-}
-
-function stripMarkdownImages(content: string): string {
-  return content.replace(/!\[[^\]]*]\([^)]+\)/g, "");
 }
 
 function normalizeResultItems(value: unknown): unknown[] | null {
