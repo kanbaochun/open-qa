@@ -4,14 +4,14 @@
       drag
       :auto-upload="false"
       :on-change="handleFile"
-      accept=".pdf,.docx,.md,.txt,.markdown"
+      accept=".pdf,.doc,.docx,.ppt,.pptx,.md,.txt,.markdown"
       multiple
       :show-file-list="false"
     >
       <el-icon class="upload-icon"><UploadFilled /></el-icon>
       <div class="upload-text">
         <p>点击或拖拽文件到此处</p>
-        <p class="upload-tip">支持 PDF、Word、Markdown、TXT（最大 50MB）</p>
+        <p class="upload-tip">支持 PDF、Word、PPT、Markdown、TXT（最大 50MB）</p>
       </div>
     </el-upload>
 
@@ -42,7 +42,10 @@ const emit = defineEmits<{
 
 const ALLOWED_TYPES = [
   "application/pdf",
+  "application/msword",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.ms-powerpoint",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   "text/markdown",
   "text/plain",
 ];
@@ -51,8 +54,8 @@ async function handleFile(file: UploadFile) {
   const rawFile = file.raw;
   if (!rawFile) return;
 
-  if (!ALLOWED_TYPES.includes(rawFile.type) && !rawFile.name.match(/\.(md|txt)$/i)) {
-    ElMessage.error("不支持的文件类型。允许：PDF、DOCX、MD、TXT");
+  if (!ALLOWED_TYPES.includes(rawFile.type) && !rawFile.name.match(/\.(doc|docx|ppt|pptx|md|txt|markdown)$/i)) {
+    ElMessage.error("不支持的文件类型。允许：PDF、DOC、DOCX、PPT、PPTX、MD、TXT");
     return;
   }
 

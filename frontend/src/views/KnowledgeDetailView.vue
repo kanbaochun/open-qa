@@ -31,7 +31,7 @@
               multiple
               :show-file-list="false"
               :before-upload="handleUpload"
-              accept=".pdf,.docx,.md,.txt,.markdown"
+              accept=".pdf,.doc,.docx,.ppt,.pptx,.md,.txt,.markdown"
             >
               <el-button type="primary" :icon="Plus" :loading="store.uploading">
                 新增文件

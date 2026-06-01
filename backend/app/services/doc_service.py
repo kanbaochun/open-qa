@@ -1,5 +1,6 @@
 """Document ingestion, parsing, chunking, and deletion service."""
 
+import asyncio
 import base64
 from dataclasses import dataclass
 from io import BytesIO
@@ -8,6 +9,9 @@ import json
 import mimetypes
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -35,7 +39,8 @@ from app.schemas.knowledge import DocumentResponse
 
 logger = logging.getLogger(__name__)
 
-ALLOWED_EXTENSIONS = {".pdf", ".docx", ".md", ".txt", ".markdown"}
+ALLOWED_EXTENSIONS = {".pdf", ".doc", ".docx", ".ppt", ".pptx", ".md", ".txt", ".markdown"}
+OFFICE_EXTENSIONS_REQUIRING_PDF_CONVERSION = {".doc", ".ppt"}
 DEFAULT_DOCUMENT_CHUNK_STRATEGY = "markdown_llm"
 DEFAULT_DOCUMENT_CHUNK_CONFIG = {
     "max_char": 10000,
@@ -276,7 +281,69 @@ def extract_markdown_with_uploaded_images(payload: dict, filename: str) -> str:
 
 async def parse_document_with_remote_service(file_path: str, filename: str) -> dict:
     with open(file_path, "rb") as f:
-        return await parse_document_bytes_with_remote_service(f.read(), filename)
+        return await parse_document_for_mineu(f.read(), filename)
+
+
+def find_libreoffice_command() -> str:
+    command = shutil.which("soffice") or shutil.which("libreoffice")
+    if not command:
+        raise ValueError("Office 旧格式解析需要安装 LibreOffice，并确保 soffice 或 libreoffice 在 PATH 中")
+    return command
+
+
+def convert_office_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes, str]:
+    command = find_libreoffice_command()
+    source_name = Path(filename).name or "document"
+    pdf_filename = f"{Path(source_name).stem}.pdf"
+
+    with tempfile.TemporaryDirectory(prefix="openqa_doc_convert_") as tmp_dir:
+        source_path = Path(tmp_dir) / source_name
+        source_path.write_bytes(content)
+
+        try:
+            result = subprocess.run(
+                [
+                    command,
+                    "--headless",
+                    "--convert-to",
+                    "pdf",
+                    "--outdir",
+                    tmp_dir,
+                    str(source_path),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=settings.DOCUMENT_CONVERT_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError("Office 文件转 PDF 超时，请检查文件内容或 LibreOffice 服务状态") from exc
+
+        pdf_path = Path(tmp_dir) / pdf_filename
+        if result.returncode != 0 or not pdf_path.exists():
+            details = "\n".join(
+                part.strip()
+                for part in (result.stdout, result.stderr)
+                if part and part.strip()
+            )
+            message = "Office 文件转 PDF 失败，请检查 LibreOffice 是否可用"
+            if details:
+                message = f"{message}: {details}"
+            raise ValueError(message)
+
+        return pdf_path.read_bytes(), pdf_filename
+
+
+async def parse_document_for_mineu(content: bytes, filename: str) -> dict:
+    if Path(filename).suffix.lower() not in OFFICE_EXTENSIONS_REQUIRING_PDF_CONVERSION:
+        return await parse_document_bytes_with_remote_service(content, filename)
+
+    pdf_content, pdf_filename = await asyncio.to_thread(
+        convert_office_to_pdf_bytes,
+        content,
+        filename,
+    )
+    return await parse_document_bytes_with_remote_service(pdf_content, pdf_filename)
 
 
 async def parse_document_bytes_with_remote_service(content: bytes, filename: str) -> dict:
@@ -1107,7 +1174,7 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
 
     try:
         content = download_object_bytes(minio_object_name)
-        parse_payload = await parse_document_bytes_with_remote_service(content, filename)
+        parse_payload = await parse_document_for_mineu(content, filename)
         text = extract_markdown_with_uploaded_images(parse_payload, filename)
         if not text.strip():
             raise ValueError("文档解析为空")

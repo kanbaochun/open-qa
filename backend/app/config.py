@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     DOCUMENT_PARSE_RETURN_ORIGINAL_FILE: bool = False
     DOCUMENT_PARSE_FORMULA_ENABLE: bool = True
     DOCUMENT_PARSE_TIMEOUT_SECONDS: float = 300.0
+    DOCUMENT_CONVERT_TIMEOUT_SECONDS: float = 120.0
 
     # LLM 文档切分配置
     LLM_CHUNK_MAX_CHAR: int = 20000

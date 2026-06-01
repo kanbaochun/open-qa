@@ -221,7 +221,8 @@ SSE 事件：
 
 上传限制：
 
-- 当前允许扩展名：`.pdf`、`.docx`、`.md`、`.txt`、`.markdown`。
+- 当前允许扩展名：`.pdf`、`.doc`、`.docx`、`.ppt`、`.pptx`、`.md`、`.txt`、`.markdown`。
+- `.doc` 和 `.ppt` 解析前会通过 LibreOffice 转换为 PDF，部署环境需要安装 `soffice` 或 `libreoffice` 并加入 `PATH`。
 - 前端部分上传入口也包含 Excel 展示逻辑，但后端 `ALLOWED_EXTENSIONS` 当前未放开 `.xlsx`。
 
 ### 3.5 主要响应模型
@@ -552,6 +553,7 @@ xxx
 | `DOCUMENT_PARSE_TABLE_ENABLE` | 是否启用表格解析 |
 | `DOCUMENT_PARSE_FORMULA_ENABLE` | 是否启用公式解析 |
 | `DOCUMENT_PARSE_TIMEOUT_SECONDS` | 解析超时时间 |
+| `DOCUMENT_CONVERT_TIMEOUT_SECONDS` | Office 旧格式转 PDF 超时时间 |
 
 ### 6.4 LLM 切片配置
 
