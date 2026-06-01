@@ -21,7 +21,7 @@ echo "=== Open QA 一键启动 ==="
 # 1. PostgreSQL
 echo "[1/4] 启动 PostgreSQL..."
 cd "$ROOT_DIR"
-docker compose up -d 2>/dev/null || echo "   PostgreSQL 可能已在运行"
+# docker compose up -d 2>/dev/null || echo "   PostgreSQL 可能已在运行"
 
 # 2. Backend dependencies & migration
 echo "[2/4] 准备后端..."
