@@ -163,6 +163,10 @@ export function getPreviewUrl(kbId: number, docId: number): string {
   return withToken(`/api/knowledge/bases/${kbId}/documents/${docId}/preview`);
 }
 
+export function getDocumentPreviewUrl(kbId: number, doc: DocumentItem): string {
+  return doc.minio_url || getPreviewUrl(kbId, doc.id);
+}
+
 function withToken(url: string): string {
   const token = localStorage.getItem("token");
   if (!token) return url;

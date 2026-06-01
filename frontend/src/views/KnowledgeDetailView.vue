@@ -418,7 +418,7 @@ import {
 } from "@element-plus/icons-vue";
 import { useKnowledgeStore } from "@/stores/knowledge";
 import { useAuthStore } from "@/stores/auth";
-import { getDownloadUrl, getPreviewUrl, type DocumentItem } from "@/api/knowledge";
+import { getDocumentPreviewUrl, getDownloadUrl, type DocumentItem } from "@/api/knowledge";
 
 const marked = new Marked();
 const router = useRouter();
@@ -535,7 +535,7 @@ const showPreviewDialog = ref(false);
 const selectedPreviewDoc = ref<DocumentItem | null>(null);
 const previewUrl = computed(() =>
   selectedPreviewDoc.value
-    ? getPreviewUrl(kbId.value, selectedPreviewDoc.value.id)
+    ? getDocumentPreviewUrl(kbId.value, selectedPreviewDoc.value)
     : ""
 );
 

@@ -5,7 +5,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import func, select
 
 from app.core.security import get_current_user, require_admin
@@ -311,6 +311,9 @@ async def preview_document(
         doc = await session.get(Document, doc_id)
         if not doc or doc.knowledge_base_id != kb_id:
             raise HTTPException(status_code=404, detail="文档不存在")
+
+    if doc.minio_url:
+        return RedirectResponse(url=doc.minio_url)
 
     if not os.path.exists(doc.file_path):
         raise HTTPException(status_code=404, detail="文件未找到")
