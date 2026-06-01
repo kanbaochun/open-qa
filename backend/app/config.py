@@ -8,8 +8,8 @@ class Settings(BaseSettings):
         extra="ignore",
     )
     # 大模型配置
-    LLM_API_KEY: str = "sk-6c597b5ce8d6467d93f602629a0df845"
-    LLM_BASE_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    LLM_API_KEY: str = "sk-43619cead74546ea9b46b314cfe03ca2"
+    LLM_BASE_URL: str = "https://ai-platform.cai-inc.com/api/biz-ai/ai-model/api/11/compatible-mode/v1"
     LLM_MODEL: str = "deepseek-v4-pro"
 
     # 向量模型配置
