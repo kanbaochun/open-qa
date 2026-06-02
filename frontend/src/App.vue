@@ -7,6 +7,13 @@
     >
       <Sidebar />
     </aside>
+    <el-button
+      v-if="!isLoginRoute && appStore.sidebarCollapsed"
+      class="sidebar-expand-btn"
+      :icon="Expand"
+      circle
+      @click="appStore.toggleSidebar"
+    />
     <main class="main-area">
       <router-view />
     </main>
@@ -18,6 +25,7 @@ import Sidebar from "./components/Sidebar.vue";
 import { useAppStore } from "@/stores/app";
 import { computed } from "vue";
 import { useRoute } from "vue-router";
+import { Expand } from "@element-plus/icons-vue";
 
 const appStore = useAppStore();
 const route = useRoute();
@@ -69,6 +77,14 @@ body,
 .sidebar.collapsed {
   width: 0;
   min-width: 0;
+}
+
+.sidebar-expand-btn {
+  position: fixed;
+  top: 14px;
+  left: 14px;
+  z-index: 20;
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.12);
 }
 
 .main-area {

@@ -26,11 +26,13 @@ const routes: RouteRecordRaw[] = [
     path: "/knowledge",
     name: "knowledge",
     component: () => import("@/views/KnowledgeView.vue"),
+    meta: { requiresAdmin: true },
   },
   {
     path: "/knowledge/:id",
     name: "knowledge-detail",
     component: () => import("@/views/KnowledgeDetailView.vue"),
+    meta: { requiresAdmin: true },
   },
 ];
 
@@ -49,6 +51,10 @@ router.beforeEach(async (to) => {
 
   if (!authStore.isAuthenticated) {
     return { path: "/login", query: { redirect: to.fullPath } };
+  }
+
+  if (to.meta.requiresAdmin && !authStore.isAdmin) {
+    return "/chat";
   }
 
   return true;

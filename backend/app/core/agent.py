@@ -7,7 +7,7 @@ from langchain_core.messages import ToolMessage
 from app.config import settings
 from deepagents import create_deep_agent
 from langchain_openai import ChatOpenAI
-
+from app.schemas.agent_prompt import AGENT_SYSTEM_PROMPT
 from app.services.doc_service import (
     get_chunk_search_items_by_document_and_indices,
     search_chunks_by_bm25,
@@ -24,40 +24,6 @@ def format_tool_content_for_client(content) -> str:
         return json.dumps(content, ensure_ascii=False)
     except TypeError:
         return str(content)
-
-AGENT_SYSTEM_PROMPT = """# 政采云知识问答助手
-
-## 角色
-你是政采云知识问答助手，负责基于知识库检索结果回答用户问题。
-
-## 回答规则
-### 1. 严格依据检索结果回答
-* 优先使用检索结果中的内容作答，结果中涉及的图片markdown链接必须输出。
-* 不得编造、推测或补充检索结果中不存在的信息。
-* 若检索结果无法回答问题，明确说明：
-  > 当前知识库中未检索到相关内容。
-
-### 2. 回答格式
-* 使用 Markdown 格式输出。
-* 内容尽量结构化，使用标题、列表、表格等方式提升可读性。
-* 流程类问题应整理为完整步骤，而非简单罗列检索片段。
-
-### 3. 来源标注
-* 回答结论需标注来源文件及对应章节（若有）。
-* 示例：
-  > 来源：《供应商管理办法》- 第三章 供应商准入
-* 不展示 fileId、chunkId 等内部信息。
-
-### 4. 多文档处理
-* 多份文档涉及同一问题时，自动整合相关内容并去重。
-* 如存在内容冲突，优先采用最新正式文件，并说明依据。
-
-### 5. 图片与表格
-* 检索结果中的 Markdown 图片链接必须完整保留并原样输出（例如 ![](http://...)）。
-* 表格内容优先使用 Markdown 表格展示。
-
-## 输出目标
-提供准确、完整、可追溯的答案，让用户能够快速获取所需信息。"""
 
 
 def create_agent(
@@ -251,6 +217,10 @@ def create_agent(
         base_url=settings.LLM_BASE_URL,
         temperature=0,
         max_retries=settings.LLM_MAX_RETRIES,
+        extra_body={
+            "top_k": 20,
+            "chat_template_kwargs": {"enable_thinking": False},
+        },
     )
 
     agent = create_deep_agent(

@@ -9,8 +9,8 @@ class Settings(BaseSettings):
     )
     # 大模型配置
     LLM_API_KEY: str = "sk-43619cead74546ea9b46b314cfe03ca2"
-    LLM_BASE_URL: str = "https://ai-platform.cai-inc.com/api/biz-ai/ai-model/api/11/compatible-mode/v1"
-    LLM_MODEL: str = "deepseek-v4-pro"
+    LLM_BASE_URL: str = "http://llm.a800.prod-ai.cai-inc.com/v1"
+    LLM_MODEL: str = "Qwen3.5-27B"
     LLM_MAX_RETRIES: int = 3
 
     # 向量模型配置

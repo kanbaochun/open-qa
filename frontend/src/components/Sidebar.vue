@@ -34,10 +34,10 @@
       </div>
     </div>
 
-    <div class="sidebar-divider" />
+    <div v-if="authStore.isAdmin" class="sidebar-divider" />
 
     <!-- Knowledge Base Navigation -->
-    <div class="section">
+    <div v-if="authStore.isAdmin" class="section">
       <div
         class="nav-item"
         :class="{ active: route.path.startsWith('/knowledge') }"
@@ -48,7 +48,7 @@
       </div>
     </div>
 
-    <div class="sidebar-divider" />
+    <div v-if="authStore.isAdmin" class="sidebar-divider" />
 
     <div class="history-section">
       <div class="section-header">

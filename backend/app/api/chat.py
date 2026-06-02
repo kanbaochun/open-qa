@@ -3,11 +3,11 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from starlette.responses import StreamingResponse
-
 from app.core.agent import stream_agent_response
 from app.core.security import get_current_user
 from app.models.base import async_session
 from app.models.knowledge import KnowledgeBase
+from app.core.tools import get_rewrite_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +64,7 @@ async def stream_chat_endpoint(body: dict, user: dict = Depends(get_current_user
     knowledge_base_ids = _parse_int_list(body.get("knowledge_base_ids"), "knowledge_base_ids")
     chat_history = _parse_history(body.get("history"))
 
+    # get_rewrite_prompt(chat_history)
     if not content:
         raise HTTPException(status_code=400, detail="Content is required")
 
@@ -71,7 +72,9 @@ async def stream_chat_endpoint(body: dict, user: dict = Depends(get_current_user
 
     async def event_stream():
         try:
-            messages = [*chat_history, {"role": "user", "content": content}]
+            # messages = [*chat_history, {"role": "user", "content": content}]
+            rewrite_query = get_rewrite_prompt(chat_history=chat_history, cur_question=content)
+            messages = [{"role": "user", "content": rewrite_query}]
             async for event_type, data in stream_agent_response(
                 messages,
                 knowledge_base_ids=knowledge_base_ids,
