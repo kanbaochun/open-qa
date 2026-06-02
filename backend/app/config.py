@@ -63,7 +63,7 @@ class Settings(BaseSettings):
     LLM_CHUNK_ENABLE_THINKING: bool = False
 
     # 数据库配置
-    DB_URL: str = "postgresql+asyncpg://openqa:openqa123@10.201.82.253:5432/openqa"
+    DB_URL: str = "postgresql+asyncpg://openqa:openqa123@10.200.3.128:5432/openqa"
 
 
 settings = Settings()
