@@ -163,7 +163,15 @@ export function getPreviewUrl(kbId: number, docId: number): string {
   return withToken(`/api/knowledge/bases/${kbId}/documents/${docId}/preview`);
 }
 
+function isDirectTextPreview(doc: DocumentItem): boolean {
+  const ext = `.${doc.file_type.replace(/^\./, "").toLowerCase()}`;
+  return ext === ".md" || ext === ".markdown" || ext === ".txt";
+}
+
 export function getDocumentPreviewUrl(kbId: number, doc: DocumentItem): string {
+  if (isDirectTextPreview(doc)) {
+    return getPreviewUrl(kbId, doc.id);
+  }
   return doc.minio_url || getPreviewUrl(kbId, doc.id);
 }
 

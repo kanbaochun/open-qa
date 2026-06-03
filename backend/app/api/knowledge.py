@@ -1,14 +1,17 @@
 import logging
 import mimetypes
 import os
+import asyncio
 import uuid
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 from sqlalchemy import func, select
 
 from app.core.security import get_current_user, require_admin
+from app.core.minio_storage import download_object_bytes
 from app.models.base import async_session
 from app.models.knowledge import Document, DocumentChunk, KnowledgeBase
 from app.schemas.knowledge import (
@@ -36,6 +39,8 @@ from app.services.doc_service import (
     start_document_parse,
     update_document_chunk_config,
     validate_file,
+    decode_text_content,
+    is_direct_text_file,
 )
 from app.services.parse_queue import enqueue_document_parse
 
@@ -50,6 +55,13 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 def get_preview_media_type(filename: str) -> str:
     media_type, _ = mimetypes.guess_type(filename)
     return media_type or "application/octet-stream"
+
+
+def get_text_preview_media_type(filename: str) -> str:
+    ext = os.path.splitext(filename)[1].lower()
+    if ext in {".md", ".markdown"}:
+        return "text/markdown; charset=utf-8"
+    return "text/plain; charset=utf-8"
 
 
 # ── 知识库 CRUD ────────────────────────────────────────
@@ -304,6 +316,18 @@ async def preview_document(
         doc = await session.get(Document, doc_id)
         if not doc or doc.knowledge_base_id != kb_id:
             raise HTTPException(status_code=404, detail="文档不存在")
+
+    if is_direct_text_file(doc.filename):
+        if doc.minio_object_name:
+            content = await asyncio.to_thread(download_object_bytes, doc.minio_object_name)
+        else:
+            if not os.path.exists(doc.file_path):
+                raise HTTPException(status_code=404, detail="文件未找到")
+            content = await asyncio.to_thread(Path(doc.file_path).read_bytes)
+        return PlainTextResponse(
+            decode_text_content(content),
+            media_type=get_text_preview_media_type(doc.filename),
+        )
 
     if doc.minio_url:
         return RedirectResponse(url=doc.minio_url)
