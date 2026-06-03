@@ -7,30 +7,31 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.knowledge import router as knowledge_router
-from app.core.vector_store import VectorStore
 from app.models.base import engine
+from app.services.parse_queue import (
+    enqueue_pending_document_parses,
+    start_parse_worker,
+    stop_parse_worker,
+)
 
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    try:
-        store = VectorStore()
-        store.ensure_collection()
-        logger.info("Milvus collection ready")
-    except Exception:
-        logger.warning("Milvus unavailable — RAG features will not work")
+    start_parse_worker()
 
     try:
         async with engine.connect() as conn:
             await conn.close()
         logger.info("Database connection verified")
+        await enqueue_pending_document_parses()
     except Exception:
         logger.warning("Database unavailable")
 
     yield
 
+    await stop_parse_worker()
     await engine.dispose()
 
 
@@ -61,4 +62,3 @@ async def health():
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)
-

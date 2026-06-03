@@ -54,6 +54,8 @@ client.interceptors.response.use(
         if (window.location.pathname !== "/login") {
           window.location.href = "/login";
         }
+      } else if (error.code === "ECONNABORTED") {
+        ElMessage.error("请求超时，后台可能繁忙，请稍后刷新查看状态");
       } else if (!error.response) {
         ElMessage.error("Network error, please check your connection");
       } else {

@@ -90,7 +90,8 @@
                     v-if="authStore.isAdmin"
                     text
                     circle
-                    :disabled="isParsing(row.status)"
+                    :disabled="isParseBusy(asDocumentItem(row))"
+                    :loading="store.parseSubmittingIds.has(row.id)"
                     @click="handleParseDoc(asDocumentItem(row))"
                   >
                     <el-icon><Refresh /></el-icon>
@@ -450,6 +451,7 @@ function statusLabel(status: string): string {
   const map: Record<string, string> = {
     uploaded: "待解析",
     uploading: "上传中",
+    queued: "排队中",
     processing: "处理中",
     parsing: "解析中",
     chunking: "切片中",
@@ -459,8 +461,8 @@ function statusLabel(status: string): string {
   return map[status] || status;
 }
 
-function isParsing(status: string): boolean {
-  return status === "parsing" || status === "chunking";
+function isParseBusy(doc: DocumentItem): boolean {
+  return store.isDocumentParseBusy(doc);
 }
 
 function asDocumentItem(row: unknown): DocumentItem {
@@ -503,6 +505,7 @@ async function handleUpload(file: File) {
 
 async function handleParseDoc(doc: DocumentItem) {
   if (!authStore.isAdmin) return;
+  if (isParseBusy(doc)) return;
   try {
     await store.parseDocument(kbId.value, doc.id);
     ElMessage.success("已提交解析");
@@ -917,6 +920,7 @@ async function refreshChunksAfterParseDone(docId: number) {
 
 .status-parsing,
 .status-chunking,
+.status-queued,
 .status-processing,
 .status-uploading {
   border-color: #f3d19e;

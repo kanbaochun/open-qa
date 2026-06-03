@@ -22,7 +22,6 @@ class Settings(BaseSettings):
     # Milvus 配置
     MILVUS_URI: str = "http://10.170.182.199:19530"
     MILVUS_DB_NAME: str = "smart_qa"
-    COLLECTION_NAME: str = "finance_collection"
 
     # MinIO 配置
     MINIO_ENDPOINT: str = "web-sucai-smart-minio.test.cai-inc.com"
@@ -61,6 +60,7 @@ class Settings(BaseSettings):
     LLM_CHUNK_TEMPERATURE: float = 0.0
     LLM_CHUNK_TOP_K: int = 20
     LLM_CHUNK_ENABLE_THINKING: bool = False
+    LLM_CHUNK_CONCURRENCY: int = 5
 
     # 数据库配置
     DB_URL: str = "postgresql+asyncpg://openqa:openqa123@10.200.3.128:5432/openqa"

@@ -53,43 +53,70 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
   // ── 文档管理 ──────────────────────────────────────────
   const documents = ref<DocumentItem[]>([]);
   const uploading = ref(false);
-  const parsePollTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  const parseSubmittingIds = ref<Set<number>>(new Set());
+  let parsePollTimer: ReturnType<typeof setTimeout> | null = null;
 
   function isParsingStatus(status: string): boolean {
-    return status === "parsing" || status === "chunking";
+    return status === "queued" || status === "parsing" || status === "chunking";
   }
 
-  function stopParsePolling(id: number) {
-    const timer = parsePollTimers.get(id);
-    if (timer) {
-      clearTimeout(timer);
-      parsePollTimers.delete(id);
+  function hasActiveParseDocument(): boolean {
+    return documents.value.some((doc) => isParsingStatus(doc.status));
+  }
+
+  function setParseSubmitting(id: number, value: boolean) {
+    const next = new Set(parseSubmittingIds.value);
+    if (value) {
+      next.add(id);
+    } else {
+      next.delete(id);
+    }
+    parseSubmittingIds.value = next;
+  }
+
+  function stopParsePolling() {
+    if (parsePollTimer) {
+      clearTimeout(parsePollTimer);
+      parsePollTimer = null;
     }
   }
 
-  function scheduleParsePolling(kbId: number, id: number, attemptsLeft = 120) {
-    stopParsePolling(id);
-    if (attemptsLeft <= 0) return;
+  function scheduleParsePolling(kbId: number, attemptsLeft = 120) {
+    if (parsePollTimer || attemptsLeft <= 0) return;
 
-    const timer = setTimeout(async () => {
+    parsePollTimer = setTimeout(async () => {
+      parsePollTimer = null;
       try {
         await loadDocuments(kbId);
-        const doc = documents.value.find((item) => item.id === id);
-        if (doc && isParsingStatus(doc.status)) {
-          scheduleParsePolling(kbId, id, attemptsLeft - 1);
-        } else {
-          stopParsePolling(id);
+        if (hasActiveParseDocument()) {
+          scheduleParsePolling(kbId, attemptsLeft - 1);
         }
       } catch {
-        scheduleParsePolling(kbId, id, attemptsLeft - 1);
+        scheduleParsePolling(kbId, attemptsLeft - 1);
       }
     }, 2000);
-    parsePollTimers.set(id, timer);
+  }
+
+  function ensureParsePolling(kbId: number) {
+    if (hasActiveParseDocument()) {
+      scheduleParsePolling(kbId);
+    } else {
+      stopParsePolling();
+    }
+  }
+
+  function isParseSubmitting(id: number): boolean {
+    return parseSubmittingIds.value.has(id);
+  }
+
+  function isDocumentParseBusy(doc: DocumentItem): boolean {
+    return isParsingStatus(doc.status) || isParseSubmitting(doc.id);
   }
 
   async function loadDocuments(kbId: number) {
     const res = await knowledgeApi.getKbDocuments(kbId);
     documents.value = res.documents;
+    ensureParsePolling(kbId);
   }
 
   async function uploadDocument(kbId: number, file: File) {
@@ -108,14 +135,19 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
   }
 
   async function parseDocument(kbId: number, id: number) {
-    const updated = await knowledgeApi.parseDocument(kbId, id);
-    documents.value = documents.value.map((doc) =>
-      doc.id === id ? updated : doc
-    );
-    if (isParsingStatus(updated.status)) {
-      scheduleParsePolling(kbId, id);
+    setParseSubmitting(id, true);
+    try {
+      const updated = await knowledgeApi.parseDocument(kbId, id);
+      documents.value = documents.value.map((doc) =>
+        doc.id === id ? updated : doc
+      );
+      setParseSubmitting(id, false);
+      ensureParsePolling(kbId);
+      return updated;
+    } catch (error) {
+      setParseSubmitting(id, false);
+      throw error;
     }
-    return updated;
   }
 
   async function saveDocumentChunkConfig(
@@ -181,10 +213,12 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     deleteKnowledgeBase,
     documents,
     uploading,
+    parseSubmittingIds,
     loadDocuments,
     uploadDocument,
     removeDocument,
     parseDocument,
+    isDocumentParseBusy,
     saveDocumentChunkConfig,
     waitForDocumentParseDone,
     chunks,

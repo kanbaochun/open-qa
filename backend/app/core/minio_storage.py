@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 import re
+import threading
 from typing import Iterable
 from urllib.parse import unquote, urlparse
 import uuid
@@ -19,6 +20,9 @@ _client = Minio(
     secret_key=settings.MINIO_SECRET_KEY,
     secure=settings.MINIO_SECURE,
 )
+
+MAX_MINIO_OBJECT_BASENAME_LENGTH = 100
+_upload_lock = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -38,17 +42,36 @@ def _safe_name(value: str, fallback: str = "file") -> str:
     return name or fallback
 
 
+def _truncate_name(value: str, max_length: int) -> str:
+    if len(value) <= max_length:
+        return value
+
+    suffix = Path(value).suffix
+    if suffix and len(suffix) < max_length:
+        stem_length = max_length - len(suffix)
+        return f"{Path(value).stem[:stem_length]}{suffix}"
+    return value[:max_length]
+
+
 def _safe_stem(value: str, fallback: str = "file") -> str:
     return _safe_name(Path(value).stem, fallback=fallback)
 
 
-def _filename_with_extension(filename: str, extension: str) -> str:
+def _filename_with_extension(
+    filename: str,
+    extension: str,
+    max_length: int | None = None,
+) -> str:
     ext = extension if extension.startswith(".") else f".{extension}"
     safe_filename = _safe_name(filename, fallback=f"image{ext.lower()}")
     if Path(safe_filename).suffix:
         stem = _safe_stem(safe_filename, fallback="image")
-        return f"{stem}{ext.lower()}"
-    return f"{safe_filename}{ext.lower()}"
+        result = f"{stem}{ext.lower()}"
+    else:
+        result = f"{safe_filename}{ext.lower()}"
+    if max_length is not None:
+        return _truncate_name(result, max_length)
+    return result
 
 
 def ensure_bucket() -> None:
@@ -85,15 +108,20 @@ def make_object_name(
     filename: str | None = None,
 ) -> str:
     ext = extension if extension.startswith(".") else f".{extension}"
+    object_id = uuid.uuid4().hex
+    filename_max_length = MAX_MINIO_OBJECT_BASENAME_LENGTH - len(object_id) - 1
     if filename:
-        safe_filename = _filename_with_extension(filename, ext)
+        safe_filename = _filename_with_extension(filename, ext, max_length=filename_max_length)
     else:
-        safe_filename = f"file{ext.lower()}"
-    return f"{_clean_prefix(prefix)}/{uuid.uuid4().hex}_{safe_filename}"
+        safe_filename = _truncate_name(f"file{ext.lower()}", filename_max_length)
+    return f"{_clean_prefix(prefix)}/{object_id}_{safe_filename}"
 
 
 def make_image_folder(filename: str) -> str:
-    return f"{_clean_prefix(settings.MINIO_IMAGE_PREFIX)}/{_safe_stem(filename)}_{uuid.uuid4().hex}"
+    object_id = uuid.uuid4().hex
+    stem_max_length = MAX_MINIO_OBJECT_BASENAME_LENGTH - len(object_id) - 1
+    safe_stem = _truncate_name(_safe_stem(filename), stem_max_length)
+    return f"{_clean_prefix(settings.MINIO_IMAGE_PREFIX)}/{safe_stem}_{object_id}"
 
 
 def upload_bytes(
@@ -103,15 +131,16 @@ def upload_bytes(
     content_type: str = "application/octet-stream",
     filename: str | None = None,
 ) -> StoredObject:
-    ensure_bucket()
-    object_name = make_object_name(prefix, extension, filename=filename)
-    _client.put_object(
-        bucket_name=settings.MINIO_BUCKET,
-        object_name=object_name,
-        data=BytesIO(content),
-        length=len(content),
-        content_type=content_type,
-    )
+    with _upload_lock:
+        ensure_bucket()
+        object_name = make_object_name(prefix, extension, filename=filename)
+        _client.put_object(
+            bucket_name=settings.MINIO_BUCKET,
+            object_name=object_name,
+            data=BytesIO(content),
+            length=len(content),
+            content_type=content_type,
+        )
     return StoredObject(object_name=object_name, url=build_public_url(object_name))
 
 

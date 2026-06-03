@@ -4,7 +4,7 @@ import os
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import func, select
 
@@ -30,7 +30,6 @@ from app.services.doc_service import (
     get_chunk_by_document_and_index,
     get_chunks_by_document_and_indices,
     list_kb_documents,
-    parse_document_to_kb,
     save_uploaded_document,
     search_chunks_by_bm25,
     search_chunks_by_embedding,
@@ -38,6 +37,7 @@ from app.services.doc_service import (
     update_document_chunk_config,
     validate_file,
 )
+from app.services.parse_queue import enqueue_document_parse
 
 logger = logging.getLogger(__name__)
 
@@ -50,13 +50,6 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 def get_preview_media_type(filename: str) -> str:
     media_type, _ = mimetypes.guess_type(filename)
     return media_type or "application/octet-stream"
-
-
-async def run_parse_document_task(doc_id: int, kb_id: int) -> None:
-    try:
-        await parse_document_to_kb(doc_id, kb_id)
-    except Exception:
-        logger.exception("Background document parse failed: doc_id=%s kb_id=%s", doc_id, kb_id)
 
 
 # ── 知识库 CRUD ────────────────────────────────────────
@@ -246,18 +239,18 @@ async def get_kb_documents(kb_id: int, user: dict = Depends(get_current_user)):
 @router.post(
     "/bases/{kb_id}/documents/{doc_id}/parse",
     response_model=DocumentResponse,
+    status_code=status.HTTP_202_ACCEPTED,
 )
 async def parse_kb_document(
     kb_id: int,
     doc_id: int,
-    background_tasks: BackgroundTasks,
     user: dict = Depends(require_admin),
 ):
     try:
         doc = await start_document_parse(doc_id, kb_id)
         if not doc:
             raise HTTPException(status_code=404, detail="文档不存在")
-        background_tasks.add_task(run_parse_document_task, doc_id, kb_id)
+        await enqueue_document_parse(doc_id, kb_id)
         return doc
     except HTTPException:
         raise

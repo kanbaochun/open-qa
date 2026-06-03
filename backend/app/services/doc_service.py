@@ -17,7 +17,6 @@ from pathlib import Path
 
 import httpx
 import jieba
-from markitdown import MarkItDown
 from rank_bm25 import BM25Okapi
 from sqlalchemy import delete as sa_delete, select
 
@@ -38,8 +37,11 @@ from app.models.knowledge import Document, DocumentChunk, KnowledgeBase
 from app.schemas.knowledge import DocumentResponse
 
 logger = logging.getLogger(__name__)
+_document_parse_lock = asyncio.Lock()
 
 ALLOWED_EXTENSIONS = {".pdf", ".doc", ".docx", ".ppt", ".pptx", ".md", ".txt", ".markdown"}
+TEXT_DIRECT_EXTENSIONS = {".md", ".markdown", ".txt"}
+ACTIVE_PARSE_STATUSES = {"queued", "parsing", "chunking"}
 OFFICE_EXTENSIONS_REQUIRING_PDF_CONVERSION = {".doc", ".ppt"}
 DEFAULT_DOCUMENT_CHUNK_STRATEGY = "markdown_llm"
 DEFAULT_DOCUMENT_CHUNK_CONFIG = {
@@ -103,6 +105,17 @@ def validate_file(filename: str) -> None:
         raise ValueError(
             f"不支持的文件类型: {ext}，仅支持 {', '.join(ALLOWED_EXTENSIONS)}"
         )
+
+
+def is_direct_text_file(filename: str) -> bool:
+    return Path(filename).suffix.lower() in TEXT_DIRECT_EXTENSIONS
+
+
+def decode_text_content(content: bytes) -> str:
+    try:
+        return content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return content.decode("utf-8", errors="replace")
 
 
 def _form_bool(value: bool) -> str:
@@ -351,16 +364,17 @@ async def parse_document_bytes_with_remote_service(content: bytes, filename: str
     data = build_document_parse_form()
 
     files = {"files": (filename, BytesIO(content), media_type)}
-    async with httpx.AsyncClient(
-        timeout=settings.DOCUMENT_PARSE_TIMEOUT_SECONDS
-    ) as client:
-        response = await client.post(
-            settings.DOCUMENT_PARSE_URL,
-            data=data,
-            files=files,
-            headers={"accept": "application/json"},
-        )
-        response.raise_for_status()
+    async with _document_parse_lock:
+        async with httpx.AsyncClient(
+            timeout=settings.DOCUMENT_PARSE_TIMEOUT_SECONDS
+        ) as client:
+            response = await client.post(
+                settings.DOCUMENT_PARSE_URL,
+                data=data,
+                files=files,
+                headers={"accept": "application/json"},
+            )
+            response.raise_for_status()
 
     return response.json()
 
@@ -921,8 +935,12 @@ async def _chunk_markdown_items_by_llm(text: str, config: dict) -> list[ChunkIte
 
     max_char = int(config.get("max_char") or settings.LLM_CHUNK_MAX_CHAR)
     overlap_lines = int(config.get("overlap_lines") or settings.LLM_CHUNK_OVERLAP_LINES)
+    concurrency = min(
+        _coerce_positive_int(config.get("concurrency") or settings.LLM_CHUNK_CONCURRENCY, 5),
+        5,
+    )
     total_lines = len(lines)
-    all_segments: list[dict] = []
+    batches: list[list[tuple[int, str]]] = []
     current_idx = 0
 
     while current_idx < total_lines:
@@ -941,24 +959,35 @@ async def _chunk_markdown_items_by_llm(text: str, config: dict) -> list[ChunkIte
         if current_idx < total_lines:
             current_idx = max(current_idx - overlap_lines, batch_start_idx + 1)
 
-        batch_text = "".join(f"{line_no}: {row}\n" for line_no, row in current_batch)
+        if current_batch:
+            batches.append(current_batch)
+
+    semaphore = asyncio.Semaphore(concurrency)
+
+    async def split_batch(batch: list[tuple[int, str]]) -> list[dict]:
+        batch_text = "".join(f"{line_no}: {row}\n" for line_no, row in batch)
         if not batch_text.strip():
-            continue
+            return []
 
         messages = [
             {"role": "system", "content": LLM_MARKDOWN_CHUNK_PROMPT},
             {"role": "user", "content": "【输入文本】\n" + batch_text},
         ]
-        response = await query_llm_for_markdown_split(messages)
+        async with semaphore:
+            response = await query_llm_for_markdown_split(messages)
 
         try:
-            all_segments.extend(_parse_llm_split_response(response))
+            return _parse_llm_split_response(response)
         except Exception:
             logger.exception(
                 "Failed to parse LLM markdown split response for lines %s-%s",
-                current_batch[0][0],
-                current_batch[-1][0],
+                batch[0][0],
+                batch[-1][0],
             )
+            return []
+
+    batch_segments = await asyncio.gather(*(split_batch(batch) for batch in batches))
+    all_segments = [segment for segments in batch_segments for segment in segments]
 
     return _segments_to_chunk_items(lines, all_segments)
 
@@ -1097,7 +1126,8 @@ async def save_uploaded_document(file, kb_id: int) -> DocumentResponse:
     with open(save_path, "wb") as f:
         f.write(content)
     try:
-        stored_object = upload_file_bytes(
+        stored_object = await asyncio.to_thread(
+            upload_file_bytes,
             content,
             file.filename,
             mimetypes.guess_type(file.filename)[0] or "application/octet-stream",
@@ -1128,15 +1158,17 @@ async def save_uploaded_document(file, kb_id: int) -> DocumentResponse:
 
 
 async def start_document_parse(doc_id: int, kb_id: int) -> DocumentResponse | None:
-    """Mark a document as parsing before the background parse task starts."""
+    """Mark a document as queued before the parse worker starts."""
     async with async_session() as session:
         doc = await session.get(Document, doc_id)
         if not doc or doc.knowledge_base_id != kb_id:
             return None
         if not doc.minio_object_name:
             raise ValueError("文档缺少 MinIO 对象信息，请重新上传后解析")
+        if doc.status in ACTIVE_PARSE_STATUSES:
+            return DocumentResponse.model_validate(doc)
 
-        doc.status = "parsing"
+        doc.status = "queued"
         doc.chunk_count = 0
         await session.commit()
         await session.refresh(doc)
@@ -1173,9 +1205,16 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
         raise ValueError("文档缺少 MinIO 对象信息，请重新上传后解析")
 
     try:
-        content = download_object_bytes(minio_object_name)
-        parse_payload = await parse_document_for_mineu(content, filename)
-        text = extract_markdown_with_uploaded_images(parse_payload, filename)
+        content = await asyncio.to_thread(download_object_bytes, minio_object_name)
+        if is_direct_text_file(filename):
+            text = decode_text_content(content)
+        else:
+            parse_payload = await parse_document_for_mineu(content, filename)
+            text = await asyncio.to_thread(
+                extract_markdown_with_uploaded_images,
+                parse_payload,
+                filename,
+            )
         if not text.strip():
             raise ValueError("文档解析为空")
 
@@ -1194,7 +1233,7 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
         if not chunks:
             raise ValueError("文档切片为空")
 
-        embeddings = get_embeddings(chunks)
+        embeddings = await asyncio.to_thread(get_embeddings, chunks)
         if len(embeddings) != len(chunks):
             raise ValueError("切片向量化结果数量与切片数量不一致")
 
@@ -1215,7 +1254,11 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
 
         store = VectorStore()
         try:
-            store.delete_by_file_id(str(doc_id), collection_name=collection_name)
+            await asyncio.to_thread(
+                store.delete_by_file_id,
+                str(doc_id),
+                collection_name=collection_name,
+            )
         except Exception:
             logger.exception("Failed to delete stale vectors for doc %s", doc_id)
 
@@ -1228,7 +1271,7 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
                 "chunkId": str(i),
                 "chunk": chunk,
             })
-        store.insert(data, collection_name=collection_name)
+        await asyncio.to_thread(store.insert, data, collection_name=collection_name)
 
         async with async_session() as session:
             doc = await session.get(Document, doc_id)
@@ -1286,7 +1329,8 @@ async def ingest_document_to_kb(
     content = await file.read()
     with open(save_path, "wb") as f:
         f.write(content)
-    upload_file_bytes(
+    await asyncio.to_thread(
+        upload_file_bytes,
         content,
         file.filename,
         mimetypes.guess_type(file.filename)[0] or "application/octet-stream",
@@ -1310,9 +1354,15 @@ async def ingest_document_to_kb(
 
     try:
         # Parse document to text
-        md = MarkItDown()
-        result = md.convert(save_path)
-        text = result.text_content
+        if is_direct_text_file(file.filename):
+            text = decode_text_content(content)
+        else:
+            parse_payload = await parse_document_for_mineu(content, file.filename)
+            text = await asyncio.to_thread(
+                extract_markdown_with_uploaded_images,
+                parse_payload,
+                file.filename,
+            )
 
         if not text.strip():
             async with async_session() as session:
@@ -1348,7 +1398,7 @@ async def ingest_document_to_kb(
             await session.commit()
 
         # Get embeddings and store to Milvus
-        embeddings = get_embeddings(chunks)
+        embeddings = await asyncio.to_thread(get_embeddings, chunks)
 
         store = VectorStore()
         data = []
@@ -1360,7 +1410,7 @@ async def ingest_document_to_kb(
                 "chunkId": str(i),
                 "chunk": chunk,
             })
-        store.insert(data, collection_name=collection_name)
+        await asyncio.to_thread(store.insert, data, collection_name=collection_name)
 
         # Update document status
         async with async_session() as session:
@@ -1597,7 +1647,11 @@ async def delete_document(doc_id: int, kb_id: int | None = None) -> bool:
         if collection_name:
             try:
                 store = VectorStore()
-                store.delete_by_file_id(str(doc_id), collection_name=collection_name)
+                await asyncio.to_thread(
+                    store.delete_by_file_id,
+                    str(doc_id),
+                    collection_name=collection_name,
+                )
             except Exception:
                 logger.exception("Failed to delete vectors for doc %s", doc_id)
 
