@@ -31,6 +31,15 @@ export interface DocumentItem {
 export interface DocumentListResponse {
   documents: DocumentItem[];
   total: number;
+  page: number;
+  page_size: number;
+  status_counts: Record<string, number>;
+}
+
+export interface DocumentBatchParseResponse {
+  documents: DocumentItem[];
+  total: number;
+  queued: number;
 }
 
 export interface ChunkItem {
@@ -75,6 +84,16 @@ export async function deleteKnowledgeBase(id: number): Promise<void> {
   await client.delete(`/knowledge/bases/${id}`);
 }
 
+export async function renameKnowledgeBase(
+  id: number,
+  name: string
+): Promise<KnowledgeBaseItem> {
+  const res = await client.put<KnowledgeBaseItem>(`/knowledge/bases/${id}`, {
+    name,
+  });
+  return res.data;
+}
+
 export async function updateChunkConfig(
   id: number,
   chunk_strategy: string,
@@ -106,10 +125,14 @@ export async function uploadDocument(
 }
 
 export async function getKbDocuments(
-  kbId: number
+  kbId: number,
+  page = 1,
+  pageSize = 10,
+  keyword = ""
 ): Promise<DocumentListResponse> {
   const res = await client.get<DocumentListResponse>(
-    `/knowledge/bases/${kbId}/documents`
+    `/knowledge/bases/${kbId}/documents`,
+    { params: { page, page_size: pageSize, keyword } }
   );
   return res.data;
 }
@@ -127,6 +150,17 @@ export async function parseDocument(
 ): Promise<DocumentItem> {
   const res = await client.post<DocumentItem>(
     `/knowledge/bases/${kbId}/documents/${docId}/parse`
+  );
+  return res.data;
+}
+
+export async function parseDocumentsBatch(
+  kbId: number,
+  documentIds?: number[]
+): Promise<DocumentBatchParseResponse> {
+  const res = await client.post<DocumentBatchParseResponse>(
+    `/knowledge/bases/${kbId}/documents/parse-batch`,
+    { document_ids: documentIds && documentIds.length > 0 ? documentIds : null }
   );
   return res.data;
 }

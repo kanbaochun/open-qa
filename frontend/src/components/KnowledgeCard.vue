@@ -7,16 +7,25 @@
         </el-icon>
         <span class="kb-card-name" :title="kb.name">{{ kb.name }}</span>
       </div>
-      <el-button
-        v-if="canDelete"
-        class="kb-card-delete"
-        type="danger"
-        :icon="Delete"
-        text
-        size="small"
-        aria-label="删除知识库"
-        @click.stop="$emit('delete')"
-      />
+      <div v-if="canManage" class="kb-card-actions">
+        <el-button
+          class="kb-card-action"
+          :icon="Edit"
+          text
+          size="small"
+          aria-label="重命名知识库"
+          @click.stop="$emit('rename')"
+        />
+        <el-button
+          class="kb-card-action kb-card-delete"
+          type="danger"
+          :icon="Delete"
+          text
+          size="small"
+          aria-label="删除知识库"
+          @click.stop="$emit('delete')"
+        />
+      </div>
     </div>
     <div class="kb-card-desc">{{ kb.description || "暂无描述" }}</div>
     <div class="kb-card-meta">
@@ -40,14 +49,16 @@ import {
   Document,
   Clock,
   Delete,
+  Edit,
 } from "@element-plus/icons-vue";
 import type { KnowledgeBaseItem } from "@/api/knowledge";
 
-withDefaults(defineProps<{ kb: KnowledgeBaseItem; canDelete?: boolean }>(), {
-  canDelete: true,
+withDefaults(defineProps<{ kb: KnowledgeBaseItem; canManage?: boolean }>(), {
+  canManage: true,
 });
 defineEmits<{
   click: [];
+  rename: [];
   delete: [];
 }>();
 
@@ -148,9 +159,20 @@ function formatTime(iso: string): string {
   font-weight: 500;
 }
 
-.kb-card-delete {
+.kb-card-actions {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+.kb-card-action {
   flex: 0 0 auto;
   color: #9ca3af;
+}
+
+.kb-card-action:hover {
+  color: #409eff;
 }
 
 .kb-card-delete:hover {

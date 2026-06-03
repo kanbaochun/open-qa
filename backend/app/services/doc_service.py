@@ -18,7 +18,7 @@ from pathlib import Path
 import httpx
 import jieba
 from rank_bm25 import BM25Okapi
-from sqlalchemy import delete as sa_delete, select
+from sqlalchemy import delete as sa_delete, func, select
 
 from app.config import settings
 from app.core.embedding import get_embeddings
@@ -31,13 +31,15 @@ from app.core.minio_storage import (
     upload_file_bytes,
     upload_image_bytes,
 )
-from app.core.vector_store import VectorStore
 from app.models.base import async_session
 from app.models.knowledge import Document, DocumentChunk, KnowledgeBase
 from app.schemas.knowledge import DocumentResponse
 
 logger = logging.getLogger(__name__)
-_document_parse_lock = asyncio.Lock()
+_document_parse_semaphore: asyncio.Semaphore | None = None
+_document_parse_semaphore_limit = 0
+_llm_chunk_semaphore: asyncio.Semaphore | None = None
+_llm_chunk_semaphore_limit = 0
 
 ALLOWED_EXTENSIONS = {".pdf", ".doc", ".docx", ".ppt", ".pptx", ".md", ".txt", ".markdown"}
 TEXT_DIRECT_EXTENSIONS = {".md", ".markdown", ".txt"}
@@ -48,6 +50,7 @@ DEFAULT_DOCUMENT_CHUNK_CONFIG = {
     "max_char": 10000,
     "overlap_lines": 1,
 }
+MAX_LLM_CHUNK_CONCURRENCY = 10
 MARKDOWN_STRUCTURE_CHUNK_CONFIG = {
     "max_chars": 8000,
     "min_chars": 600,
@@ -78,6 +81,16 @@ LLM_MARKDOWN_CHUNK_PROMPT = """【任务描述】
 
 UPLOAD_DIR = Path(__file__).parent.parent.parent / "uploads"
 UPLOAD_DIR.mkdir(exist_ok=True)
+
+
+def get_document_parse_semaphore() -> asyncio.Semaphore:
+    global _document_parse_semaphore, _document_parse_semaphore_limit
+
+    limit = max(1, settings.DOCUMENT_PARSE_WORKER_CONCURRENCY)
+    if _document_parse_semaphore is None or _document_parse_semaphore_limit != limit:
+        _document_parse_semaphore = asyncio.Semaphore(limit)
+        _document_parse_semaphore_limit = limit
+    return _document_parse_semaphore
 
 
 @dataclass
@@ -294,7 +307,9 @@ def extract_markdown_with_uploaded_images(payload: dict, filename: str) -> str:
 
 async def parse_document_with_remote_service(file_path: str, filename: str) -> dict:
     with open(file_path, "rb") as f:
-        return await parse_document_for_mineu(f.read(), filename)
+        content = f.read()
+    async with get_document_parse_semaphore():
+        return await parse_document_for_mineu(content, filename)
 
 
 def find_libreoffice_command() -> str:
@@ -364,17 +379,16 @@ async def parse_document_bytes_with_remote_service(content: bytes, filename: str
     data = build_document_parse_form()
 
     files = {"files": (filename, BytesIO(content), media_type)}
-    async with _document_parse_lock:
-        async with httpx.AsyncClient(
-            timeout=settings.DOCUMENT_PARSE_TIMEOUT_SECONDS
-        ) as client:
-            response = await client.post(
-                settings.DOCUMENT_PARSE_URL,
-                data=data,
-                files=files,
-                headers={"accept": "application/json"},
-            )
-            response.raise_for_status()
+    async with httpx.AsyncClient(
+        timeout=settings.DOCUMENT_PARSE_TIMEOUT_SECONDS
+    ) as client:
+        response = await client.post(
+            settings.DOCUMENT_PARSE_URL,
+            data=data,
+            files=files,
+            headers={"accept": "application/json"},
+        )
+        response.raise_for_status()
 
     return response.json()
 
@@ -827,6 +841,19 @@ async def query_llm_for_markdown_split(messages: list[dict[str, str]]) -> str:
     return response.choices[0].message.content or ""
 
 
+def get_llm_chunk_semaphore() -> asyncio.Semaphore:
+    global _llm_chunk_semaphore, _llm_chunk_semaphore_limit
+
+    limit = min(
+        _coerce_positive_int(settings.LLM_CHUNK_CONCURRENCY, MAX_LLM_CHUNK_CONCURRENCY),
+        MAX_LLM_CHUNK_CONCURRENCY,
+    )
+    if _llm_chunk_semaphore is None or _llm_chunk_semaphore_limit != limit:
+        _llm_chunk_semaphore = asyncio.Semaphore(limit)
+        _llm_chunk_semaphore_limit = limit
+    return _llm_chunk_semaphore
+
+
 def _strip_json_code_fence(text: str) -> str:
     text = text.strip()
     if text.startswith("```"):
@@ -936,8 +963,11 @@ async def _chunk_markdown_items_by_llm(text: str, config: dict) -> list[ChunkIte
     max_char = int(config.get("max_char") or settings.LLM_CHUNK_MAX_CHAR)
     overlap_lines = int(config.get("overlap_lines") or settings.LLM_CHUNK_OVERLAP_LINES)
     concurrency = min(
-        _coerce_positive_int(config.get("concurrency") or settings.LLM_CHUNK_CONCURRENCY, 5),
-        5,
+        _coerce_positive_int(
+            config.get("concurrency") or settings.LLM_CHUNK_CONCURRENCY,
+            MAX_LLM_CHUNK_CONCURRENCY,
+        ),
+        MAX_LLM_CHUNK_CONCURRENCY,
     )
     total_lines = len(lines)
     batches: list[list[tuple[int, str]]] = []
@@ -963,6 +993,7 @@ async def _chunk_markdown_items_by_llm(text: str, config: dict) -> list[ChunkIte
             batches.append(current_batch)
 
     semaphore = asyncio.Semaphore(concurrency)
+    llm_chunk_semaphore = get_llm_chunk_semaphore()
 
     async def split_batch(batch: list[tuple[int, str]]) -> list[dict]:
         batch_text = "".join(f"{line_no}: {row}\n" for line_no, row in batch)
@@ -973,7 +1004,7 @@ async def _chunk_markdown_items_by_llm(text: str, config: dict) -> list[ChunkIte
             {"role": "system", "content": LLM_MARKDOWN_CHUNK_PROMPT},
             {"role": "user", "content": "【输入文本】\n" + batch_text},
         ]
-        async with semaphore:
+        async with semaphore, llm_chunk_semaphore:
             response = await query_llm_for_markdown_split(messages)
 
         try:
@@ -1185,7 +1216,7 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
         if not kb:
             return None
 
-        doc.status = "parsing"
+        doc.status = "queued"
         doc.chunk_count = 0
         await session.commit()
         await session.refresh(doc)
@@ -1194,7 +1225,6 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
         filename = doc.filename
         chunk_strategy = doc.chunk_strategy or kb.chunk_strategy
         chunk_config = doc.chunk_config or kb.chunk_config or {}
-        collection_name = kb.collection_name
 
     if not minio_object_name:
         async with async_session() as session:
@@ -1206,15 +1236,22 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
 
     try:
         content = await asyncio.to_thread(download_object_bytes, minio_object_name)
-        if is_direct_text_file(filename):
-            text = decode_text_content(content)
-        else:
-            parse_payload = await parse_document_for_mineu(content, filename)
-            text = await asyncio.to_thread(
-                extract_markdown_with_uploaded_images,
-                parse_payload,
-                filename,
-            )
+        async with get_document_parse_semaphore():
+            async with async_session() as session:
+                doc = await session.get(Document, doc_id)
+                if doc:
+                    doc.status = "parsing"
+                    await session.commit()
+
+            if is_direct_text_file(filename):
+                text = decode_text_content(content)
+            else:
+                parse_payload = await parse_document_for_mineu(content, filename)
+                text = await asyncio.to_thread(
+                    extract_markdown_with_uploaded_images,
+                    parse_payload,
+                    filename,
+                )
         if not text.strip():
             raise ValueError("文档解析为空")
 
@@ -1251,27 +1288,6 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
                     )
                 )
             await session.commit()
-
-        store = VectorStore()
-        try:
-            await asyncio.to_thread(
-                store.delete_by_file_id,
-                str(doc_id),
-                collection_name=collection_name,
-            )
-        except Exception:
-            logger.exception("Failed to delete stale vectors for doc %s", doc_id)
-
-        data = []
-        for i, (emb, chunk) in enumerate(zip(embeddings, chunks)):
-            data.append({
-                "embeddings": emb,
-                "fileId": str(doc_id),
-                "fileName": filename,
-                "chunkId": str(i),
-                "chunk": chunk,
-            })
-        await asyncio.to_thread(store.insert, data, collection_name=collection_name)
 
         async with async_session() as session:
             doc = await session.get(Document, doc_id)
@@ -1319,7 +1335,6 @@ async def ingest_document_to_kb(
             raise ValueError(f"知识库 {kb_id} 不存在")
         chunk_strategy = kb.chunk_strategy
         chunk_config = kb.chunk_config or {}
-        collection_name = kb.collection_name
 
     # Save file to disk
     ext = Path(file.filename).suffix.lower()
@@ -1354,15 +1369,22 @@ async def ingest_document_to_kb(
 
     try:
         # Parse document to text
-        if is_direct_text_file(file.filename):
-            text = decode_text_content(content)
-        else:
-            parse_payload = await parse_document_for_mineu(content, file.filename)
-            text = await asyncio.to_thread(
-                extract_markdown_with_uploaded_images,
-                parse_payload,
-                file.filename,
-            )
+        async with get_document_parse_semaphore():
+            async with async_session() as session:
+                doc = await session.get(Document, doc_id)
+                if doc:
+                    doc.status = "parsing"
+                    await session.commit()
+
+            if is_direct_text_file(file.filename):
+                text = decode_text_content(content)
+            else:
+                parse_payload = await parse_document_for_mineu(content, file.filename)
+                text = await asyncio.to_thread(
+                    extract_markdown_with_uploaded_images,
+                    parse_payload,
+                    file.filename,
+                )
 
         if not text.strip():
             async with async_session() as session:
@@ -1370,6 +1392,12 @@ async def ingest_document_to_kb(
                 doc.status = "failed"
                 await session.commit()
             raise ValueError("文档解析为空")
+
+        async with async_session() as session:
+            doc = await session.get(Document, doc_id)
+            if doc:
+                doc.status = "chunking"
+                await session.commit()
 
         # Chunk text
         chunks = await build_formatted_chunks(
@@ -1386,31 +1414,21 @@ async def ingest_document_to_kb(
                 await session.commit()
             raise ValueError("文档切片为空")
 
-        # Save chunks to DB
+        embeddings = await asyncio.to_thread(get_embeddings, chunks)
+        if len(embeddings) != len(chunks):
+            raise ValueError("切片向量化结果数量与切片数量不一致")
+
+        # Save chunks and embeddings to pgvector
         async with async_session() as session:
-            for idx, chunk_content in enumerate(chunks):
+            for idx, (chunk_content, embedding) in enumerate(zip(chunks, embeddings)):
                 chunk = DocumentChunk(
                     document_id=doc_id,
                     chunk_index=idx,
                     content=chunk_content,
+                    embedding=embedding,
                 )
                 session.add(chunk)
             await session.commit()
-
-        # Get embeddings and store to Milvus
-        embeddings = await asyncio.to_thread(get_embeddings, chunks)
-
-        store = VectorStore()
-        data = []
-        for i, (emb, chunk) in enumerate(zip(embeddings, chunks)):
-            data.append({
-                "embeddings": emb,
-                "fileId": str(doc_id),
-                "fileName": file.filename,
-                "chunkId": str(i),
-                "chunk": chunk,
-            })
-        await asyncio.to_thread(store.insert, data, collection_name=collection_name)
 
         # Update document status
         async with async_session() as session:
@@ -1433,15 +1451,41 @@ async def ingest_document_to_kb(
 
 # ── 文档列表 ────────────────────────────────────────────
 
-async def list_kb_documents(kb_id: int) -> list[DocumentResponse]:
+async def list_kb_documents(
+    kb_id: int,
+    page: int = 1,
+    page_size: int = 10,
+    keyword: str = "",
+) -> tuple[list[DocumentResponse], int, dict[str, int]]:
+    offset = (page - 1) * page_size
+    conditions = [Document.knowledge_base_id == kb_id]
+    if keyword.strip():
+        conditions.append(Document.filename.ilike(f"%{keyword.strip()}%"))
+
     async with async_session() as session:
+        total_result = await session.execute(
+            select(func.count(Document.id)).where(*conditions)
+        )
+        total = total_result.scalar_one()
+        status_result = await session.execute(
+            select(Document.status, func.count(Document.id))
+            .where(*conditions)
+            .group_by(Document.status)
+        )
+        status_counts = {
+            status: count
+            for status, count in status_result.all()
+            if isinstance(status, str)
+        }
         result = await session.execute(
             select(Document)
-            .where(Document.knowledge_base_id == kb_id)
+            .where(*conditions)
             .order_by(Document.created_at.desc())
+            .offset(offset)
+            .limit(page_size)
         )
         docs = result.scalars().all()
-        return [DocumentResponse.model_validate(d) for d in docs]
+        return [DocumentResponse.model_validate(d) for d in docs], total, status_counts
 
 
 # ── 切片查询 ────────────────────────────────────────────
@@ -1628,10 +1672,6 @@ async def delete_document(doc_id: int, kb_id: int | None = None) -> bool:
         if kb_id is not None and doc.knowledge_base_id != kb_id:
             return False
 
-        # Get collection name
-        kb = await session.get(KnowledgeBase, doc.knowledge_base_id)
-        collection_name = kb.collection_name if kb else None
-
         chunks_result = await session.execute(
             select(DocumentChunk).where(DocumentChunk.document_id == doc_id)
         )
@@ -1642,18 +1682,6 @@ async def delete_document(doc_id: int, kb_id: int | None = None) -> bool:
         await session.execute(
             sa_delete(DocumentChunk).where(DocumentChunk.document_id == doc_id)
         )
-
-        # Delete vector entries
-        if collection_name:
-            try:
-                store = VectorStore()
-                await asyncio.to_thread(
-                    store.delete_by_file_id,
-                    str(doc_id),
-                    collection_name=collection_name,
-                )
-            except Exception:
-                logger.exception("Failed to delete vectors for doc %s", doc_id)
 
         # Delete file from disk
         if doc.file_path and os.path.exists(doc.file_path):

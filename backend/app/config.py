@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     DOCUMENT_PARSE_FORMULA_ENABLE: bool = True
     DOCUMENT_PARSE_TIMEOUT_SECONDS: float = 300.0
     DOCUMENT_CONVERT_TIMEOUT_SECONDS: float = 120.0
+    DOCUMENT_PARSE_WORKER_CONCURRENCY: int = 2
+    DOCUMENT_CHUNK_WORKER_CONCURRENCY: int = 10
 
     # LLM 文档切分配置
     LLM_CHUNK_MAX_CHAR: int = 20000
@@ -60,7 +62,7 @@ class Settings(BaseSettings):
     LLM_CHUNK_TEMPERATURE: float = 0.0
     LLM_CHUNK_TOP_K: int = 20
     LLM_CHUNK_ENABLE_THINKING: bool = False
-    LLM_CHUNK_CONCURRENCY: int = 5
+    LLM_CHUNK_CONCURRENCY: int = 10
 
     # 数据库配置
     DB_URL: str = "postgresql+asyncpg://openqa:openqa123@10.200.3.128:5432/openqa"

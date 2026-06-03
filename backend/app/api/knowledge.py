@@ -20,10 +20,13 @@ from app.schemas.knowledge import (
     ChunkResponse,
     ChunkSearchRequest,
     ChunkSearchResponse,
+    DocumentBatchParseRequest,
+    DocumentBatchParseResponse,
     DocumentListResponse,
     DocumentResponse,
     KnowledgeBaseCreate,
     KnowledgeBaseResponse,
+    KnowledgeBaseUpdate,
 )
 from app.services.doc_service import (
     DEFAULT_DOCUMENT_CHUNK_CONFIG,
@@ -163,6 +166,53 @@ async def get_knowledge_base(kb_id: int, user: dict = Depends(get_current_user))
         )
 
 
+@router.put("/bases/{kb_id}", response_model=KnowledgeBaseResponse)
+async def update_knowledge_base(
+    kb_id: int,
+    body: KnowledgeBaseUpdate,
+    user: dict = Depends(require_admin),
+):
+    new_name = body.name.strip()
+    if not new_name:
+        raise HTTPException(status_code=400, detail="知识库名称不能为空")
+
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+
+        existing = await session.execute(
+            select(KnowledgeBase).where(
+                KnowledgeBase.name == new_name,
+                KnowledgeBase.id != kb_id,
+            )
+        )
+        if existing.scalar_one_or_none():
+            raise HTTPException(status_code=400, detail="知识库名称已存在")
+
+        kb.name = new_name
+        kb.updated_at = func.now()
+        await session.commit()
+        await session.refresh(kb)
+
+        doc_count_result = await session.execute(
+            select(func.count(Document.id)).where(Document.knowledge_base_id == kb_id)
+        )
+        doc_count = doc_count_result.scalar() or 0
+
+        return KnowledgeBaseResponse(
+            id=kb.id,
+            name=kb.name,
+            description=kb.description,
+            collection_name=kb.collection_name,
+            chunk_strategy=kb.chunk_strategy,
+            chunk_config=kb.chunk_config or {},
+            created_at=kb.created_at,
+            updated_at=kb.updated_at,
+            document_count=doc_count,
+        )
+
+
 @router.delete("/bases/{kb_id}")
 async def delete_knowledge_base(kb_id: int, user: dict = Depends(require_admin)):
     deleted = await delete_knowledge_base_documents(kb_id)
@@ -238,14 +288,31 @@ async def upload_document(
 
 
 @router.get("/bases/{kb_id}/documents", response_model=DocumentListResponse)
-async def get_kb_documents(kb_id: int, user: dict = Depends(get_current_user)):
+async def get_kb_documents(
+    kb_id: int,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 10,
+    keyword: Annotated[str, Query(max_length=200)] = "",
+    user: dict = Depends(get_current_user),
+):
     async with async_session() as session:
         kb = await session.get(KnowledgeBase, kb_id)
         if not kb:
             raise HTTPException(status_code=404, detail="知识库不存在")
 
-    docs = await list_kb_documents(kb_id)
-    return DocumentListResponse(documents=docs, total=len(docs))
+    docs, total, status_counts = await list_kb_documents(
+        kb_id,
+        page=page,
+        page_size=page_size,
+        keyword=keyword,
+    )
+    return DocumentListResponse(
+        documents=docs,
+        total=total,
+        page=page,
+        page_size=page_size,
+        status_counts=status_counts,
+    )
 
 
 @router.post(
@@ -271,6 +338,47 @@ async def parse_kb_document(
     except Exception as e:
         logger.exception("Document parse failed")
         raise HTTPException(status_code=500, detail=f"Parse failed: {e}")
+
+
+@router.post(
+    "/bases/{kb_id}/documents/parse-batch",
+    response_model=DocumentBatchParseResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def parse_kb_documents_batch(
+    kb_id: int,
+    body: DocumentBatchParseRequest,
+    user: dict = Depends(require_admin),
+):
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+
+        query = select(Document.id).where(Document.knowledge_base_id == kb_id)
+        if body.document_ids:
+            query = query.where(Document.id.in_(list(dict.fromkeys(body.document_ids))))
+        else:
+            query = query.where(Document.status.in_(["uploaded", "failed"]))
+        result = await session.execute(query.order_by(Document.created_at.asc()))
+        doc_ids = list(result.scalars().all())
+
+    docs: list[DocumentResponse] = []
+    queued = 0
+    for doc_id in doc_ids:
+        doc = await start_document_parse(doc_id, kb_id)
+        if not doc:
+            continue
+        docs.append(doc)
+        if doc.status in {"queued", "parsing", "chunking"}:
+            await enqueue_document_parse(doc.id, kb_id)
+            queued += 1
+
+    return DocumentBatchParseResponse(
+        documents=docs,
+        total=len(docs),
+        queued=queued,
+    )
 
 
 @router.put(

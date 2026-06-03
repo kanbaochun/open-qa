@@ -50,9 +50,27 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     knowledgeBases.value = knowledgeBases.value.filter((kb) => kb.id !== id);
   }
 
+  async function renameKnowledgeBase(id: number, name: string) {
+    const kb = await knowledgeApi.renameKnowledgeBase(id, name);
+    knowledgeBases.value = knowledgeBases.value.map((item) =>
+      item.id === id ? kb : item
+    );
+    return kb;
+  }
+
   // ── 文档管理 ──────────────────────────────────────────
   const documents = ref<DocumentItem[]>([]);
+  const documentTotal = ref(0);
+  const documentPage = ref(1);
+  const documentPageSize = ref(10);
+  const documentSearchKeyword = ref("");
+  const documentStatusCounts = ref<Record<string, number>>({});
+  const documentsLoading = ref(false);
   const uploading = ref(false);
+  const uploadTotal = ref(0);
+  const uploadCompleted = ref(0);
+  const uploadFailed = ref(0);
+  const batchParsing = ref(false);
   const parseSubmittingIds = ref<Set<number>>(new Set());
   let parsePollTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -113,17 +131,87 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     return isParsingStatus(doc.status) || isParseSubmitting(doc.id);
   }
 
-  async function loadDocuments(kbId: number) {
-    const res = await knowledgeApi.getKbDocuments(kbId);
-    documents.value = res.documents;
+  function mergeDocuments(updatedDocs: DocumentItem[]) {
+    const updatedById = new Map(updatedDocs.map((doc) => [doc.id, doc]));
+    documents.value = documents.value.map((doc) => updatedById.get(doc.id) || doc);
+  }
+
+  async function loadDocuments(
+    kbId: number,
+    page = documentPage.value,
+    pageSize = documentPageSize.value,
+    keyword = documentSearchKeyword.value
+  ) {
+    documentsLoading.value = true;
+    try {
+      documentSearchKeyword.value = keyword.trim();
+      const res = await knowledgeApi.getKbDocuments(
+        kbId,
+        page,
+        pageSize,
+        documentSearchKeyword.value
+      );
+      documents.value = res.documents;
+      documentTotal.value = res.total;
+      documentPage.value = res.page;
+      documentPageSize.value = res.page_size;
+      documentStatusCounts.value = res.status_counts || {};
+    } finally {
+      documentsLoading.value = false;
+    }
     ensureParsePolling(kbId);
   }
 
-  async function uploadDocument(kbId: number, file: File) {
+  async function uploadDocument(kbId: number, file: File, refresh = true) {
     uploading.value = true;
     try {
       await knowledgeApi.uploadDocument(kbId, file);
+      if (refresh) {
+        await loadDocuments(kbId);
+      }
+    } finally {
+      uploading.value = false;
+    }
+  }
+
+  async function uploadDocumentsBatch(kbId: number, files: File[], concurrency = 3) {
+    if (files.length === 0) {
+      return { total: 0, completed: 0, failed: 0 };
+    }
+
+    uploading.value = true;
+    uploadTotal.value = files.length;
+    uploadCompleted.value = 0;
+    uploadFailed.value = 0;
+
+    let nextIndex = 0;
+
+    async function uploadNext() {
+      while (nextIndex < files.length) {
+        const currentIndex = nextIndex;
+        nextIndex += 1;
+        try {
+          await knowledgeApi.uploadDocument(kbId, files[currentIndex]);
+        } catch {
+          uploadFailed.value += 1;
+        } finally {
+          uploadCompleted.value += 1;
+          if (uploadCompleted.value % 10 === 0) {
+            await loadDocuments(kbId);
+          }
+        }
+      }
+    }
+
+    try {
+      const workerCount = Math.min(Math.max(1, concurrency), files.length);
+      await Promise.all(Array.from({ length: workerCount }, () => uploadNext()));
       await loadDocuments(kbId);
+      return {
+        total: uploadTotal.value,
+        completed: uploadCompleted.value,
+        failed: uploadFailed.value,
+      };
     } finally {
       uploading.value = false;
     }
@@ -132,6 +220,11 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
   async function removeDocument(kbId: number, id: number) {
     await knowledgeApi.deleteKbDocument(kbId, id);
     documents.value = documents.value.filter((d) => d.id !== id);
+    documentTotal.value = Math.max(0, documentTotal.value - 1);
+    await loadDocuments(kbId);
+    if (documents.value.length === 0 && documentPage.value > 1) {
+      await loadDocuments(kbId, documentPage.value - 1, documentPageSize.value);
+    }
   }
 
   async function parseDocument(kbId: number, id: number) {
@@ -142,11 +235,39 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
         doc.id === id ? updated : doc
       );
       setParseSubmitting(id, false);
+      await loadDocuments(kbId);
       ensureParsePolling(kbId);
       return updated;
     } catch (error) {
       setParseSubmitting(id, false);
       throw error;
+    }
+  }
+
+  async function parseDocumentsBatch(kbId: number, ids?: number[]) {
+    const targetIds = ids?.length ? ids : undefined;
+    const hasTargets = targetIds
+      ? targetIds.length > 0
+      : documentTotal.value > 0;
+
+    if (!hasTargets) {
+      return { total: 0, queued: 0 };
+    }
+
+    batchParsing.value = true;
+    targetIds?.forEach((id) => setParseSubmitting(id, true));
+    try {
+      const result = await knowledgeApi.parseDocumentsBatch(kbId, targetIds);
+      mergeDocuments(result.documents);
+      result.documents.forEach((doc) => setParseSubmitting(doc.id, false));
+      await loadDocuments(kbId);
+      ensureParsePolling(kbId);
+      return { total: result.total, queued: result.queued };
+    } catch (error) {
+      targetIds?.forEach((id) => setParseSubmitting(id, false));
+      throw error;
+    } finally {
+      batchParsing.value = false;
     }
   }
 
@@ -211,13 +332,26 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     loadKnowledgeBases,
     createKnowledgeBase,
     deleteKnowledgeBase,
+    renameKnowledgeBase,
     documents,
+    documentTotal,
+    documentPage,
+    documentPageSize,
+    documentSearchKeyword,
+    documentStatusCounts,
+    documentsLoading,
     uploading,
+    uploadTotal,
+    uploadCompleted,
+    uploadFailed,
+    batchParsing,
     parseSubmittingIds,
     loadDocuments,
     uploadDocument,
+    uploadDocumentsBatch,
     removeDocument,
     parseDocument,
+    parseDocumentsBatch,
     isDocumentParseBusy,
     saveDocumentChunkConfig,
     waitForDocumentParseDone,

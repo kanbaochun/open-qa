@@ -1,6 +1,6 @@
 """In-process document parse queue.
 
-This keeps document parsing serial inside one backend process. For multi-worker
+This keeps document parsing bounded inside one backend process. For multi-worker
 or multi-instance deployments, replace it with Redis/Celery or a DB-backed job
 runner.
 """
@@ -8,11 +8,13 @@ runner.
 import asyncio
 import logging
 
+from app.config import settings
+
 logger = logging.getLogger(__name__)
 
 _queue: asyncio.Queue[tuple[int, int]] = asyncio.Queue()
 _queued_doc_ids: set[int] = set()
-_worker_task: asyncio.Task | None = None
+_worker_tasks: list[asyncio.Task] = []
 
 
 async def enqueue_document_parse(doc_id: int, kb_id: int) -> None:
@@ -43,7 +45,7 @@ async def enqueue_pending_document_parses() -> None:
         logger.info("Requeued %d pending document parse job(s)", len(rows))
 
 
-async def _parse_worker() -> None:
+async def _parse_worker(worker_index: int) -> None:
     from app.services.doc_service import parse_document_to_kb
 
     while True:
@@ -53,26 +55,31 @@ async def _parse_worker() -> None:
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception("Queued document parse failed: doc_id=%s kb_id=%s", doc_id, kb_id)
+            logger.exception(
+                "Queued document parse failed: worker=%s doc_id=%s kb_id=%s",
+                worker_index,
+                doc_id,
+                kb_id,
+            )
         finally:
             _queued_doc_ids.discard(doc_id)
             _queue.task_done()
 
 
 def start_parse_worker() -> None:
-    global _worker_task
-    if _worker_task and not _worker_task.done():
+    if any(not task.done() for task in _worker_tasks):
         return
-    _worker_task = asyncio.create_task(_parse_worker())
+    _worker_tasks.clear()
+    concurrency = max(1, settings.DOCUMENT_CHUNK_WORKER_CONCURRENCY)
+    for index in range(concurrency):
+        _worker_tasks.append(asyncio.create_task(_parse_worker(index + 1)))
+    logger.info("Started %d document parse/chunk worker(s)", concurrency)
 
 
 async def stop_parse_worker() -> None:
-    global _worker_task
-    if not _worker_task:
+    if not _worker_tasks:
         return
-    _worker_task.cancel()
-    try:
-        await _worker_task
-    except asyncio.CancelledError:
-        pass
-    _worker_task = None
+    for task in _worker_tasks:
+        task.cancel()
+    await asyncio.gather(*_worker_tasks, return_exceptions=True)
+    _worker_tasks.clear()

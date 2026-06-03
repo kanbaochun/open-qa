@@ -16,7 +16,7 @@
         <div class="file-list-header">
           <div class="file-list-title">
             <h2>文件列表</h2>
-            <span>{{ store.documents.length }} 个文件</span>
+            <span>{{ store.documentTotal }} 个文件</span>
           </div>
           <div class="file-list-actions">
             <el-input
@@ -24,27 +24,69 @@
               class="file-search"
               clearable
               :prefix-icon="Search"
-              placeholder="搜索文件"
+              placeholder="搜索全部文件"
+              @clear="handleSearch"
+              @keyup.enter="handleSearch"
             />
             <el-upload
               v-if="authStore.isAdmin"
               multiple
               :show-file-list="false"
-              :before-upload="handleUpload"
+              :auto-upload="true"
+              :http-request="handleQueuedUpload"
               accept=".pdf,.doc,.docx,.ppt,.pptx,.md,.txt,.markdown"
             >
               <el-button type="primary" :icon="Plus" :loading="store.uploading">
-                新增文件
+                {{ uploadButtonText }}
               </el-button>
             </el-upload>
+            <el-button
+              v-if="authStore.isAdmin"
+              :icon="Refresh"
+              :loading="store.batchParsing"
+              :disabled="batchParseAllDisabled"
+              @click="handleParseAll"
+            >
+              解析全部
+            </el-button>
+            <el-button
+              v-if="authStore.isAdmin"
+              :icon="Refresh"
+              :loading="store.batchParsing"
+              :disabled="selectedParseableDocuments.length === 0"
+              @click="handleParseSelected"
+            >
+              解析选中
+            </el-button>
+          </div>
+        </div>
+
+        <div class="document-status-bar">
+          <div
+            v-for="item in documentStatusStats"
+            :key="item.key"
+            class="document-status-item"
+            :class="`document-status-${item.key}`"
+          >
+            <span class="document-status-dot" />
+            <span class="document-status-label">{{ item.label }}</span>
+            <strong>{{ item.value }}</strong>
           </div>
         </div>
 
         <el-table
           class="document-table"
-          :data="filteredDocuments"
+          :data="store.documents"
+          v-loading="store.documentsLoading"
           style="width: 100%"
+          @selection-change="handleSelectionChange"
         >
+          <el-table-column
+            v-if="authStore.isAdmin"
+            type="selection"
+            width="48"
+            :selectable="isDocumentSelectable"
+          />
           <el-table-column
             prop="filename"
             label="名称"
@@ -152,6 +194,19 @@
             </div>
           </template>
         </el-table>
+
+        <div v-if="store.documentTotal > 0" class="document-pagination">
+          <el-pagination
+            v-model:current-page="store.documentPage"
+            v-model:page-size="store.documentPageSize"
+            background
+            layout="total, sizes, prev, pager, next, jumper"
+            :page-sizes="[10, 20, 50, 100]"
+            :total="store.documentTotal"
+            @size-change="handlePageSizeChange"
+            @current-change="handlePageChange"
+          />
+        </div>
       </section>
     </main>
 
@@ -401,9 +456,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, reactive } from "vue";
+import { ref, computed, onMounted, reactive, watch } from "vue";
 import { useRouter, useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
+import type { UploadRequestOptions } from "element-plus";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
 import {
@@ -432,12 +488,31 @@ const currentKb = computed(() =>
   store.knowledgeBases.find((kb) => kb.id === kbId.value)
 );
 const searchKeyword = ref("");
-const filteredDocuments = computed(() => {
-  const keyword = searchKeyword.value.trim().toLowerCase();
-  if (!keyword) return store.documents;
-  return store.documents.filter((doc) =>
-    doc.filename.toLowerCase().includes(keyword)
-  );
+const selectedDocuments = ref<DocumentItem[]>([]);
+const selectedParseableDocuments = computed(() =>
+  selectedDocuments.value.filter((doc) => doc.status === "uploaded" || doc.status === "failed")
+);
+const batchParseAllDisabled = computed(() =>
+  store.batchParsing || store.documentTotal === 0
+);
+const uploadButtonText = computed(() => {
+  if (!store.uploading) return "新增文件";
+  return `上传 ${store.uploadCompleted}/${store.uploadTotal}`;
+});
+const documentStatusStats = computed(() => {
+  const counts = store.documentStatusCounts;
+  const completed = counts.completed || 0;
+  const unfinished = Math.max(0, store.documentTotal - completed);
+  return [
+    { key: "total", label: "全部", value: store.documentTotal },
+    { key: "completed", label: "已完成", value: completed },
+    { key: "unfinished", label: "未完成", value: unfinished },
+    { key: "uploaded", label: "待解析", value: counts.uploaded || 0 },
+    { key: "queued", label: "排队中", value: counts.queued || 0 },
+    { key: "parsing", label: "解析中", value: counts.parsing || 0 },
+    { key: "chunking", label: "切片中", value: counts.chunking || 0 },
+    { key: "failed", label: "失败", value: counts.failed || 0 },
+  ];
 });
 
 onMounted(async () => {
@@ -446,6 +521,49 @@ onMounted(async () => {
   }
   await store.loadDocuments(kbId.value);
 });
+
+let searchTimer: ReturnType<typeof setTimeout> | null = null;
+
+watch(searchKeyword, () => {
+  if (searchTimer) {
+    clearTimeout(searchTimer);
+  }
+  searchTimer = setTimeout(() => {
+    void handleSearch();
+  }, 300);
+});
+
+async function handleSearch() {
+  selectedDocuments.value = [];
+  try {
+    await store.loadDocuments(
+      kbId.value,
+      1,
+      store.documentPageSize,
+      searchKeyword.value
+    );
+  } catch {
+    ElMessage.error("文件列表加载失败");
+  }
+}
+
+async function handlePageChange(page: number) {
+  selectedDocuments.value = [];
+  try {
+    await store.loadDocuments(kbId.value, page, store.documentPageSize);
+  } catch {
+    ElMessage.error("文件列表加载失败");
+  }
+}
+
+async function handlePageSizeChange(pageSize: number) {
+  selectedDocuments.value = [];
+  try {
+    await store.loadDocuments(kbId.value, 1, pageSize);
+  } catch {
+    ElMessage.error("文件列表加载失败");
+  }
+}
 
 function statusLabel(status: string): string {
   const map: Record<string, string> = {
@@ -473,6 +591,14 @@ function canViewChunks(doc: DocumentItem): boolean {
   return doc.status === "completed" && doc.chunk_count > 0;
 }
 
+function isDocumentSelectable(row: DocumentItem): boolean {
+  return row.status === "uploaded" || row.status === "failed";
+}
+
+function handleSelectionChange(rows: DocumentItem[]) {
+  selectedDocuments.value = rows;
+}
+
 function fileTypeLabel(fileType: string): string {
   return fileType.replace(/^\./, "").toUpperCase() || "文件";
 }
@@ -492,15 +618,33 @@ function formatTime(iso: string): string {
   return `${partMap.day}/${partMap.month}/${partMap.year} ${partMap.hour}:${partMap.minute}:${partMap.second}`;
 }
 
-async function handleUpload(file: File) {
-  if (!authStore.isAdmin) return false;
-  try {
-    await store.uploadDocument(kbId.value, file);
-    ElMessage.success(`${file.name} 上传成功，等待解析`);
-  } catch {
-    // The axios interceptor displays the backend error detail.
-  }
-  return false;
+let pendingUploadFiles: File[] = [];
+let uploadFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function handleQueuedUpload(options: UploadRequestOptions): Promise<void> {
+  if (!authStore.isAdmin) return Promise.resolve();
+  pendingUploadFiles.push(options.file as File);
+  if (uploadFlushTimer) return Promise.resolve();
+
+  uploadFlushTimer = setTimeout(async () => {
+    uploadFlushTimer = null;
+    const files = pendingUploadFiles;
+    pendingUploadFiles = [];
+    if (files.length === 0) return;
+
+    try {
+      const result = await store.uploadDocumentsBatch(kbId.value, files, 3);
+      const success = result.completed - result.failed;
+      if (result.failed > 0) {
+        ElMessage.warning(`上传完成：成功 ${success} 个，失败 ${result.failed} 个`);
+      } else {
+        ElMessage.success(`已上传 ${success} 个文件，等待解析`);
+      }
+    } catch {
+      ElMessage.error("批量上传失败");
+    }
+  }, 0);
+  return Promise.resolve();
 }
 
 async function handleParseDoc(doc: DocumentItem) {
@@ -511,6 +655,27 @@ async function handleParseDoc(doc: DocumentItem) {
     ElMessage.success("已提交解析");
   } catch {
     ElMessage.error("解析提交失败");
+  }
+}
+
+async function handleParseAll() {
+  if (!authStore.isAdmin || batchParseAllDisabled.value) return;
+  try {
+    const result = await store.parseDocumentsBatch(kbId.value);
+    ElMessage.success(`已提交 ${result.queued} 个解析任务`);
+  } catch {
+    ElMessage.error("批量解析提交失败");
+  }
+}
+
+async function handleParseSelected() {
+  if (!authStore.isAdmin || selectedParseableDocuments.value.length === 0) return;
+  try {
+    const ids = selectedParseableDocuments.value.map((doc) => doc.id);
+    const result = await store.parseDocumentsBatch(kbId.value, ids);
+    ElMessage.success(`已提交 ${result.queued} 个解析任务`);
+  } catch {
+    ElMessage.error("批量解析提交失败");
   }
 }
 
@@ -807,6 +972,69 @@ async function refreshChunksAfterParseDone(docId: number) {
   width: 220px;
 }
 
+.document-status-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid #ebeef5;
+  background: #fcfcfd;
+}
+
+.document-status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid #dcdfe6;
+  border-radius: 4px;
+  background: #fff;
+  color: #4b5563;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.document-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #9ca3af;
+}
+
+.document-status-label {
+  color: #6b7280;
+}
+
+.document-status-item strong {
+  color: #111827;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.document-status-completed .document-status-dot {
+  background: #22c55e;
+}
+
+.document-status-unfinished .document-status-dot,
+.document-status-uploaded .document-status-dot {
+  background: #909399;
+}
+
+.document-status-queued .document-status-dot {
+  background: #f59e0b;
+}
+
+.document-status-parsing .document-status-dot,
+.document-status-chunking .document-status-dot {
+  background: #409eff;
+}
+
+.document-status-failed .document-status-dot {
+  background: #f56c6c;
+}
+
 .document-table {
   width: 100%;
   overflow-x: auto;
@@ -837,6 +1065,13 @@ async function refreshChunksAfterParseDone(docId: number) {
 
 .document-table :deep(.cell) {
   line-height: 22px;
+}
+
+.document-pagination {
+  display: flex;
+  justify-content: flex-end;
+  padding: 14px 16px;
+  border-top: 1px solid #ebeef5;
 }
 
 .file-cell {
@@ -1245,6 +1480,15 @@ async function refreshChunksAfterParseDone(docId: number) {
 
   .file-search {
     width: 100%;
+  }
+
+  .document-status-bar {
+    align-items: stretch;
+  }
+
+  .document-status-item {
+    flex: 1 1 104px;
+    justify-content: space-between;
   }
 
   .file-list-actions .el-button {

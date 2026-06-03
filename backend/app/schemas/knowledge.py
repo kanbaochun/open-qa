@@ -10,6 +10,10 @@ class KnowledgeBaseCreate(BaseModel):
     description: str = ""
 
 
+class KnowledgeBaseUpdate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+
+
 class ChunkConfigUpdate(BaseModel):
     chunk_strategy: str = Field(
         ...,
@@ -53,6 +57,19 @@ class DocumentResponse(BaseModel):
 class DocumentListResponse(BaseModel):
     documents: list[DocumentResponse]
     total: int
+    page: int = 1
+    page_size: int = 10
+    status_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class DocumentBatchParseRequest(BaseModel):
+    document_ids: list[int] | None = None
+
+
+class DocumentBatchParseResponse(BaseModel):
+    documents: list[DocumentResponse]
+    total: int
+    queued: int
 
 
 # ── 文档切片 ────────────────────────────────────────────
