@@ -12,6 +12,7 @@
         :thinking="thinking"
         :tool-calls="toolCalls"
         :streaming="streaming"
+        @open-result="$emit('openSource', $event)"
       />
 
       <div v-if="message.role === 'user'" class="message-content text-content">
@@ -43,6 +44,9 @@ const props = defineProps<{
   streaming?: boolean;
   thinking?: string;
   toolCalls?: ToolCallEvent[];
+}>();
+defineEmits<{
+  openSource: [source: { title: string; summary: string; content: string }];
 }>();
 
 const renderedContent = computed(() => {

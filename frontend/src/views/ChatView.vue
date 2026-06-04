@@ -40,6 +40,7 @@
           :message="msg"
           :thinking="getThinking(msg.id)"
           :tool-calls="getToolCalls(msg.id)"
+          @open-source="openSourceDrawer"
         />
         <!-- Streaming message -->
         <ChatMessage
@@ -48,6 +49,7 @@
           :streaming="true"
           :thinking="streamingThinking"
           :tool-calls="toolCalls"
+          @open-source="openSourceDrawer"
         />
       </div>
 
@@ -77,18 +79,40 @@
         show-icon
       />
     </template>
+
+    <el-drawer
+      v-model="sourceDrawerOpen"
+      direction="rtl"
+      size="min(640px, 100%)"
+      destroy-on-close
+      class="source-drawer"
+    >
+      <template #header>
+        <div class="source-drawer-header">
+          <span>检索资料</span>
+          <strong>{{ selectedSource?.title || "资料详情" }}</strong>
+        </div>
+      </template>
+      <div
+        class="source-drawer-content"
+        v-html="renderedSourceContent"
+      />
+    </el-drawer>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
+import { Marked } from "marked";
+import DOMPurify from "dompurify";
 import { useChatStore } from "@/stores/chat";
 import { useKnowledgeStore } from "@/stores/knowledge";
 import ChatMessage from "@/components/ChatMessage.vue";
 import ChatInput from "@/components/ChatInput.vue";
 import type { ToolCallEvent } from "@/api/chat";
 
+const marked = new Marked();
 const chatStore = useChatStore();
 const knowledgeStore = useKnowledgeStore();
 const { messages, selectedKnowledgeBaseIds, isStreaming, streamingContent, streamingThinking, toolCalls, streamError, messageThinkings, messageToolCalls } = storeToRefs(chatStore);
@@ -101,6 +125,26 @@ const selectedKnowledgeBaseNames = computed(() => {
     .filter((kb) => selected.has(kb.id))
     .map((kb) => kb.name);
 });
+const sourceDrawerOpen = ref(false);
+const selectedSource = ref<{
+  title: string;
+  summary: string;
+  content: string;
+} | null>(null);
+const renderedSourceContent = computed(() => {
+  if (!selectedSource.value) return "";
+  const raw = marked.parse(selectedSource.value.content) as string;
+  return DOMPurify.sanitize(raw);
+});
+
+function openSourceDrawer(source: {
+  title: string;
+  summary: string;
+  content: string;
+}) {
+  selectedSource.value = source;
+  sourceDrawerOpen.value = true;
+}
 
 async function onSend(content: string) {
   await chatStore.sendMessage(content);
@@ -206,6 +250,90 @@ watch(
   max-width: 960px;
   width: 100%;
   margin: 0 auto;
+}
+
+.source-drawer-header {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 4px;
+}
+
+.source-drawer-header span {
+  color: #909399;
+  font-size: 12px;
+}
+
+.source-drawer-header strong {
+  overflow: hidden;
+  color: #1f2937;
+  font-size: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-drawer-content {
+  color: #374151;
+  font-size: 14px;
+  line-height: 1.75;
+  word-break: break-word;
+}
+
+.source-drawer-content :deep(*) {
+  max-width: 100%;
+}
+
+.source-drawer-content :deep(p) {
+  margin: 0 0 12px;
+}
+
+.source-drawer-content :deep(img) {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 14px 0;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+}
+
+.source-drawer-content :deep(table) {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  margin: 14px 0;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.source-drawer-content :deep(th),
+.source-drawer-content :deep(td) {
+  border: 1px solid #dcdfe6;
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.source-drawer-content :deep(th) {
+  background: #f5f7fa;
+}
+
+.source-drawer-content :deep(pre) {
+  padding: 12px;
+  overflow: auto;
+  border-radius: 6px;
+  background: #f3f4f6;
+  white-space: pre-wrap;
+}
+
+.source-drawer-content :deep(code) {
+  border-radius: 3px;
+  background: #eef0f3;
+  padding: 2px 5px;
+}
+
+.source-drawer-content :deep(pre code) {
+  padding: 0;
+  background: transparent;
 }
 
 /* ---- Scroll to Bottom Button ---- */

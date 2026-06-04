@@ -56,29 +56,15 @@
                     >
                       <div
                         class="tool-result-block-header"
-                        @click="toggleResultBlock(idx, blockIdx)"
+                        @click="openResultBlock(block)"
                       >
                         <div class="tool-result-title-meta">
-                          <span
-                            class="tool-result-arrow"
-                            :class="{ open: isResultBlockOpen(idx, blockIdx) }"
-                          >
-                            ▸
-                          </span>
+                          <span class="tool-result-arrow">▸</span>
                           <strong>#{{ blockIdx + 1 }}</strong>
-                          <span>
-                            {{ resultBlockDisplayTitle(block, idx, blockIdx) }}
-                          </span>
+                          <span>{{ block.summary || block.title }}</span>
                         </div>
                         <span class="tool-result-size">{{ block.content.length }} 字符</span>
                       </div>
-                      <transition name="slide">
-                        <div
-                          v-show="isResultBlockOpen(idx, blockIdx)"
-                          class="tool-result-markdown"
-                          v-html="renderMarkdown(block.content)"
-                        />
-                      </transition>
                     </div>
                   </div>
                   <div v-else class="tool-result-empty">等待结果...</div>
@@ -105,11 +91,13 @@ const props = defineProps<{
   toolCalls?: ToolCallEvent[];
   streaming?: boolean;
 }>();
+const emit = defineEmits<{
+  openResult: [block: ToolResultBlock];
+}>();
 
 const thinkingOpen = ref(false);
 const toolsOpen = ref(false);
 const openToolDetails = reactive(new Set<number>());
-const openResultBlocks = reactive(new Set<string>());
 
 const hasThinking = computed(() => !!props.thinking && props.thinking.trim().length > 0);
 const hasToolCalls = computed(() => !!props.toolCalls && props.toolCalls.length > 0);
@@ -225,32 +213,8 @@ function resultBlocks(content: string): ToolResultBlock[] {
   }];
 }
 
-function resultBlockKey(toolIdx: number, blockIdx: number): string {
-  return `${toolIdx}:${blockIdx}`;
-}
-
-function isResultBlockOpen(toolIdx: number, blockIdx: number): boolean {
-  return openResultBlocks.has(resultBlockKey(toolIdx, blockIdx));
-}
-
-function toggleResultBlock(toolIdx: number, blockIdx: number) {
-  const key = resultBlockKey(toolIdx, blockIdx);
-  if (openResultBlocks.has(key)) {
-    openResultBlocks.delete(key);
-    return;
-  }
-  openResultBlocks.add(key);
-}
-
-function resultBlockDisplayTitle(
-  block: ToolResultBlock,
-  toolIdx: number,
-  blockIdx: number,
-): string {
-  if (!isResultBlockOpen(toolIdx, blockIdx) && block.summary) {
-    return block.summary;
-  }
-  return block.title;
+function openResultBlock(block: ToolResultBlock) {
+  emit("openResult", block);
 }
 
 function toggleToolDetail(idx: number) {
@@ -523,10 +487,6 @@ function toggleToolDetail(idx: number) {
   transition: transform 0.2s;
 }
 
-.tool-result-arrow.open {
-  transform: rotate(90deg);
-}
-
 .tool-result-title-meta strong {
   flex: 0 0 auto;
   color: #1f2937;
@@ -546,94 +506,6 @@ function toggleToolDetail(idx: number) {
   flex: 0 0 auto;
   color: #9ca3af;
   font-size: 12px;
-}
-
-.tool-result-markdown {
-  max-height: 360px;
-  padding: 14px;
-  overflow: auto;
-  background: #fcfcfd;
-  color: #374151;
-  font-size: 13px;
-  line-height: 1.7;
-  word-break: break-word;
-}
-
-.tool-result-markdown :deep(*) {
-  max-width: 100%;
-}
-
-.tool-result-markdown :deep(p) {
-  margin: 0 0 10px;
-}
-
-.tool-result-markdown :deep(p:last-child) {
-  margin-bottom: 0;
-}
-
-.tool-result-markdown :deep(img) {
-  display: block;
-  max-width: 100%;
-  height: auto;
-  margin: 12px 0;
-  border: 1px solid #e5e7eb;
-  border-radius: 6px;
-  background: #fff;
-}
-
-.tool-result-markdown :deep(table) {
-  display: block;
-  width: max-content;
-  max-width: 100%;
-  margin: 12px 0;
-  overflow-x: auto;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-
-.tool-result-markdown :deep(th),
-.tool-result-markdown :deep(td) {
-  border: 1px solid #dcdfe6;
-  padding: 8px 10px;
-  text-align: left;
-  vertical-align: top;
-}
-
-.tool-result-markdown :deep(th) {
-  background: #f5f7fa;
-  color: #1f2937;
-  font-weight: 600;
-}
-
-.tool-result-markdown :deep(pre) {
-  margin: 12px 0;
-  padding: 12px;
-  overflow: auto;
-  border-radius: 6px;
-  background: #f3f4f6;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-  font-size: 13px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-}
-
-.tool-result-markdown :deep(code) {
-  border-radius: 3px;
-  background: #eef0f3;
-  padding: 2px 5px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-  font-size: 13px;
-}
-
-.tool-result-markdown :deep(pre code) {
-  padding: 0;
-  background: transparent;
-}
-
-.tool-result-markdown :deep(ul),
-.tool-result-markdown :deep(ol) {
-  margin: 8px 0 10px;
-  padding-left: 22px;
 }
 
 /* Slide transition */
