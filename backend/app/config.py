@@ -19,10 +19,6 @@ class Settings(BaseSettings):
     EMBEDDING_TIMEOUT_SECONDS: float = 30.0
     EMBEDDING_MAX_CHARS: int = 8000
 
-    # Milvus 配置
-    MILVUS_URI: str = "http://10.170.182.199:19530"
-    MILVUS_DB_NAME: str = "smart_qa"
-
     # MinIO 配置
     MINIO_ENDPOINT: str = "web-sucai-smart-minio.test.cai-inc.com"
     MINIO_ACCESS_KEY: str = "admin"
