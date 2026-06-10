@@ -1,20 +1,25 @@
 <template>
   <div class="chat-view" :class="{ 'is-chatting': hasContent }">
     <!-- Empty State: Everything Centered -->
-    <div v-if="!hasContent" class="empty-state">
+    <div v-if="showRobotPicker" class="empty-state robot-picker-state">
       <div class="empty-brand">
-        <svg width="40" height="40" viewBox="0 0 64 64" fill="none">
-          <circle cx="32" cy="32" r="32" fill="#e8edff" />
-          <path
-            d="M20 24a4 4 0 014-4h16a4 4 0 014 4v12a4 4 0 01-4 4H24a4 4 0 01-4-4V24z"
-            fill="#6366f1"
-          />
-          <circle cx="26" cy="32" r="2" fill="#fff" />
-          <circle cx="38" cy="32" r="2" fill="#fff" />
-          <path d="M26 38h12" stroke="#fff" stroke-width="2" stroke-linecap="round" />
+        <svg width="48" height="48" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect width="64" height="64" rx="18" fill="#07111F" />
+          <path d="M17 20h30v22H17z" fill="#10213A" stroke="url(#chatLogo)" stroke-width="3" />
+          <path d="M24 29h17M24 36h10" stroke="#EFFFFB" stroke-width="4" stroke-linecap="round" />
+          <circle cx="49" cy="18" r="6" fill="#10B981" />
+          <defs>
+            <linearGradient id="chatLogo" x1="16" y1="18" x2="49" y2="45" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#22D3EE" />
+              <stop offset=".58" stop-color="#3B82F6" />
+              <stop offset="1" stop-color="#8B5CF6" />
+            </linearGradient>
+          </defs>
         </svg>
       </div>
-      <h1 class="empty-greeting">有什么可以帮你的?</h1>
+      <span class="empty-kicker">智能问答后台管理</span>
+      <h1 class="empty-greeting">选择机器人进行测试</h1>
+      <p class="empty-subtitle">请选择一个已启用机器人，后台将使用该机器人的知识库配置进行问答测试。</p>
       <el-alert
         v-if="streamError"
         class="chat-error"
@@ -23,16 +28,40 @@
         :closable="false"
         show-icon
       />
-      <ChatInput
-        class="center-input"
-        :disabled="false"
-        :knowledge-base-names="selectedKnowledgeBaseNames"
-        @send="onSend"
-      />
+      <div v-if="robotsLoading" class="robot-loading">机器人加载中...</div>
+      <div v-else-if="enabledRobots.length" class="robot-test-grid">
+        <button
+          v-for="robot in enabledRobots"
+          :key="robot.id"
+          class="robot-test-card"
+          type="button"
+          @click="startRobotTest(robot)"
+        >
+          <span class="robot-test-logo">
+            <img v-if="robot.brand.logoUrl" :src="robot.brand.logoUrl" :alt="robot.name" />
+            <b v-else>{{ robot.brand.logoText || robot.brand.name.slice(0, 1) || "机" }}</b>
+          </span>
+          <span class="robot-test-meta">
+            <strong>{{ robot.name || robot.brand.name || "未命名机器人" }}</strong>
+            <span>{{ robot.brand.subtitle || "暂无副标题" }}</span>
+          </span>
+          <em>{{ robot.knowledgeBaseIds.length }} 个知识库</em>
+        </button>
+      </div>
+      <div v-else class="robot-empty-panel">
+        <strong>暂无启用机器人</strong>
+        <span>请先在机器人管理中创建或启用机器人。</span>
+      </div>
     </div>
 
     <!-- Chatting State -->
     <template v-else>
+      <div class="robot-test-context" aria-label="当前测试机器人">
+        <span class="robot-test-dot" />
+        <span class="robot-test-caption">当前测试机器人</span>
+        <strong>{{ selectedRobot?.name }}</strong>
+        <span v-if="selectedRobot?.subtitle" class="robot-test-subtitle">{{ selectedRobot.subtitle }}</span>
+      </div>
       <div class="chat-messages" ref="messagesContainer" @scroll="onScroll">
         <ChatMessage
           v-for="msg in messages"
@@ -102,7 +131,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
@@ -111,14 +140,22 @@ import { useKnowledgeStore } from "@/stores/knowledge";
 import ChatMessage from "@/components/ChatMessage.vue";
 import ChatInput from "@/components/ChatInput.vue";
 import type { ToolCallEvent } from "@/api/chat";
+import {
+  getRobotConfigCollection,
+  type ConsultPageConfig,
+} from "@/api/consultPage";
 
 const marked = new Marked();
 const chatStore = useChatStore();
 const knowledgeStore = useKnowledgeStore();
-const { messages, selectedKnowledgeBaseIds, isStreaming, streamingContent, streamingThinking, toolCalls, streamError, messageThinkings, messageToolCalls } = storeToRefs(chatStore);
+const { messages, selectedKnowledgeBaseIds, selectedRobot, isStreaming, streamingContent, streamingThinking, toolCalls, streamError, messageThinkings, messageToolCalls } = storeToRefs(chatStore);
 const { knowledgeBases } = storeToRefs(knowledgeStore);
+const robots = ref<ConsultPageConfig[]>([]);
+const robotsLoading = ref(false);
 
 const hasContent = computed(() => messages.value.length > 0 || isStreaming.value);
+const showRobotPicker = computed(() => !selectedRobot.value && !isStreaming.value);
+const enabledRobots = computed(() => robots.value.filter((robot) => robot.enabled));
 const selectedKnowledgeBaseNames = computed(() => {
   const selected = new Set(selectedKnowledgeBaseIds.value);
   return knowledgeBases.value
@@ -136,6 +173,27 @@ const renderedSourceContent = computed(() => {
   const raw = marked.parse(selectedSource.value.content) as string;
   return DOMPurify.sanitize(raw);
 });
+
+onMounted(() => {
+  knowledgeStore.loadKnowledgeBases();
+  loadRobots();
+});
+
+async function loadRobots() {
+  robotsLoading.value = true;
+  try {
+    const collection = await getRobotConfigCollection();
+    robots.value = Array.isArray(collection.robots) ? collection.robots : [];
+  } catch {
+    robots.value = [];
+  } finally {
+    robotsLoading.value = false;
+  }
+}
+
+function startRobotTest(robot: ConsultPageConfig) {
+  chatStore.startNewConversation(robot);
+}
 
 function openSourceDrawer(source: {
   title: string;
@@ -204,14 +262,30 @@ watch(
 
 <style scoped>
 .chat-view {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: #ffffff;
+  background:
+    radial-gradient(circle at 50% 12%, rgba(34, 211, 238, 0.16), transparent 28%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.76), rgba(247, 251, 255, 0.9));
+  overflow: hidden;
+}
+
+.chat-view::before {
+  content: "";
+  position: absolute;
+  inset: 20px 24px;
+  pointer-events: none;
+  border: 1px solid rgba(59, 130, 246, 0.12);
+  border-radius: 8px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.56), rgba(255, 255, 255, 0.18));
 }
 
 /* ---- Empty State ---- */
 .empty-state {
+  position: relative;
+  z-index: 1;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -221,15 +295,39 @@ watch(
 }
 
 .empty-brand {
-  margin-bottom: 16px;
-  opacity: 0.85;
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  margin-bottom: 12px;
+  border: 1px solid rgba(34, 211, 238, 0.22);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.64);
+  box-shadow: 0 18px 50px rgba(37, 99, 235, 0.16);
+}
+
+.empty-kicker {
+  margin-bottom: 8px;
+  color: #2563eb;
+  font-size: 13px;
+  font-weight: 760;
+  letter-spacing: 0.8px;
 }
 
 .empty-greeting {
-  font-size: 24px;
-  font-weight: 500;
-  color: #1a1a1a;
-  margin: 0 0 28px;
+  font-size: 28px;
+  font-weight: 760;
+  color: #0f172a;
+  margin: 0 0 10px;
+}
+
+.empty-subtitle {
+  max-width: 620px;
+  margin: 0 0 26px;
+  color: #64748b;
+  font-size: 14px;
+  line-height: 1.7;
+  text-align: center;
 }
 
 .chat-error {
@@ -242,8 +340,153 @@ watch(
   max-width: 680px;
 }
 
+.robot-loading,
+.robot-empty-panel {
+  display: grid;
+  place-items: center;
+  width: min(720px, 100%);
+  min-height: 140px;
+  border: 1px dashed rgba(59, 130, 246, 0.28);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.62);
+  color: #64748b;
+}
+
+.robot-empty-panel {
+  gap: 6px;
+}
+
+.robot-empty-panel strong {
+  color: #0f172a;
+  font-size: 16px;
+}
+
+.robot-test-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  width: min(900px, 100%);
+  gap: 14px;
+}
+
+.robot-test-card {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  min-height: 104px;
+  padding: 16px;
+  border: 1px solid rgba(59, 130, 246, 0.16);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.08);
+  color: #172033;
+  cursor: pointer;
+  text-align: left;
+  transition: transform 0.16s, border-color 0.16s, box-shadow 0.16s;
+}
+
+.robot-test-card:hover {
+  border-color: rgba(34, 211, 238, 0.52);
+  box-shadow: 0 20px 50px rgba(37, 99, 235, 0.13);
+  transform: translateY(-2px);
+}
+
+.robot-test-logo {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #10b981, #2563eb 58%, #7c3aed);
+  color: #fff;
+  font-weight: 800;
+}
+
+.robot-test-logo {
+  width: 48px;
+  height: 48px;
+}
+
+.robot-test-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.robot-test-meta {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.robot-test-meta strong {
+  overflow: hidden;
+  font-size: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.robot-test-meta span,
+.robot-test-card em {
+  color: #64748b;
+  font-size: 12px;
+  font-style: normal;
+}
+
+.robot-test-card em {
+  grid-column: 2;
+}
+
 /* ---- Chatting State ---- */
+.robot-test-context {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(960px, calc(100% - 48px));
+  min-height: 34px;
+  margin: 18px auto 0;
+  color: #334155;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.robot-test-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #10b981;
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.12);
+}
+
+.robot-test-caption {
+  color: #64748b;
+  font-weight: 600;
+}
+
+.robot-test-context strong {
+  color: #0f172a;
+  font-size: 15px;
+  font-weight: 760;
+}
+
+.robot-test-subtitle {
+  overflow: hidden;
+  color: #64748b;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.robot-test-subtitle::before {
+  content: "/";
+  margin-right: 8px;
+  color: #94a3b8;
+}
+
 .chat-messages {
+  position: relative;
+  z-index: 1;
   flex: 1;
   overflow-y: auto;
   padding: 24px 40px;

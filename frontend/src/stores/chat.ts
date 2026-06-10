@@ -2,12 +2,27 @@ import { defineStore } from "pinia";
 import { ref } from "vue";
 import * as chatApi from "@/api/chat";
 import type { ChatHistoryMessage, Message, ToolCallEvent } from "@/api/chat";
+import type { ConsultPageConfig } from "@/api/consultPage";
 
 const STORAGE_KEY = "openqa.chat.conversations";
+
+export interface ChatRobotSelection {
+  id: string;
+  name: string;
+  subtitle: string;
+  logoText: string;
+  logoUrl: string;
+  knowledgeBaseIds: number[];
+}
 
 export interface LocalConversation {
   id: number;
   title: string;
+  robot_id?: string;
+  robot_name?: string;
+  robot_subtitle?: string;
+  robot_logo_text?: string;
+  robot_logo_url?: string;
   knowledge_base_ids: number[];
   messages: Message[];
   created_at: string;
@@ -19,6 +34,7 @@ export const useChatStore = defineStore("chat", () => {
   const currentConversationId = ref<number | null>(null);
   const messages = ref<Message[]>([]);
   const selectedKnowledgeBaseIds = ref<number[]>([]);
+  const selectedRobot = ref<ChatRobotSelection | null>(null);
   const streamingContent = ref("");
   const streamingThinking = ref("");
   const isStreaming = ref(false);
@@ -35,10 +51,39 @@ export const useChatStore = defineStore("chat", () => {
   function loadConversations() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      conversations.value = raw ? JSON.parse(raw) : [];
+      const parsed = raw ? JSON.parse(raw) : [];
+      conversations.value = Array.isArray(parsed)
+        ? parsed.map((item) => ({
+          ...item,
+          knowledge_base_ids: Array.isArray(item.knowledge_base_ids) ? item.knowledge_base_ids : [],
+        }))
+        : [];
     } catch {
       conversations.value = [];
     }
+  }
+
+  function toChatRobot(robot: ConsultPageConfig): ChatRobotSelection {
+    return {
+      id: robot.id,
+      name: robot.name || robot.brand.name || "未命名机器人",
+      subtitle: robot.brand.subtitle || "",
+      logoText: robot.brand.logoText || robot.brand.name?.slice(0, 1) || "机",
+      logoUrl: robot.brand.logoUrl || "",
+      knowledgeBaseIds: Array.isArray(robot.knowledgeBaseIds) ? [...robot.knowledgeBaseIds] : [],
+    };
+  }
+
+  function conversationRobot(conv: LocalConversation): ChatRobotSelection | null {
+    if (!conv.robot_id) return null;
+    return {
+      id: conv.robot_id,
+      name: conv.robot_name || "未命名机器人",
+      subtitle: conv.robot_subtitle || "",
+      logoText: conv.robot_logo_text || (conv.robot_name || "机").slice(0, 1),
+      logoUrl: conv.robot_logo_url || "",
+      knowledgeBaseIds: Array.isArray(conv.knowledge_base_ids) ? [...conv.knowledge_base_ids] : [],
+    };
   }
 
   function syncCurrentConversation() {
@@ -46,23 +91,35 @@ export const useChatStore = defineStore("chat", () => {
     if (!conv) return;
     conv.messages = [...messages.value];
     conv.knowledge_base_ids = [...selectedKnowledgeBaseIds.value];
+    conv.robot_id = selectedRobot.value?.id;
+    conv.robot_name = selectedRobot.value?.name;
+    conv.robot_subtitle = selectedRobot.value?.subtitle;
+    conv.robot_logo_text = selectedRobot.value?.logoText;
+    conv.robot_logo_url = selectedRobot.value?.logoUrl;
     conv.updated_at = new Date().toISOString();
     saveConversations();
   }
 
-  function startNewConversation(knowledgeBaseIds: number[] = []) {
+  function startNewConversation(robot: ConsultPageConfig | ChatRobotSelection) {
+    const nextRobot = "brand" in robot ? toChatRobot(robot) : robot;
     const now = new Date().toISOString();
     const conv: LocalConversation = {
       id: Date.now(),
       title: "新对话",
-      knowledge_base_ids: [...knowledgeBaseIds],
+      robot_id: nextRobot.id,
+      robot_name: nextRobot.name,
+      robot_subtitle: nextRobot.subtitle,
+      robot_logo_text: nextRobot.logoText,
+      robot_logo_url: nextRobot.logoUrl,
+      knowledge_base_ids: [...nextRobot.knowledgeBaseIds],
       messages: [],
       created_at: now,
       updated_at: now,
     };
     conversations.value.unshift(conv);
     currentConversationId.value = conv.id;
-    selectedKnowledgeBaseIds.value = [...knowledgeBaseIds];
+    selectedRobot.value = nextRobot;
+    selectedKnowledgeBaseIds.value = [...nextRobot.knowledgeBaseIds];
     messages.value = [];
     streamingContent.value = "";
     streamingThinking.value = "";
@@ -78,6 +135,7 @@ export const useChatStore = defineStore("chat", () => {
     const conv = conversations.value.find((item) => item.id === id);
     if (!conv) return;
     currentConversationId.value = conv.id;
+    selectedRobot.value = conversationRobot(conv);
     selectedKnowledgeBaseIds.value = [...conv.knowledge_base_ids];
     messages.value = [...conv.messages];
     streamingContent.value = "";
@@ -102,6 +160,7 @@ export const useChatStore = defineStore("chat", () => {
     if (currentConversationId.value === id) {
       currentConversationId.value = null;
       messages.value = [];
+      selectedRobot.value = null;
       selectedKnowledgeBaseIds.value = [];
       messageThinkings.value = new Map();
       messageToolCalls.value = new Map();
@@ -120,8 +179,9 @@ export const useChatStore = defineStore("chat", () => {
 
   async function sendMessage(content: string) {
     streamError.value = "";
-    if (currentConversationId.value === null) {
-      startNewConversation([]);
+    if (!selectedRobot.value) {
+      streamError.value = "请先选择机器人进行测试";
+      return;
     }
 
     const history = buildHistory();
@@ -212,6 +272,7 @@ export const useChatStore = defineStore("chat", () => {
     currentConversationId,
     messages,
     selectedKnowledgeBaseIds,
+    selectedRobot,
     streamingContent,
     streamingThinking,
     toolCalls,

@@ -3,12 +3,23 @@
     <!-- Logo / Brand -->
     <div class="sidebar-brand">
       <div class="brand-icon">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-          <rect width="24" height="24" rx="6" fill="#6366f1" />
-          <path d="M7 8h10M7 12h10M7 16h7" stroke="#fff" stroke-width="2" stroke-linecap="round" />
+        <svg width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <rect width="28" height="28" rx="8" fill="url(#sidebarLogo)" />
+          <path d="M8 10h12M8 15h8" stroke="#EFFFFB" stroke-width="2.4" stroke-linecap="round" />
+          <circle cx="21" cy="8" r="3" fill="#10B981" />
+          <defs>
+            <linearGradient id="sidebarLogo" x1="3" y1="2" x2="25" y2="27" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#22D3EE" />
+              <stop offset=".55" stop-color="#3B82F6" />
+              <stop offset="1" stop-color="#8B5CF6" />
+            </linearGradient>
+          </defs>
         </svg>
       </div>
-      <span class="brand-name">AI 问答</span>
+      <div class="brand-copy">
+        <span class="brand-name">智能问答后台管理</span>
+        <span class="brand-subtitle">Knowledge AI Console</span>
+      </div>
       <el-button class="collapse-btn" :icon="Fold" text size="small" @click="appStore.toggleSidebar" />
     </div>
 
@@ -67,15 +78,15 @@
 
     <div v-if="authStore.isAdmin" class="sidebar-divider" />
 
-    <!-- Consult Page Management Navigation -->
+    <!-- Robot Management Navigation -->
     <div v-if="authStore.isAdmin" class="section">
       <div
         class="nav-item"
-        :class="{ active: route.path === '/consult-page' }"
-        @click="router.push('/consult-page')"
+        :class="{ active: route.path === '/robots' || route.path === '/consult-page' }"
+        @click="router.push('/robots')"
       >
         <el-icon class="item-icon"><Management /></el-icon>
-        <span>咨询页管理</span>
+        <span>机器人管理</span>
       </div>
     </div>
 
@@ -170,38 +181,37 @@
       align-center
     >
       <el-form label-position="top">
-        <el-form-item label="知识库">
+        <el-form-item label="测试机器人">
           <el-select
-            v-model="newChatKnowledgeBaseIds"
+            v-model="newChatRobotId"
             clearable
             filterable
-            multiple
-            collapse-tags
-            collapse-tags-tooltip
-            placeholder="直接大模型聊天"
-            :loading="kbLoading"
+            placeholder="请选择一个机器人"
+            :loading="robotsLoading"
             style="width: 100%"
           >
             <el-option
-              v-for="kb in knowledgeBases"
-              :key="kb.id"
-              :label="kb.name"
-              :value="kb.id"
+              v-for="robot in enabledRobots"
+              :key="robot.id"
+              :label="robot.name || robot.brand.name"
+              :value="robot.id"
             />
           </el-select>
+          <div v-if="!robotsLoading && enabledRobots.length === 0" class="dialog-empty">
+            暂无启用机器人，请先在机器人管理中启用。
+          </div>
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="newChatDialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="confirmNewChat">创建</el-button>
+        <el-button type="primary" :disabled="!newChatRobotId" @click="confirmNewChat">创建</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
-import { storeToRefs } from "pinia";
+import { computed, ref, onMounted } from "vue";
 import { useRouter, useRoute } from "vue-router";
 import {
   ChatDotRound,
@@ -222,24 +232,37 @@ import {
 
 import { useAppStore } from "@/stores/app";
 import { useChatStore } from "@/stores/chat";
-import { useKnowledgeStore } from "@/stores/knowledge";
 import { useAuthStore } from "@/stores/auth";
+import { getRobotConfigCollection, type ConsultPageConfig } from "@/api/consultPage";
 import { ElMessageBox } from "element-plus";
 
 const router = useRouter();
 const route = useRoute();
 const appStore = useAppStore();
 const chatStore = useChatStore();
-const knowledgeStore = useKnowledgeStore();
 const authStore = useAuthStore();
-const { knowledgeBases, kbLoading } = storeToRefs(knowledgeStore);
 const newChatDialogVisible = ref(false);
-const newChatKnowledgeBaseIds = ref<number[]>([]);
+const newChatRobotId = ref("");
+const robots = ref<ConsultPageConfig[]>([]);
+const robotsLoading = ref(false);
+const enabledRobots = computed(() => robots.value.filter((robot) => robot.enabled));
 
 onMounted(() => {
   chatStore.loadConversations();
-  knowledgeStore.loadKnowledgeBases();
+  loadRobots();
 });
+
+async function loadRobots() {
+  robotsLoading.value = true;
+  try {
+    const collection = await getRobotConfigCollection();
+    robots.value = Array.isArray(collection.robots) ? collection.robots : [];
+  } catch {
+    robots.value = [];
+  } finally {
+    robotsLoading.value = false;
+  }
+}
 
 function formatConvTime(dateStr: string) {
   if (!dateStr) return "";
@@ -262,12 +285,17 @@ function formatConvTime(dateStr: string) {
 
 function handleNewChat() {
   appStore.setMode("chat");
-  newChatKnowledgeBaseIds.value = [];
+  newChatRobotId.value = "";
+  if (robots.value.length === 0) {
+    loadRobots();
+  }
   newChatDialogVisible.value = true;
 }
 
 function confirmNewChat() {
-  chatStore.startNewConversation(newChatKnowledgeBaseIds.value);
+  const robot = enabledRobots.value.find((item) => item.id === newChatRobotId.value);
+  if (!robot) return;
+  chatStore.startNewConversation(robot);
   newChatDialogVisible.value = false;
   if (route.path !== "/chat") {
     router.push("/chat");
@@ -308,25 +336,68 @@ function handleLogout() {
 
 <style scoped>
 .sidebar-container {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
   color: var(--sidebar-text);
   user-select: none;
+  background:
+    linear-gradient(180deg, rgba(13, 27, 48, 0.96), rgba(5, 14, 27, 0.98)),
+    radial-gradient(circle at 18% 6%, rgba(34, 211, 238, 0.22), transparent 30%);
+}
+
+.sidebar-container::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgba(148, 163, 184, 0.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.07) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: linear-gradient(180deg, #000 0%, transparent 72%);
 }
 
 /* Brand */
 .sidebar-brand {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
-  padding: 16px 16px 12px;
-  gap: 8px;
+  padding: 18px 16px 14px;
+  gap: 10px;
+}
+.brand-icon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: 1px solid rgba(34, 211, 238, 0.28);
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.56);
+  box-shadow: 0 0 24px rgba(34, 211, 238, 0.18);
+}
+.brand-copy {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
 }
 .brand-name {
-  font-size: 16px;
-  font-weight: 600;
-  color: #1a1a1a;
-  flex: 1;
+  overflow: hidden;
+  color: #f8fbff;
+  font-size: 15px;
+  font-weight: 760;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.brand-subtitle {
+  color: #84f7e6;
+  font-size: 11px;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
 }
 .collapse-btn {
   color: var(--sidebar-text-secondary);
@@ -334,35 +405,41 @@ function handleLogout() {
 
 /* New Chat */
 .new-chat-section {
+  position: relative;
+  z-index: 1;
   padding: 4px 12px 8px;
 }
 .new-chat-btn {
   width: 100%;
-  height: 40px;
+  height: 42px;
   border-radius: 8px;
-  background: linear-gradient(135deg, #6366f1, #8b5cf6);
-  border: none;
+  background: linear-gradient(135deg, #10b981, #2563eb 54%, #7c3aed);
+  border: 1px solid rgba(125, 211, 252, 0.28);
   color: #fff;
   font-size: 14px;
+  font-weight: 650;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
+  box-shadow: 0 12px 28px rgba(37, 99, 235, 0.24);
 }
 .new-chat-btn:hover {
-  background: linear-gradient(135deg, #5558e6, #7c4fea);
+  background: linear-gradient(135deg, #14c994, #2f70f0 54%, #8b5cf6);
   color: #fff;
 }
 
 /* Divider */
 .sidebar-divider {
   height: 1px;
-  background: var(--sidebar-border);
+  background: linear-gradient(90deg, transparent, rgba(148, 163, 184, 0.24), transparent);
   margin: 4px 12px;
 }
 
 /* Sections */
 .section {
+  position: relative;
+  z-index: 1;
   padding: 4px 0;
 }
 .section-header,
@@ -391,16 +468,18 @@ function handleLogout() {
   align-items: center;
   gap: 8px;
   padding: 8px 20px;
-  color: #6b7280;
+  color: #9fb1ca;
   font-size: 13px;
 }
 .nav-item {
   margin: 0 8px;
-  padding: 8px 12px;
+  padding: 9px 12px;
   border-radius: 8px;
   font-size: 13px;
   gap: 8px;
-  transition: background 0.15s;
+  color: #d6e2f3;
+  border: 1px solid transparent;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, transform 0.15s;
 }
 .nav-item.sub-item {
   margin-left: 18px;
@@ -408,10 +487,16 @@ function handleLogout() {
 }
 .nav-item:hover {
   background: var(--sidebar-hover);
+  border-color: rgba(34, 211, 238, 0.18);
+  color: #f8fbff;
 }
 .nav-item.active {
-  background: rgba(99, 102, 241, 0.08);
-  color: #6366f1;
+  background:
+    linear-gradient(90deg, rgba(34, 211, 238, 0.16), rgba(59, 130, 246, 0.12)),
+    rgba(15, 23, 42, 0.36);
+  border-color: rgba(34, 211, 238, 0.32);
+  color: #7dd3fc;
+  box-shadow: inset 3px 0 0 #22d3ee;
 }
 .item-icon {
   font-size: 16px;
@@ -420,6 +505,8 @@ function handleLogout() {
 
 /* History */
 .history-section {
+  position: relative;
+  z-index: 1;
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
@@ -434,6 +521,13 @@ function handleLogout() {
   overflow-y: auto;
   padding: 0 8px;
 }
+.conversation-list::-webkit-scrollbar {
+  width: 6px;
+}
+.conversation-list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(125, 211, 252, 0.28);
+}
 .history-item {
   display: flex;
   align-items: center;
@@ -442,14 +536,15 @@ function handleLogout() {
   cursor: pointer;
   font-size: 13px;
   gap: 6px;
-  transition: background 0.15s;
+  color: #d6e2f3;
+  transition: background 0.15s, color 0.15s;
 }
 .history-item:hover {
   background: var(--sidebar-hover);
 }
 .history-item.active {
-  background: rgba(99, 102, 241, 0.06);
-  color: #6366f1;
+  background: rgba(59, 130, 246, 0.16);
+  color: #7dd3fc;
 }
 .history-icon {
   font-size: 14px;
@@ -484,12 +579,15 @@ function handleLogout() {
 
 /* Footer */
 .sidebar-footer {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin-top: auto;
   padding: 10px 16px;
-  border-top: 1px solid var(--sidebar-border);
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(3, 10, 22, 0.34);
   flex-shrink: 0;
 }
 .user-info {
@@ -518,5 +616,12 @@ function handleLogout() {
 }
 .settings-btn {
   color: var(--sidebar-text-secondary);
+}
+
+.dialog-empty {
+  margin-top: 8px;
+  color: #909399;
+  font-size: 12px;
+  line-height: 1.5;
 }
 </style>

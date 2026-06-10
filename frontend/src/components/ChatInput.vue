@@ -6,7 +6,7 @@
         v-model="inputText"
         class="input-textarea"
         :disabled="disabled"
-        :placeholder="isChatting ? '给 AI 发送消息' : '给 AI 发送消息'"
+        :placeholder="isChatting ? '继续输入智能问答需求' : '输入问题，开始智能问答'"
         rows="1"
         @keydown.enter.exact.prevent="handleSend"
         @input="autoResize"
@@ -100,19 +100,21 @@ function handleSend() {
 }
 
 .chat-input-container {
-  background: #f4f4f6;
+  background: rgba(255, 255, 255, 0.82);
   border-radius: 16px;
-  border: 1px solid transparent;
+  border: 1px solid rgba(59, 130, 246, 0.16);
   padding: 8px 12px 4px;
   transition: border-color 0.2s, background 0.2s;
   max-width: 800px;
   margin: 0 auto;
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.08);
+  backdrop-filter: blur(12px);
 }
 
 .chat-input-container:focus-within {
-  border-color: #6366f1;
+  border-color: #22d3ee;
   background: #fff;
-  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.08);
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.12), 0 20px 56px rgba(37, 99, 235, 0.12);
 }
 
 .input-textarea {
@@ -159,8 +161,8 @@ function handleSend() {
 }
 
 .tool-btn:hover {
-  color: #6366f1;
-  background: rgba(99, 102, 241, 0.08);
+  color: #2563eb;
+  background: rgba(34, 211, 238, 0.1);
 }
 
 .send-btn {
@@ -180,12 +182,12 @@ function handleSend() {
 }
 
 .send-btn.active {
-  background: #6366f1;
+  background: linear-gradient(135deg, #10b981, #2563eb 58%, #7c3aed);
   color: #fff;
 }
 
 .send-btn.active:hover {
-  background: #5558e6;
+  filter: brightness(1.06);
 }
 
 .send-btn:not(.active):hover {

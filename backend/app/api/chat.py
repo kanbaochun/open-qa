@@ -1,18 +1,17 @@
-import asyncio
 import json
 import logging
 import time
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.exc import ProgrammingError
 from starlette.responses import StreamingResponse
-from app.config import settings
 from app.core.agent import stream_agent_response
+from app.core.llm import stream_chat as stream_llm_chat
 from app.core.security import get_current_user
 from app.models.base import async_session
 from app.models.chat import ConsultationMetric
 from app.models.knowledge import KnowledgeBase
-from app.core.tools import get_rewrite_prompt
 from app.services.service_record_service import create_service_record
 
 logger = logging.getLogger(__name__)
@@ -22,6 +21,21 @@ router = APIRouter(prefix="/api/chat", tags=["chat"])
 
 def _sse_event(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _sse_data(data: dict | str) -> str:
+    if isinstance(data, str):
+        payload = data
+    else:
+        payload = json.dumps(data, ensure_ascii=False)
+    return f"data: {payload}\n\n"
+
+
+def _is_missing_table_error(exc: Exception, table_name: str) -> bool:
+    if not isinstance(exc, ProgrammingError):
+        return False
+    error_text = str(exc)
+    return table_name in error_text and "UndefinedTableError" in error_text
 
 
 def _parse_int_list(value, field_name: str) -> list[int]:
@@ -56,6 +70,18 @@ def _parse_history(value) -> list[dict[str, str]]:
     return history
 
 
+def _build_llm_messages(history: list[dict[str, str]], content: str) -> list[dict[str, str]]:
+    messages = [
+        {
+            "role": "system",
+            "content": "你是智能问答管理后台的通用问答助手。请直接、准确地回答用户问题。",
+        }
+    ]
+    messages.extend(history[-20:])
+    messages.append({"role": "user", "content": content})
+    return messages
+
+
 async def _ensure_knowledge_bases(knowledge_base_ids: list[int]) -> None:
     async with async_session() as session:
         for knowledge_base_id in knowledge_base_ids:
@@ -74,6 +100,109 @@ async def public_stream_chat_endpoint(body: dict):
     return await _stream_chat(body)
 
 
+@router.post("/direct-stream")
+async def direct_stream_chat_endpoint(body: dict, user: dict = Depends(get_current_user)):
+    return await _stream_direct_chat(body, source="admin")
+
+
+@router.post("/public-direct-stream")
+async def public_direct_stream_chat_endpoint(body: dict):
+    return await _stream_direct_chat(body, source="consult")
+
+
+async def _stream_direct_chat(body: dict, source: str):
+    content = str(body.get("content", "")).strip()
+    chat_history = _parse_history(body.get("history"))
+    request_source = str(body.get("source") or source).strip()[:50] or source
+    service_id = str(body.get("service_id") or "").strip()[:80]
+    user_message_id = str(body.get("user_message_id") or "").strip()[:120]
+    user_id = str(body.get("user_id") or "").strip()[:120]
+    user_type = str(body.get("user_type") or "guest").strip()[:30] or "guest"
+    assistant_message_id = str(body.get("assistant_message_id") or f"msg_assistant_{uuid4().hex}").strip()[:120]
+
+    if not content:
+        raise HTTPException(status_code=400, detail="Content is required")
+
+    async def save_metric(
+        answer: str | None,
+        response_ms: int | None,
+        status: str,
+        error_message: str | None = None,
+    ) -> None:
+        try:
+            async with async_session() as session:
+                session.add(
+                    ConsultationMetric(
+                        source=request_source,
+                        question=content,
+                        answer=answer,
+                        response_ms=response_ms,
+                        status=status,
+                        error_message=error_message,
+                        knowledge_base_ids=[],
+                    )
+                )
+                await session.commit()
+        except Exception as exc:
+            if _is_missing_table_error(exc, "consultation_metrics"):
+                logger.warning("Skip saving direct chat metric: consultation_metrics table does not exist")
+                return
+            logger.exception("Failed to save direct chat metric")
+
+    async def save_service_record(answer: str | None) -> None:
+        if request_source != "consult":
+            return
+        if not service_id or not user_id:
+            return
+        try:
+            await create_service_record(
+                service_id=service_id,
+                user_message_id=user_message_id,
+                assistant_message_id=assistant_message_id,
+                user_id=user_id,
+                user_type=user_type,
+                question=content,
+                answer=answer or "",
+            )
+        except Exception:
+            logger.exception("Failed to save direct chat service record")
+
+    async def event_stream():
+        started_at = time.perf_counter()
+        answer = ""
+        status = "success"
+        error_message = None
+        try:
+            async for chunk in stream_llm_chat(_build_llm_messages(chat_history, content)):
+                answer += chunk
+                yield _sse_data({"content": chunk})
+            yield _sse_data("[DONE]")
+        except Exception as e:
+            logger.exception("Direct chat stream error")
+            status = "error"
+            error_message = str(e)
+            yield _sse_data({"error": str(e), "message": str(e)})
+        finally:
+            response_ms = int((time.perf_counter() - started_at) * 1000)
+            await save_metric(
+                answer=answer or None,
+                response_ms=response_ms,
+                status=status,
+                error_message=error_message,
+            )
+            await save_service_record(answer or error_message)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 async def _stream_chat(body: dict):
     content = str(body.get("content", "")).strip()
     knowledge_base_ids = _parse_int_list(body.get("knowledge_base_ids"), "knowledge_base_ids")
@@ -85,7 +214,6 @@ async def _stream_chat(body: dict):
     user_type = str(body.get("user_type") or "guest").strip()[:30] or "guest"
     assistant_message_id = str(body.get("assistant_message_id") or f"msg_assistant_{uuid4().hex}").strip()[:120]
 
-    # get_rewrite_prompt(chat_history)
     if not content:
         raise HTTPException(status_code=400, detail="Content is required")
 
@@ -111,7 +239,10 @@ async def _stream_chat(body: dict):
                     )
                 )
                 await session.commit()
-        except Exception:
+        except Exception as exc:
+            if _is_missing_table_error(exc, "consultation_metrics"):
+                logger.warning("Skip saving consultation metric: consultation_metrics table does not exist")
+                return
             logger.exception("Failed to save consultation metric")
 
     async def save_service_record(answer: str | None) -> None:
@@ -138,20 +269,7 @@ async def _stream_chat(body: dict):
         status = "success"
         error_message = None
         try:
-            # messages = [*chat_history, {"role": "user", "content": content}]
-            try:
-                rewrite_query = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        get_rewrite_prompt,
-                        chat_history=chat_history,
-                        cur_question=content,
-                    ),
-                    timeout=settings.LLM_REWRITE_TIMEOUT_SECONDS,
-                )
-            except Exception:
-                logger.exception("Question rewrite failed, using original question")
-                rewrite_query = content
-            messages = [{"role": "user", "content": rewrite_query}]
+            messages = [*chat_history, {"role": "user", "content": content}]
             async for event_type, data in stream_agent_response(
                 messages,
                 knowledge_base_ids=knowledge_base_ids,

@@ -18,7 +18,7 @@ const routes: RouteRecordRaw[] = [
     component: () => import("@/views/ChatView.vue"),
   },
   {
-    path: "/consult",
+    path: "/consult/:robotId?",
     name: "consult",
     component: () => import("@/views/ConsultView.vue"),
     meta: { public: true },
@@ -56,10 +56,14 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAdmin: true },
   },
   {
-    path: "/consult-page",
-    name: "consult-page-manage",
+    path: "/robots",
+    name: "robot-manage",
     component: () => import("@/views/ConsultPageManageView.vue"),
     meta: { requiresAdmin: true },
+  },
+  {
+    path: "/consult-page",
+    redirect: "/robots",
   },
   {
     path: "/knowledge",
@@ -98,6 +102,15 @@ router.beforeEach(async (to) => {
   }
 
   return true;
+});
+
+router.afterEach(() => {
+  document.title = "智能问答后台管理";
+  const favicon = document.querySelector<HTMLLinkElement>("link[rel~='icon']");
+  if (favicon) {
+    favicon.href = "/favicon.svg";
+    favicon.type = "image/svg+xml";
+  }
 });
 
 export default router;

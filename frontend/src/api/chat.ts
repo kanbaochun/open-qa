@@ -56,22 +56,36 @@ function parseSSEStream(
     if (!part.trim()) return false;
 
     let eventType = "";
-    let eventData = "";
+    const dataLines: string[] = [];
 
     for (const line of part.split("\n")) {
       if (line.startsWith("event: ")) {
         eventType = line.slice(7).trim();
       } else if (line.startsWith("data: ")) {
-        eventData = line.slice(6);
+        dataLines.push(line.slice(6));
       }
     }
 
-    if (!eventType || !eventData) return false;
+    const eventData = dataLines.join("\n");
+    if (!eventData) return false;
+    if (!eventType) eventType = "message";
+    if (eventData === "[DONE]") {
+      onDone(fullText, fullThinking);
+      return true;
+    }
 
     try {
       const parsed = JSON.parse(eventData);
 
       switch (eventType) {
+        case "message":
+          if (parsed.error || parsed.message) {
+            onError(new Error(parsed.error || parsed.message));
+            return true;
+          }
+          fullText += parsed.content || "";
+          onToken(parsed.content || "");
+          return false;
         case "token":
           fullText += parsed.content || "";
           onToken(parsed.content || "");
@@ -163,7 +177,8 @@ export async function streamChat(
   topK: number,
   cbs: ChatStreamCallbacks
 ): Promise<void> {
-  return streamChatRequest("/api/chat/stream", content, knowledgeBaseIds, history, topK, cbs, true);
+  const endpoint = knowledgeBaseIds.length > 0 ? "/api/chat/stream" : "/api/chat/direct-stream";
+  return streamChatRequest(endpoint, content, knowledgeBaseIds, history, topK, cbs, true);
 }
 
 export async function streamPublicChat(
@@ -174,7 +189,8 @@ export async function streamPublicChat(
   cbs: ChatStreamCallbacks,
   userContext: ChatUserContext = {},
 ): Promise<void> {
-  return streamChatRequest("/api/chat/public-stream", content, knowledgeBaseIds, history, topK, cbs, false, userContext);
+  const endpoint = knowledgeBaseIds.length > 0 ? "/api/chat/public-stream" : "/api/chat/public-direct-stream";
+  return streamChatRequest(endpoint, content, knowledgeBaseIds, history, topK, cbs, false, userContext);
 }
 
 async function streamChatRequest(
