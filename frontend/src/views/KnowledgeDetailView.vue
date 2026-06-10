@@ -475,7 +475,12 @@ import {
 } from "@element-plus/icons-vue";
 import { useKnowledgeStore } from "@/stores/knowledge";
 import { useAuthStore } from "@/stores/auth";
-import { getDocumentPreviewUrl, getDownloadUrl, type DocumentItem } from "@/api/knowledge";
+import {
+  getDocumentPreviewUrl,
+  getDownloadUrl,
+  getKnowledgeImagePreviewUrl,
+  type DocumentItem,
+} from "@/api/knowledge";
 
 const marked = new Marked();
 const router = useRouter();
@@ -748,8 +753,19 @@ async function copyChunk(content: string) {
 }
 
 function renderChunkContent(content: string): string {
-  const raw = marked.parse(content) as string;
-  return DOMPurify.sanitize(raw);
+  const raw = marked.parse(rewriteChunkImageUrls(content)) as string;
+  return DOMPurify.sanitize(raw, {
+    ADD_ATTR: ["target", "rel", "loading"],
+  });
+}
+
+function rewriteChunkImageUrls(content: string): string {
+  return content.replace(
+    /!\[([^\]]*)\]\((https?:\/\/web-sucai-smart-minio\.test\.cai-inc\.com\/open-qa\/[^)\s]+)\)/g,
+    (_match, alt: string, url: string) => {
+      return `![${alt}](${getKnowledgeImagePreviewUrl(url)})`;
+    }
+  );
 }
 
 const showConfigDialog = ref(false);
@@ -1401,11 +1417,19 @@ async function refreshChunksAfterParseDone(docId: number) {
 .chunk-markdown-content :deep(img) {
   display: block;
   max-width: 100%;
+  min-height: 96px;
   height: auto;
   margin: 12px 0;
   border: 1px solid #e5e7eb;
   border-radius: 6px;
-  background: #fff;
+  background: repeating-linear-gradient(
+    45deg,
+    #f9fafb,
+    #f9fafb 10px,
+    #f3f4f6 10px,
+    #f3f4f6 20px
+  );
+  object-fit: contain;
 }
 
 .chunk-markdown-content :deep(table) {

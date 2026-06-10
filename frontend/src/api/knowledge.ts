@@ -209,10 +209,15 @@ export function getDocumentPreviewUrl(kbId: number, doc: DocumentItem): string {
   return doc.minio_url || getPreviewUrl(kbId, doc.id);
 }
 
+export function getKnowledgeImagePreviewUrl(url: string): string {
+  return withToken(`/api/knowledge/images/preview?url=${encodeURIComponent(url)}`);
+}
+
 function withToken(url: string): string {
   const token = localStorage.getItem("token");
   if (!token) return url;
-  return `${url}?token=${encodeURIComponent(token)}`;
+  const separator = url.includes("?") ? "&" : "?";
+  return `${url}${separator}token=${encodeURIComponent(token)}`;
 }
 
 // ── Health ──────────────────────────────────────────────

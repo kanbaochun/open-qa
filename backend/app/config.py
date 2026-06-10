@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     LLM_BASE_URL: str = "http://llm.a800.prod-ai.cai-inc.com/v1"
     LLM_MODEL: str = "Qwen3.6-27B"
     LLM_MAX_RETRIES: int = 3
+    LLM_TIMEOUT_SECONDS: float = 20.0
+    LLM_REWRITE_TIMEOUT_SECONDS: float = 15.0
+    LLM_STREAM_IDLE_TIMEOUT_SECONDS: float = 45.0
 
     # 向量模型配置
     EMBEDDING_URL: str = "http://models.prod.cai-inc.com/bge-m3/v1/embeddings"

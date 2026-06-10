@@ -51,7 +51,7 @@ client.interceptors.response.use(
         localStorage.removeItem("token");
         localStorage.removeItem("openqa.auth.user");
         ElMessage.error("登录已失效，请重新登录");
-        if (window.location.pathname !== "/login") {
+        if (window.location.pathname !== "/login" && window.location.pathname !== "/consult") {
           window.location.href = "/login";
         }
       } else if (error.code === "ECONNABORTED") {

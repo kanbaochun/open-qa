@@ -1,14 +1,14 @@
 <template>
-  <div class="app-layout" :class="{ 'auth-layout': isLoginRoute }">
+  <div class="app-layout" :class="{ 'standalone-layout': isStandaloneRoute }">
     <aside
-      v-if="!isLoginRoute"
+      v-if="!isStandaloneRoute"
       class="sidebar"
       :class="{ collapsed: appStore.sidebarCollapsed }"
     >
       <Sidebar />
     </aside>
     <el-button
-      v-if="!isLoginRoute && appStore.sidebarCollapsed"
+      v-if="!isStandaloneRoute && appStore.sidebarCollapsed"
       class="sidebar-expand-btn"
       :icon="Expand"
       circle
@@ -30,6 +30,7 @@ import { Expand } from "@element-plus/icons-vue";
 const appStore = useAppStore();
 const route = useRoute();
 const isLoginRoute = computed(() => route.path === "/login");
+const isStandaloneRoute = computed(() => isLoginRoute.value || route.path === "/consult");
 </script>
 
 <style>
@@ -60,7 +61,7 @@ body,
   height: 100%;
 }
 
-.app-layout.auth-layout {
+.app-layout.standalone-layout {
   display: block;
 }
 

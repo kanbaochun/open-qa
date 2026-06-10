@@ -10,6 +10,7 @@ from urllib.parse import unquote, urlparse
 import uuid
 
 from minio import Minio
+import urllib3
 
 from app.config import settings
 
@@ -19,6 +20,10 @@ _client = Minio(
     access_key=settings.MINIO_ACCESS_KEY,
     secret_key=settings.MINIO_SECRET_KEY,
     secure=settings.MINIO_SECURE,
+    http_client=urllib3.PoolManager(
+        timeout=urllib3.Timeout(connect=3.0, read=8.0),
+        retries=urllib3.Retry(total=1, backoff_factor=0.2),
+    ),
 )
 
 MAX_MINIO_OBJECT_BASENAME_LENGTH = 100

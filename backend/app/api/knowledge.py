@@ -7,11 +7,11 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
 from sqlalchemy import func, select
 
 from app.core.security import get_current_user, require_admin
-from app.core.minio_storage import download_object_bytes
+from app.core.minio_storage import download_object_bytes, object_name_from_public_url
 from app.models.base import async_session
 from app.models.knowledge import Document, DocumentChunk, KnowledgeBase
 from app.schemas.knowledge import (
@@ -65,6 +65,33 @@ def get_text_preview_media_type(filename: str) -> str:
     if ext in {".md", ".markdown"}:
         return "text/markdown; charset=utf-8"
     return "text/plain; charset=utf-8"
+
+
+@router.get("/images/preview")
+async def preview_minio_image(
+    url: str = Query(...),
+    user: dict = Depends(get_current_user),
+):
+    object_name = object_name_from_public_url(url)
+    if not object_name:
+        raise HTTPException(status_code=400, detail="图片地址不属于当前知识库资源")
+
+    try:
+        content = await asyncio.wait_for(
+            asyncio.to_thread(download_object_bytes, object_name),
+            timeout=10,
+        )
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="图片服务响应超时") from exc
+    except Exception as exc:
+        logger.exception("Image preview failed")
+        raise HTTPException(status_code=404, detail="图片未找到") from exc
+
+    return Response(
+        content=content,
+        media_type=get_preview_media_type(object_name),
+        headers={"Cache-Control": "private, max-age=300"},
+    )
 
 
 # ── 知识库 CRUD ────────────────────────────────────────

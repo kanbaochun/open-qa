@@ -13,6 +13,7 @@ from app.services.doc_service import (
     search_chunks_by_bm25,
     search_chunks_by_embedding,
 )
+from app.services.skill_service import search_enabled_skills
 
 logger = logging.getLogger(__name__)
 
@@ -211,11 +212,40 @@ def create_agent(
             items.extend(kb_items)
         return to_tool_results(items)
 
+    def search_uploaded_skills(query: str, topK: int = 5):
+        """
+        功能：
+        检索后台维护的可调用技能。技能通常包含平台操作流程、固定话术、业务规则、接口说明或特定任务的执行步骤。
+        当用户问题涉及某个已维护技能时，应先调用本工具获取技能内容，再结合技能内容回答。
+
+        参数:
+            query (str): 用户问题或需要匹配的技能关键词
+            topK (int, optional): 返回技能数量，默认值为 5
+
+        返回:
+            list[dict]: 技能列表，每个元素包含：
+                skillId: 技能 ID
+                name: 技能名称
+                description: 技能描述
+                content: 技能正文，可作为回答依据或执行步骤
+        """
+        items = run_tool_query(search_enabled_skills(query, normalize_top_k(topK)))
+        return [
+            {
+                "skillId": str(item["id"]),
+                "name": item["name"],
+                "description": item["description"],
+                "content": item["content"],
+            }
+            for item in items
+        ]
+
     model = ChatOpenAI(
         model=model_name or settings.LLM_MODEL,
         api_key=settings.LLM_API_KEY,
         base_url=settings.LLM_BASE_URL,
         temperature=0,
+        timeout=settings.LLM_TIMEOUT_SECONDS,
         max_retries=settings.LLM_MAX_RETRIES,
         extra_body={
             "top_k": 20,
@@ -225,7 +255,7 @@ def create_agent(
 
     agent = create_deep_agent(
         model=model,
-        tools=[bm25_search, vector_search, find_chunk_by_id],
+        tools=[bm25_search, vector_search, find_chunk_by_id, search_uploaded_skills],
         system_prompt=AGENT_SYSTEM_PROMPT,
     )
 
@@ -277,7 +307,18 @@ async def stream_agent_response(
     loop.run_in_executor(None, _run_in_thread)
 
     while True:
-        kind, a, b = await queue.get()
+        try:
+            kind, a, b = await asyncio.wait_for(
+                queue.get(),
+                timeout=settings.LLM_STREAM_IDLE_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            logger.error(
+                "Agent stream timed out after %.1f seconds without data",
+                settings.LLM_STREAM_IDLE_TIMEOUT_SECONDS,
+            )
+            yield ("error", {"message": "模型服务响应超时，请稍后重试"})
+            return
 
         if kind == "done":
             break

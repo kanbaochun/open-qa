@@ -31,6 +31,14 @@ export interface ChatStreamCallbacks {
   onError: (err: Error) => void;
 }
 
+export interface ChatUserContext {
+  userId?: string;
+  userType?: "guest" | "formal";
+  serviceId?: string;
+  userMessageId?: string;
+  assistantMessageId?: string;
+}
+
 function parseSSEStream(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   onToken: (chunk: string) => void,
@@ -155,16 +163,40 @@ export async function streamChat(
   topK: number,
   cbs: ChatStreamCallbacks
 ): Promise<void> {
+  return streamChatRequest("/api/chat/stream", content, knowledgeBaseIds, history, topK, cbs, true);
+}
+
+export async function streamPublicChat(
+  content: string,
+  knowledgeBaseIds: number[],
+  history: ChatHistoryMessage[],
+  topK: number,
+  cbs: ChatStreamCallbacks,
+  userContext: ChatUserContext = {},
+): Promise<void> {
+  return streamChatRequest("/api/chat/public-stream", content, knowledgeBaseIds, history, topK, cbs, false, userContext);
+}
+
+async function streamChatRequest(
+  endpoint: string,
+  content: string,
+  knowledgeBaseIds: number[],
+  history: ChatHistoryMessage[],
+  topK: number,
+  cbs: ChatStreamCallbacks,
+  withAuth: boolean,
+  userContext: ChatUserContext = {},
+): Promise<void> {
   const token = localStorage.getItem("token");
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     Accept: "text/event-stream",
   };
-  if (token) {
+  if (withAuth && token) {
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const response = await fetch("/api/chat/stream", {
+  const response = await fetch(endpoint, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -172,6 +204,12 @@ export async function streamChat(
       knowledge_base_ids: knowledgeBaseIds,
       history,
       top_k: topK,
+      source: withAuth ? "admin" : "consult",
+      user_id: userContext.userId,
+      user_type: userContext.userType,
+      service_id: userContext.serviceId,
+      user_message_id: userContext.userMessageId,
+      assistant_message_id: userContext.assistantMessageId,
     }),
   });
 

@@ -22,34 +22,6 @@
 
     <div class="sidebar-divider" />
 
-    <!-- Skills Navigation -->
-    <div class="section">
-      <div
-        class="nav-item"
-        :class="{ active: route.path === '/skills' }"
-        @click="handleSkillsClick"
-      >
-        <el-icon class="item-icon"><DataAnalysis /></el-icon>
-        <span>技能</span>
-      </div>
-    </div>
-
-    <div v-if="authStore.isAdmin" class="sidebar-divider" />
-
-    <!-- Knowledge Base Navigation -->
-    <div v-if="authStore.isAdmin" class="section">
-      <div
-        class="nav-item"
-        :class="{ active: route.path.startsWith('/knowledge') }"
-        @click="router.push('/knowledge')"
-      >
-        <el-icon class="item-icon"><FolderOpened /></el-icon>
-        <span>知识库管理</span>
-      </div>
-    </div>
-
-    <div v-if="authStore.isAdmin" class="sidebar-divider" />
-
     <div class="history-section">
       <div class="section-header">
         <span class="section-title">会话记录</span>
@@ -78,6 +50,104 @@
         </div>
       </div>
     </div>
+
+    <div v-if="authStore.isAdmin" class="sidebar-divider" />
+
+    <!-- Knowledge Base Navigation -->
+    <div v-if="authStore.isAdmin" class="section">
+      <div
+        class="nav-item"
+        :class="{ active: route.path.startsWith('/knowledge') }"
+        @click="router.push('/knowledge')"
+      >
+        <el-icon class="item-icon"><FolderOpened /></el-icon>
+        <span>知识库管理</span>
+      </div>
+    </div>
+
+    <div v-if="authStore.isAdmin" class="sidebar-divider" />
+
+    <!-- Consult Page Management Navigation -->
+    <div v-if="authStore.isAdmin" class="section">
+      <div
+        class="nav-item"
+        :class="{ active: route.path === '/consult-page' }"
+        @click="router.push('/consult-page')"
+      >
+        <el-icon class="item-icon"><Management /></el-icon>
+        <span>咨询页管理</span>
+      </div>
+    </div>
+
+    <div v-if="authStore.isAdmin" class="sidebar-divider" />
+
+    <!-- Service Records Navigation -->
+    <div v-if="authStore.isAdmin" class="section">
+      <div
+        class="nav-item"
+        :class="{ active: route.path === '/service-records' }"
+        @click="router.push('/service-records')"
+      >
+        <el-icon class="item-icon"><Tickets /></el-icon>
+        <span>服务记录</span>
+      </div>
+    </div>
+
+    <div v-if="authStore.isAdmin" class="sidebar-divider" />
+
+    <!-- Data Management Navigation -->
+    <div v-if="authStore.isAdmin" class="section">
+      <div
+        class="nav-item"
+        :class="{ active: route.path === '/data' }"
+        @click="router.push('/data')"
+      >
+        <el-icon class="item-icon"><TrendCharts /></el-icon>
+        <span>数据管理</span>
+      </div>
+    </div>
+
+    <div v-if="authStore.isAdmin" class="sidebar-divider" />
+
+    <!-- Skills Navigation -->
+    <div v-if="authStore.isAdmin" class="section">
+      <div
+        class="nav-item"
+        :class="{ active: route.path === '/skills' }"
+        @click="handleSkillsClick"
+      >
+        <el-icon class="item-icon"><DataAnalysis /></el-icon>
+        <span>技能</span>
+      </div>
+    </div>
+
+    <div v-if="authStore.isAdmin" class="sidebar-divider" />
+
+    <!-- Annotation Management Navigation -->
+    <div v-if="authStore.isAdmin" class="section">
+      <div class="section-title annotation-title">
+        <el-icon class="item-icon"><CollectionTag /></el-icon>
+        <span>标注管理</span>
+      </div>
+      <div
+        class="nav-item sub-item"
+        :class="{ active: route.path === '/annotations/auto' }"
+        @click="router.push('/annotations/auto')"
+      >
+        <el-icon class="item-icon"><CircleCheck /></el-icon>
+        <span>自动标注</span>
+      </div>
+      <div
+        class="nav-item sub-item"
+        :class="{ active: route.path === '/annotations/manual' }"
+        @click="router.push('/annotations/manual')"
+      >
+        <el-icon class="item-icon"><EditPen /></el-icon>
+        <span>手工标注</span>
+      </div>
+    </div>
+
+    <div v-if="authStore.isAdmin" class="sidebar-divider" />
 
     <!-- User Profile Bottom -->
     <div class="sidebar-footer">
@@ -136,11 +206,17 @@ import { useRouter, useRoute } from "vue-router";
 import {
   ChatDotRound,
   ChatLineSquare,
+  CircleCheck,
+  CollectionTag,
   DataAnalysis,
   Delete,
+  EditPen,
   Fold,
   FolderOpened,
+  Management,
   SwitchButton,
+  Tickets,
+  TrendCharts,
   UserFilled,
 } from "@element-plus/icons-vue";
 
@@ -310,6 +386,14 @@ function handleLogout() {
 .section-title {
   font-weight: 500;
 }
+.annotation-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 20px;
+  color: #6b7280;
+  font-size: 13px;
+}
 .nav-item {
   margin: 0 8px;
   padding: 8px 12px;
@@ -317,6 +401,10 @@ function handleLogout() {
   font-size: 13px;
   gap: 8px;
   transition: background 0.15s;
+}
+.nav-item.sub-item {
+  margin-left: 18px;
+  padding-left: 14px;
 }
 .nav-item:hover {
   background: var(--sidebar-hover);
@@ -332,17 +420,17 @@ function handleLogout() {
 
 /* History */
 .history-section {
-  flex: 1;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  min-height: 0;
+  max-height: 220px;
 }
 .history-section .section-header {
   flex-shrink: 0;
 }
 .conversation-list {
-  flex: 1;
+  flex: 0 1 auto;
   overflow-y: auto;
   padding: 0 8px;
 }
