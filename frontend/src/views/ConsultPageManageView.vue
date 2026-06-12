@@ -428,6 +428,7 @@ const activePromptTab = ref<keyof typeof defaultPromptConfig>("intentRecognition
 const currentView = ref<"list" | "config">("list");
 const searchKeyword = ref("");
 const sensitiveWordsLoading = ref(false);
+const DEFAULT_ROBOT_LOGO_URL = "/robot-default.png";
 const sensitiveWordSets = ref<SensitiveWordSetItem[]>([]);
 const form = reactive<RobotConfigCollection>(cloneConfig(defaultRobotConfigCollection));
 const knowledgeStore = useKnowledgeStore();
@@ -553,6 +554,7 @@ function addRobot() {
       ...defaultConsultPageConfig.brand,
       name: "新机器人",
       assistantName: "新机器人",
+      logoUrl: DEFAULT_ROBOT_LOGO_URL,
     },
   });
   form.robots.push(robot);

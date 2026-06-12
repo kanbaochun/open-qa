@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from starlette.responses import FileResponse
 
+from app.core.minio_storage import upload_image_bytes
 from app.core.security import require_admin
 from app.models.base import async_session
 from app.models.consult_page import ConsultPageConfig
@@ -417,11 +418,18 @@ async def upload_consult_page_asset(
     if len(content) > MAX_ASSET_SIZE:
         raise HTTPException(status_code=400, detail="图片大小不能超过 2MB")
 
-    ASSET_DIR.mkdir(parents=True, exist_ok=True)
-    filename = f"{uuid4().hex}{suffix}"
-    path = _asset_path(filename)
-    path.write_bytes(content)
-    return {"url": f"/api/consult-page/assets/{filename}"}
+    try:
+        url = upload_image_bytes(
+            content=content,
+            extension=suffix,
+            content_type=file.content_type or "application/octet-stream",
+            folder="consult-assets",
+            filename=file.filename,
+        )
+        return {"url": url}
+    except Exception:
+        logger.exception("Failed to upload consult page asset to MinIO")
+        raise HTTPException(status_code=500, detail="图片上传失败")
 
 
 @router.get("/assets/{filename}")
