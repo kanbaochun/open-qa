@@ -2,18 +2,23 @@ import logging
 import mimetypes
 import os
 import asyncio
+import csv
+import html
+import io
 import uuid
+import re
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
+from markdown_it import MarkdownIt
 from sqlalchemy import func, select
 
 from app.core.security import get_current_user, require_admin
 from app.core.minio_storage import download_object_bytes, object_name_from_public_url
 from app.models.base import async_session
-from app.models.knowledge import Document, DocumentChunk, KnowledgeBase
+from app.models.knowledge import Document, DocumentChunk, KnowledgeBase, KnowledgeFaq
 from app.schemas.knowledge import (
     ChunkConfigUpdate,
     ChunkListResponse,
@@ -24,6 +29,10 @@ from app.schemas.knowledge import (
     DocumentBatchParseResponse,
     DocumentListResponse,
     DocumentResponse,
+    FaqKnowledgeListResponse,
+    FaqKnowledgeImportResponse,
+    FaqKnowledgePayload,
+    FaqKnowledgeResponse,
     KnowledgeBaseCreate,
     KnowledgeBaseResponse,
     KnowledgeBaseUpdate,
@@ -32,15 +41,19 @@ from app.services.doc_service import (
     DEFAULT_DOCUMENT_CHUNK_CONFIG,
     DEFAULT_DOCUMENT_CHUNK_STRATEGY,
     delete_document,
+    delete_kb_faq,
     delete_knowledge_base_documents,
+    create_kb_faq,
     get_chunk_by_document_and_index,
     get_chunks_by_document_and_indices,
     list_kb_documents,
+    list_kb_faqs,
     save_uploaded_document,
     search_chunks_by_bm25,
     search_chunks_by_embedding,
     start_document_parse,
     update_document_chunk_config,
+    update_kb_faq,
     validate_file,
     decode_text_content,
     is_direct_text_file,
@@ -65,6 +78,207 @@ def get_text_preview_media_type(filename: str) -> str:
     if ext in {".md", ".markdown"}:
         return "text/markdown; charset=utf-8"
     return "text/plain; charset=utf-8"
+
+
+def render_public_text_document(filename: str, content: str) -> HTMLResponse:
+    display_title = Path(filename or "知识库原文").stem
+    safe_title = html.escape(display_title or filename or "知识库原文")
+    rendered_content = MarkdownIt("commonmark", {"html": False}).enable("table").render(content or "")
+    safe_content = sanitize_public_html(rendered_content)
+    return HTMLResponse(
+        f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{safe_title}</title>
+  <style>
+    :root {{
+      color: #1f2937;
+      background: #eef4fb;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      min-height: 100vh;
+      margin: 0;
+      background:
+        radial-gradient(circle at 18% 8%, rgba(59, 130, 246, 0.16), transparent 30%),
+        radial-gradient(circle at 88% 12%, rgba(20, 184, 166, 0.12), transparent 28%),
+        linear-gradient(135deg, #edf6ff 0%, #f8fbff 48%, #eef7f5 100%);
+    }}
+    main {{
+      width: min(1080px, calc(100% - 48px));
+      margin: 0 auto;
+      padding: 40px 0 72px;
+    }}
+    article {{
+      overflow: hidden;
+      border: 1px solid rgba(203, 213, 225, 0.92);
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.94);
+      box-shadow: 0 22px 56px rgba(15, 23, 42, 0.10);
+      backdrop-filter: blur(18px);
+    }}
+    header {{
+      padding: 24px 32px 18px;
+      border-bottom: 1px solid rgba(226, 232, 240, 0.9);
+      background: linear-gradient(180deg, rgba(248, 250, 252, 0.96), rgba(255, 255, 255, 0.86));
+    }}
+    h1 {{
+      margin: 0;
+      color: #0f172a;
+      font-size: 22px;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }}
+    .doc-meta {{
+      margin-top: 8px;
+      color: #64748b;
+      font-size: 13px;
+    }}
+    .doc-body {{
+      padding: 32px;
+    }}
+    .markdown-content {{
+      min-height: 420px;
+      color: #1f2937;
+      font-size: 15px;
+      line-height: 1.85;
+      overflow-wrap: anywhere;
+    }}
+    .markdown-content > :first-child {{ margin-top: 0; }}
+    .markdown-content > :last-child {{ margin-bottom: 0; }}
+    .markdown-content h1,
+    .markdown-content h2,
+    .markdown-content h3 {{
+      color: #0f172a;
+      line-height: 1.55;
+      font-weight: 700;
+      overflow-wrap: anywhere;
+    }}
+    .markdown-content h1 {{ margin: 24px 0 12px; font-size: 20px; }}
+    .markdown-content h2 {{ margin: 22px 0 10px; font-size: 18px; }}
+    .markdown-content h3 {{ margin: 18px 0 8px; font-size: 16px; }}
+    .markdown-content > h1:first-child,
+    .markdown-content > h2:first-child,
+    .markdown-content > h3:first-child {{ margin-top: 0; }}
+    .markdown-content p {{ margin: 0 0 14px; }}
+    .markdown-content ul,
+    .markdown-content ol {{ margin: 0 0 16px; padding-left: 1.6em; }}
+    .markdown-content li {{ margin: 4px 0; }}
+    .markdown-content blockquote {{
+      margin: 18px 0;
+      padding: 10px 14px;
+      border-left: 4px solid #93c5fd;
+      border-radius: 8px;
+      background: #eff6ff;
+      color: #475569;
+    }}
+    .markdown-content a {{
+      color: #2563eb;
+      text-decoration: none;
+    }}
+    .markdown-content a:hover {{
+      text-decoration: underline;
+    }}
+    .markdown-content img {{
+      display: block;
+      max-width: 100%;
+      height: auto;
+      margin: 18px auto;
+      border-radius: 10px;
+      box-shadow: 0 10px 24px rgba(15, 23, 42, 0.08);
+    }}
+    .markdown-content table {{
+      width: 100%;
+      margin: 18px 0;
+      border-collapse: collapse;
+      font-size: 14px;
+    }}
+    .markdown-content th,
+    .markdown-content td {{
+      padding: 10px 12px;
+      border: 1px solid #dbe3ef;
+      text-align: left;
+      vertical-align: top;
+    }}
+    .markdown-content th {{
+      background: #f1f5f9;
+      color: #0f172a;
+      font-weight: 700;
+    }}
+    .markdown-content tr:nth-child(even) td {{ background: #fafcff; }}
+    .markdown-content code {{
+      padding: 2px 5px;
+      border-radius: 5px;
+      background: #f1f5f9;
+      color: #0f172a;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.92em;
+    }}
+    .markdown-content pre {{
+      overflow-x: auto;
+      margin: 18px 0;
+      padding: 14px 16px;
+      border-radius: 10px;
+      background: #0f172a;
+      color: #e2e8f0;
+      line-height: 1.7;
+    }}
+    .markdown-content pre code {{
+      padding: 0;
+      background: transparent;
+      color: inherit;
+    }}
+    @media (max-width: 760px) {{
+      main {{
+        width: calc(100% - 28px);
+        padding: 18px 0 40px;
+      }}
+      header {{
+        padding: 18px 18px 14px;
+      }}
+      h1 {{
+        font-size: 18px;
+      }}
+      .doc-body {{
+        padding: 18px;
+      }}
+      .markdown-content {{
+        min-height: 320px;
+        font-size: 13px;
+        line-height: 1.75;
+      }}
+      .markdown-content h1 {{ font-size: 18px; }}
+      .markdown-content h2 {{ font-size: 16.5px; }}
+      .markdown-content h3 {{ font-size: 15px; }}
+      .markdown-content table {{ display: block; overflow-x: auto; }}
+    }}
+  </style>
+</head>
+<body>
+  <main>
+    <article>
+      <header>
+        <h1>{safe_title}</h1>
+        <div class="doc-meta">知识库原文</div>
+      </header>
+      <section class="doc-body">
+        <div class="markdown-content">{safe_content}</div>
+      </section>
+    </article>
+  </main>
+</body>
+</html>"""
+    )
+
+
+def sanitize_public_html(value: str) -> str:
+    cleaned = re.sub(r"<\s*(script|style)[^>]*>[\s\S]*?<\s*/\s*\1\s*>", "", value or "", flags=re.I)
+    cleaned = re.sub(r"\s+on[a-zA-Z]+\s*=\s*(['\"]).*?\1", "", cleaned)
+    cleaned = re.sub(r"\s+href\s*=\s*(['\"])\s*javascript:[\s\S]*?\1", "", cleaned, flags=re.I)
+    return cleaned
 
 
 @router.get("/images/preview")
@@ -342,6 +556,172 @@ async def get_kb_documents(
     )
 
 
+# ── 常见问题知识 ────────────────────────────────────────
+
+@router.get("/bases/{kb_id}/faqs", response_model=FaqKnowledgeListResponse)
+async def get_kb_faqs(
+    kb_id: int,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 10,
+    keyword: Annotated[str, Query(max_length=200)] = "",
+    user: dict = Depends(get_current_user),
+):
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+
+    faqs, total = await list_kb_faqs(kb_id, page=page, page_size=page_size, keyword=keyword)
+    return FaqKnowledgeListResponse(
+        faqs=faqs,
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.post("/bases/{kb_id}/faqs", response_model=FaqKnowledgeResponse)
+async def create_faq_knowledge(
+    kb_id: int,
+    body: FaqKnowledgePayload,
+    user: dict = Depends(require_admin),
+):
+    try:
+        return await create_kb_faq(
+            kb_id,
+            body.title,
+            body.answer,
+            body.similar_questions,
+        )
+    except ValueError as exc:
+        detail = str(exc)
+        raise HTTPException(
+            status_code=404 if detail == "知识库不存在" else 400,
+            detail=detail,
+        ) from exc
+
+
+@router.put("/bases/{kb_id}/faqs/{faq_id}", response_model=FaqKnowledgeResponse)
+async def update_faq_knowledge(
+    kb_id: int,
+    faq_id: int,
+    body: FaqKnowledgePayload,
+    user: dict = Depends(require_admin),
+):
+    try:
+        faq = await update_kb_faq(
+            kb_id,
+            faq_id,
+            body.title,
+            body.answer,
+            body.similar_questions,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not faq:
+        raise HTTPException(status_code=404, detail="常见问题不存在")
+    return faq
+
+
+@router.delete("/bases/{kb_id}/faqs/{faq_id}")
+async def delete_faq_knowledge(
+    kb_id: int,
+    faq_id: int,
+    user: dict = Depends(require_admin),
+):
+    deleted = await delete_kb_faq(kb_id, faq_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="常见问题不存在")
+    return {"detail": "deleted"}
+
+
+@router.get("/bases/{kb_id}/faqs/import-template")
+async def download_faq_import_template(
+    kb_id: int,
+    user: dict = Depends(require_admin),
+):
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["标题", "答案", "相似问"])
+    writer.writerow([
+        "如何重置密码？",
+        "<p>进入登录页点击忘记密码，按提示完成身份验证后重置。</p>",
+        "忘记密码怎么办；密码重置流程",
+    ])
+    content = "\ufeff" + output.getvalue()
+    filename = "faq_import_template.csv"
+    return StreamingResponse(
+        iter([content.encode("utf-8")]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/bases/{kb_id}/faqs/import", response_model=FaqKnowledgeImportResponse)
+async def import_faq_knowledge(
+    kb_id: int,
+    file: UploadFile = File(...),
+    user: dict = Depends(require_admin),
+):
+    filename = file.filename or ""
+    if not filename.lower().endswith(".csv"):
+        raise HTTPException(status_code=400, detail="仅支持使用模板 CSV 文件导入")
+
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+
+    content = await file.read()
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=400, detail="CSV 文件需使用 UTF-8 编码") from exc
+
+    reader = csv.DictReader(io.StringIO(text))
+    required_headers = {"标题", "答案", "相似问"}
+    headers = set(reader.fieldnames or [])
+    if not required_headers.issubset(headers):
+        raise HTTPException(status_code=400, detail="模板表头必须包含：标题、答案、相似问")
+
+    imported = 0
+    failed = 0
+    errors: list[str] = []
+    total = 0
+    for row_number, row in enumerate(reader, start=2):
+        total += 1
+        title = str(row.get("标题") or "").strip()
+        answer = str(row.get("答案") or "").strip()
+        similar_text = str(row.get("相似问") or "").strip()
+        similar_questions = [
+            item.strip()
+            for item in similar_text.replace("\n", "；").replace("|", "；").split("；")
+            if item.strip()
+        ]
+        if not title or not answer:
+            failed += 1
+            errors.append(f"第 {row_number} 行：标题和答案不能为空")
+            continue
+        try:
+            await create_kb_faq(kb_id, title, answer, similar_questions)
+            imported += 1
+        except Exception as exc:
+            failed += 1
+            errors.append(f"第 {row_number} 行：{exc}")
+
+    return FaqKnowledgeImportResponse(
+        total=total,
+        imported=imported,
+        failed=failed,
+        errors=errors[:20],
+    )
+
+
 @router.post(
     "/bases/{kb_id}/documents/{doc_id}/parse",
     response_model=DocumentResponse,
@@ -475,6 +855,81 @@ async def preview_document(
         filename=doc.filename,
         media_type=get_preview_media_type(doc.filename),
         content_disposition_type="inline",
+    )
+
+
+@router.get("/public/documents/{doc_id}/original")
+async def public_document_original(doc_id: int):
+    async with async_session() as session:
+        doc = await session.get(Document, doc_id)
+        if not doc:
+            raise HTTPException(status_code=404, detail="文档不存在")
+
+    if is_direct_text_file(doc.filename):
+        if doc.minio_object_name:
+            content = await asyncio.to_thread(download_object_bytes, doc.minio_object_name)
+        else:
+            if not os.path.exists(doc.file_path):
+                raise HTTPException(status_code=404, detail="文件未找到")
+            content = await asyncio.to_thread(Path(doc.file_path).read_bytes)
+        return render_public_text_document(doc.filename, decode_text_content(content))
+
+    if doc.minio_url:
+        return RedirectResponse(url=doc.minio_url)
+
+    if not os.path.exists(doc.file_path):
+        raise HTTPException(status_code=404, detail="文件未找到")
+
+    return FileResponse(
+        doc.file_path,
+        filename=doc.filename,
+        media_type=get_preview_media_type(doc.filename),
+        content_disposition_type="inline",
+    )
+
+
+@router.get("/public/faqs/{faq_id}", response_class=HTMLResponse)
+async def public_faq_original(faq_id: int):
+    async with async_session() as session:
+        faq = await session.get(KnowledgeFaq, faq_id)
+        if not faq:
+            raise HTTPException(status_code=404, detail="常见问题不存在")
+
+    safe_title = html.escape(faq.title)
+    safe_answer = sanitize_public_html(faq.answer)
+    similar_items = "".join(f"<li>{html.escape(item)}</li>" for item in (faq.similar_questions or []))
+    similar_html = f"<section><h2>相似问</h2><ul>{similar_items}</ul></section>" if similar_items else ""
+    return HTMLResponse(
+        f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{safe_title}</title>
+  <style>
+    body {{ margin: 0; background: #f6f8fb; color: #1f2937; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }}
+    main {{ max-width: 880px; margin: 0 auto; padding: 32px 18px 56px; }}
+    article {{ border: 1px solid #e5e7eb; border-radius: 8px; background: #fff; padding: 28px; box-shadow: 0 10px 28px rgba(15, 23, 42, 0.06); }}
+    h1 {{ margin: 0 0 18px; font-size: 28px; line-height: 1.35; }}
+    h2 {{ margin: 24px 0 12px; font-size: 17px; }}
+    .answer {{ line-height: 1.8; font-size: 15px; }}
+    .hint {{ margin-top: 24px; color: #64748b; font-size: 13px; }}
+  </style>
+</head>
+<body>
+  <main>
+    <article>
+      <h1>{safe_title}</h1>
+      {similar_html}
+      <section>
+        <h2>答案</h2>
+        <div class="answer">{safe_answer}</div>
+      </section>
+      <div class="hint">该页面由知识库常见问题原文生成，可用于核对机器人回答依据。</div>
+    </article>
+  </main>
+</body>
+</html>"""
     )
 
 

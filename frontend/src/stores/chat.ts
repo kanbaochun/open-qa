@@ -256,6 +256,8 @@ export const useChatStore = defineStore("chat", () => {
         history,
         5,
         cbs,
+        selectedRobot.value.id,
+        selectedRobot.value.name,
       );
     } catch (err) {
       isStreaming.value = false;

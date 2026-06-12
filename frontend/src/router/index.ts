@@ -30,9 +30,21 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAdmin: true },
   },
   {
+    path: "/sensitive-words",
+    name: "sensitive-words",
+    component: () => import("@/views/SensitiveWordView.vue"),
+    meta: { requiresAdmin: true },
+  },
+  {
     path: "/data",
     name: "data",
     component: () => import("@/views/DataView.vue"),
+    meta: { requiresAdmin: true },
+  },
+  {
+    path: "/quality-data",
+    name: "quality-data",
+    component: () => import("@/views/QualityDataView.vue"),
     meta: { requiresAdmin: true },
   },
   {

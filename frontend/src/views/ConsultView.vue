@@ -1,0 +1,973 @@
+<template>
+  <div class="robot-consult-page">
+    <aside class="consult-sidebar">
+      <div class="robot-brand">
+        <div class="robot-logo">
+          <img v-if="pageConfig.brand.logoUrl" :src="pageConfig.brand.logoUrl" alt="品牌 Logo" />
+          <div v-else-if="!pageConfig.brand.logoText" class="robot-face"><span /></div>
+          <span v-else class="logo-text">{{ pageConfig.brand.logoText }}</span>
+        </div>
+        <div class="robot-title">
+          <strong>{{ pageConfig.brand.name }}</strong>
+          <span>{{ pageConfig.brand.subtitle }}</span>
+        </div>
+        <el-icon class="side-fold"><Fold /></el-icon>
+      </div>
+
+      <button class="new-chat" type="button" @click="startNewConversation">
+        <el-icon><ChatDotRound /></el-icon>
+        开启新对话
+      </button>
+
+      <section class="side-section hot-section">
+        <div class="side-section-title">
+          <span><el-icon><Search /></el-icon>热门问题</span>
+          <button type="button" @click="rotateQuestions">换一批</button>
+        </div>
+        <button
+          v-for="(question, index) in sidebarQuestions"
+          :key="`${question}-${index}`"
+          class="hot-question"
+          type="button"
+          @click="sendQuestion(question)"
+        >
+          <span class="hot-index" :class="{ muted: index > 2 }">{{ index + 1 }}</span>
+          <span class="hot-text">{{ question }}</span>
+          <span v-if="index < 6" class="recommend">荐</span>
+        </button>
+      </section>
+
+      <section class="side-section history-section">
+        <button class="history-title" type="button" @click="historyOpen = !historyOpen">
+          <span><el-icon><Clock /></el-icon>历史对话</span>
+          <el-icon :class="{ rotate: historyOpen }"><ArrowDown /></el-icon>
+        </button>
+        <div v-if="historyOpen" class="history-list">
+          <button
+            v-for="item in conversations"
+            :key="item.id"
+            class="history-item"
+            type="button"
+            :class="{ active: item.id === activeConversationId }"
+            @click="selectConversation(item.id)"
+          >
+            {{ item.title }}
+          </button>
+          <div v-if="!conversations.length" class="history-empty">暂无历史对话</div>
+        </div>
+      </section>
+    </aside>
+
+    <main class="consult-main">
+      <header class="top-user">
+        <div class="visitor-avatar">游</div>
+        <span>游客</span>
+      </header>
+
+      <div ref="scrollRef" class="consult-scroll" @scroll="handleScroll">
+        <section v-if="!messages.length && !streaming" class="home-view">
+          <div class="welcome-panel">
+            <div class="hero-row">
+              <div class="hero-robot">
+                <img v-if="pageConfig.welcome.imageUrl" :src="pageConfig.welcome.imageUrl" alt="欢迎语形象" />
+                <template v-else>
+                  <div class="robot-head"><span class="eye left" /><span class="eye right" /></div>
+                  <div class="robot-body" />
+                </template>
+              </div>
+              <div class="hero-copy">
+                <span class="hero-kicker">{{ assistantDisplayName }}</span>
+                <h1>{{ pageConfig.welcome.titlePrefix }}<span>{{ pageConfig.welcome.highlight }}</span></h1>
+                <p>{{ pageConfig.welcome.description }}</p>
+              </div>
+            </div>
+
+            <div class="home-cards">
+              <section class="content-card question-card">
+                <div class="card-title">
+                  <strong>常见问题</strong>
+                  <button type="button" @click="rotateQuestions">换一批</button>
+                </div>
+                <button
+                  v-for="(question, index) in mainQuestions"
+                  :key="`${question}-${index}`"
+                  class="main-question"
+                  type="button"
+                  @click="sendQuestion(question)"
+                >
+                  <span :class="{ muted: index > 2 }">{{ index + 1 }}</span>
+                  <b>{{ question }}</b>
+                </button>
+              </section>
+
+              <section class="content-card tools-card">
+                <div class="card-title"><strong>常用工具</strong></div>
+                <div class="tool-grid">
+                  <button
+                    v-for="tool in visibleTools"
+                    :key="tool.title"
+                    class="tool-card"
+                    :class="tool.tone"
+                    type="button"
+                    @click="sendQuestion(tool.prompt)"
+                  >
+                    <span class="tool-icon">
+                      <img v-if="tool.iconUrl" :src="tool.iconUrl" :alt="tool.title" />
+                      <template v-else>{{ tool.icon }}</template>
+                    </span>
+                    <span>{{ tool.title }}</span>
+                  </button>
+                </div>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <section v-else class="chat-view">
+          <article
+            v-for="message in renderedMessages"
+            :key="message.id"
+            class="message-row"
+            :class="message.role"
+          >
+            <div class="message-wrap">
+              <template v-if="message.role === 'assistant'">
+                <div class="message-bubble markdown-body assistant-card">
+                  <div class="assistant-status" :class="`stage-${getAssistantStage(message)}`">
+                    <span class="status-orb" />
+                    <span class="status-label">
+                      {{ getAssistantStageLabel(message) }}
+                    </span>
+                  </div>
+                  <div v-if="message.sources?.length" class="message-sources">
+                    <button
+                      class="message-sources-toggle"
+                      type="button"
+                      @click="toggleSources(message.messageId)"
+                    >
+                      <span>
+                        检索资料
+                        <em>{{ message.sources.length }} 条</em>
+                      </span>
+                      <el-icon :class="{ open: isSourcesOpen(message) }"><ArrowDown /></el-icon>
+                    </button>
+                    <div v-show="isSourcesOpen(message)" class="message-sources-list">
+                      <a
+                        v-for="(source, index) in message.sources"
+                        :key="source.url"
+                        class="source-reference"
+                        :href="source.url"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <span class="source-name">{{ index + 1 }}. {{ source.title }}</span>
+                      </a>
+                    </div>
+                  </div>
+                  <div
+                    v-if="message.content"
+                    class="assistant-answer"
+                    v-html="renderMarkdown(message.content)"
+                  >
+                  </div>
+                  <div v-if="message.messageId !== 'streaming'" class="assistant-actions">
+                    <button
+                      type="button"
+                      class="assistant-action-btn"
+                      :class="{ active: message.feedbackType === 'like' }"
+                      @click="submitFeedback(message, 'like')"
+                    >
+                      <svg class="thumb-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M7.4 10.2v9.1H4.7c-.9 0-1.6-.7-1.6-1.6v-5.9c0-.9.7-1.6 1.6-1.6h2.7Z" />
+                        <path d="M9.2 19.3h7.2c1 0 1.8-.6 2.1-1.6l1.5-5.1c.4-1.3-.6-2.6-2-2.6h-4.3l.7-3.2c.2-.8-.2-1.6-.9-2l-.4-.2-4.7 5.5v8.2c.2.6.3 1 .8 1Z" />
+                      </svg>
+                      <span>点赞</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="assistant-action-btn"
+                      :class="{ active: message.feedbackType === 'dislike' }"
+                      @click="submitFeedback(message, 'dislike')"
+                    >
+                      <svg class="thumb-icon thumb-down" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M7.4 10.2v9.1H4.7c-.9 0-1.6-.7-1.6-1.6v-5.9c0-.9.7-1.6 1.6-1.6h2.7Z" />
+                        <path d="M9.2 19.3h7.2c1 0 1.8-.6 2.1-1.6l1.5-5.1c.4-1.3-.6-2.6-2-2.6h-4.3l.7-3.2c.2-.8-.2-1.6-.9-2l-.4-.2-4.7 5.5v8.2c.2.6.3 1 .8 1Z" />
+                      </svg>
+                      <span>点踩</span>
+                    </button>
+                    <button type="button" class="assistant-action-btn" @click="copyAnswer(message)">
+                      <el-icon><CopyDocument /></el-icon>
+                      <span>复制</span>
+                    </button>
+                  </div>
+                </div>
+              </template>
+              <div v-else class="message-bubble user-bubble">{{ message.content }}</div>
+            </div>
+          </article>
+        </section>
+      </div>
+
+      <footer class="consult-composer">
+        <div class="input-box">
+          <textarea
+            v-model="inputValue"
+            :placeholder="activePlaceholder"
+            @keydown.enter.exact.prevent="handleSend"
+          />
+          <button
+            class="voice-button"
+            :class="{ listening: voiceListening }"
+            type="button"
+            :title="voiceListening ? '停止语音输入' : '语音输入'"
+            @click="toggleVoiceInput"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 14.7c1.9 0 3.4-1.5 3.4-3.4V6.4C15.4 4.5 13.9 3 12 3S8.6 4.5 8.6 6.4v4.9c0 1.9 1.5 3.4 3.4 3.4Z" />
+              <path d="M6.2 10.8c0 3.2 2.6 5.8 5.8 5.8s5.8-2.6 5.8-5.8" />
+              <path d="M12 16.6V21" />
+              <path d="M8.8 21h6.4" />
+            </svg>
+          </button>
+          <button
+            v-if="streaming"
+            class="send-button stop-button"
+            type="button"
+            @click="stopGenerating"
+          >
+            <span class="stop-icon" />
+          </button>
+          <button v-else class="send-button" type="button" :disabled="!inputValue.trim()" @click="handleSend">
+            <el-icon><Promotion /></el-icon>
+          </button>
+        </div>
+        <div v-if="errorText" class="error-text">{{ errorText }}</div>
+        <div class="ai-footer">{{ pageConfig.footerText }}</div>
+      </footer>
+    </main>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { useRoute } from "vue-router";
+import { Marked } from "marked";
+import DOMPurify from "dompurify";
+import {
+  ArrowDown,
+  ChatDotRound,
+  Clock,
+  CopyDocument,
+  Fold,
+  Promotion,
+  Search,
+} from "@element-plus/icons-vue";
+import { ElMessage } from "element-plus";
+import { streamPublicChat, type ChatHistoryMessage } from "@/api/chat";
+import {
+  defaultConsultPageConfig,
+  getConsultPageConfig,
+  type ConsultPageConfig,
+} from "@/api/consultPage";
+import { getKnowledgeImagePreviewUrl } from "@/api/knowledge";
+import { submitQualityFeedback, type QualityFeedbackType } from "@/api/quality";
+import "@/styles/consult.css";
+
+type ConsultMessage = {
+  id: number;
+  messageId: string;
+  role: "user" | "assistant";
+  content: string;
+  sources?: SourceLink[];
+  feedbackType?: QualityFeedbackType;
+};
+
+type SourceLink = {
+  title: string;
+  url: string;
+};
+
+type Conversation = {
+  id: number;
+  serviceId: string;
+  title: string;
+  messages: ConsultMessage[];
+  updatedAt: string;
+};
+
+const STORAGE_KEY = "openqa.consult.conversations";
+const GUEST_ID_KEY = "openqa.consult.guestId";
+const DEFAULT_DOCUMENT_TITLE = "智能问答后台管理";
+const DEFAULT_FAVICON_HREF = "/favicon.svg";
+const marked = new Marked();
+const route = useRoute();
+
+const scrollRef = ref<HTMLElement | null>(null);
+const inputValue = ref("");
+const streaming = ref(false);
+const streamingContent = ref("");
+const streamingThinking = ref("");
+const streamingSources = ref<SourceLink[]>([]);
+const voiceListening = ref(false);
+const voiceSupported = ref(false);
+const voiceBaseText = ref("");
+const voiceRecognition = ref<SpeechRecognitionLike | null>(null);
+const activeAbortController = ref<AbortController | null>(null);
+const activeAssistantMessageId = ref("");
+const stopRequested = ref(false);
+const openedSourceMessages = ref(new Set<string>());
+const errorText = ref("");
+const questionPage = ref(0);
+const historyOpen = ref(true);
+const activeMode = ref("platform");
+const activeConversationId = ref<number | null>(null);
+const shouldStickToBottom = ref(true);
+const conversations = ref<Conversation[]>([]);
+const messages = ref<ConsultMessage[]>([]);
+const pageConfig = ref<ConsultPageConfig>(structuredClone(defaultConsultPageConfig));
+const currentUser = getCurrentUserContext();
+type AnswerStage = "retrieving" | "thinking" | "generating" | "completed";
+type SpeechRecognitionResultLike = {
+  isFinal: boolean;
+  0?: { transcript?: string };
+};
+
+type SpeechRecognitionEventLike = {
+  resultIndex: number;
+  results: {
+    length: number;
+    [index: number]: SpeechRecognitionResultLike;
+  };
+};
+
+type SpeechRecognitionLike = {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+};
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
+
+const modes = computed(() => {
+  return Array.isArray(pageConfig.value.modes) ? pageConfig.value.modes : defaultConsultPageConfig.modes;
+});
+
+const questions = computed(() => {
+  return Array.isArray(pageConfig.value.questions) ? pageConfig.value.questions : defaultConsultPageConfig.questions;
+});
+
+const visibleTools = computed(() => {
+  return Array.isArray(pageConfig.value.tools) ? pageConfig.value.tools : defaultConsultPageConfig.tools;
+});
+
+const assistantDisplayName = computed(() => {
+  return pageConfig.value.brand.assistantName || pageConfig.value.brand.name || defaultConsultPageConfig.brand.assistantName;
+});
+
+const activePlaceholder = computed(() => {
+  return modes.value.find((mode) => mode.value === activeMode.value)?.placeholder || modes.value[0]?.placeholder || "";
+});
+
+const sidebarQuestions = computed(() => {
+  const items = questions.value;
+  if (!items.length) return [];
+  const start = (questionPage.value * 5) % items.length;
+  return [...items, ...items].slice(start, start + Math.min(8, items.length));
+});
+
+const mainQuestions = computed(() => sidebarQuestions.value.slice(0, 5));
+
+const renderedMessages = computed(() => {
+  const items = [...messages.value];
+  if (streaming.value) {
+    items.push({
+      id: 0,
+      messageId: "streaming",
+      role: "assistant",
+      content: streamingContent.value,
+      sources: [...streamingSources.value],
+    });
+  }
+  return items;
+});
+
+onMounted(() => {
+  voiceSupported.value = Boolean(getSpeechRecognitionConstructor());
+  loadConversations();
+  loadPageConfig();
+});
+
+onUnmounted(() => {
+  stopVoiceInput();
+  activeAbortController.value?.abort();
+  setBrowserBrand(DEFAULT_DOCUMENT_TITLE, DEFAULT_FAVICON_HREF);
+});
+
+watch(
+  () => route.fullPath,
+  () => {
+    loadPageConfig();
+  },
+);
+
+function getRouteRobotId() {
+  const paramRobotId = route.params.robotId;
+  const pathRobotId = Array.isArray(paramRobotId) ? paramRobotId[0] : paramRobotId;
+  const queryRobotId = route.query.robotId;
+  const searchRobotId = Array.isArray(queryRobotId) ? queryRobotId[0] : queryRobotId;
+  return (pathRobotId || searchRobotId || "").trim();
+}
+
+async function loadPageConfig() {
+  try {
+    pageConfig.value = await getConsultPageConfig(getRouteRobotId());
+    if (!pageConfig.value.modes.some((mode) => mode.value === activeMode.value)) {
+      activeMode.value = pageConfig.value.modes[0]?.value || "platform";
+    }
+  } catch {
+    pageConfig.value = structuredClone(defaultConsultPageConfig);
+  }
+  applyRobotBrowserBrand(pageConfig.value);
+}
+
+function applyRobotBrowserBrand(config: ConsultPageConfig) {
+  const title =
+    config.name?.trim() ||
+    config.brand.name?.trim() ||
+    config.brand.assistantName?.trim() ||
+    defaultConsultPageConfig.name;
+  setBrowserBrand(title, config.brand.logoUrl?.trim() || DEFAULT_FAVICON_HREF);
+}
+
+function setBrowserBrand(title: string, faviconHref: string) {
+  document.title = title || DEFAULT_DOCUMENT_TITLE;
+  let favicon = document.querySelector<HTMLLinkElement>("link[rel~='icon']");
+  if (!favicon) {
+    favicon = document.createElement("link");
+    favicon.rel = "icon";
+    document.head.appendChild(favicon);
+  }
+  favicon.href = faviconHref || DEFAULT_FAVICON_HREF;
+  if (favicon.href.endsWith(".svg")) {
+    favicon.type = "image/svg+xml";
+  } else {
+    favicon.removeAttribute("type");
+  }
+}
+
+function loadConversations() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    const items = raw ? JSON.parse(raw) : [];
+    conversations.value = Array.isArray(items)
+      ? items.map((item) => ({
+        ...item,
+        serviceId: item.serviceId || createServiceId(),
+        messages: Array.isArray(item.messages)
+          ? item.messages.map((message: ConsultMessage) => ({
+            ...message,
+            messageId: message.messageId || createMessageId(message.role),
+            sources: Array.isArray(message.sources) ? message.sources : [],
+            feedbackType: message.feedbackType,
+          }))
+          : [],
+      }))
+      : [];
+  } catch {
+    conversations.value = [];
+  }
+}
+
+function saveConversations() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(conversations.value));
+}
+
+function syncConversation() {
+  if (activeConversationId.value === null) return;
+  const target = conversations.value.find((item) => item.id === activeConversationId.value);
+  if (!target) return;
+  target.messages = [...messages.value];
+  target.updatedAt = new Date().toISOString();
+  saveConversations();
+}
+
+function ensureConversation(title: string) {
+  if (activeConversationId.value !== null) return;
+  const now = new Date().toISOString();
+  const next: Conversation = {
+    id: Date.now(),
+    serviceId: createServiceId(),
+    title: title.length > 18 ? `${title.slice(0, 18)}...` : title,
+    messages: [],
+    updatedAt: now,
+  };
+  conversations.value.unshift(next);
+  activeConversationId.value = next.id;
+  saveConversations();
+}
+
+function startNewConversation() {
+  activeConversationId.value = null;
+  messages.value = [];
+  streamingContent.value = "";
+  streamingThinking.value = "";
+  streamingSources.value = [];
+  activeAbortController.value?.abort();
+  activeAbortController.value = null;
+  activeAssistantMessageId.value = "";
+  stopRequested.value = false;
+  openedSourceMessages.value = new Set();
+  errorText.value = "";
+  inputValue.value = "";
+}
+
+function selectConversation(id: number) {
+  const target = conversations.value.find((item) => item.id === id);
+  if (!target) return;
+  activeConversationId.value = id;
+  messages.value = [...target.messages];
+  errorText.value = "";
+  streamingContent.value = "";
+  streamingThinking.value = "";
+  streamingSources.value = [];
+  activeAbortController.value?.abort();
+  activeAbortController.value = null;
+  activeAssistantMessageId.value = "";
+  stopRequested.value = false;
+  openedSourceMessages.value = new Set();
+  shouldStickToBottom.value = false;
+}
+
+function rotateQuestions() {
+  questionPage.value += 1;
+}
+
+function getSpeechRecognitionConstructor(): SpeechRecognitionConstructor | null {
+  const speechWindow = window as Window & {
+    SpeechRecognition?: SpeechRecognitionConstructor;
+    webkitSpeechRecognition?: SpeechRecognitionConstructor;
+  };
+  return speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition || null;
+}
+
+function toggleVoiceInput() {
+  if (voiceListening.value) {
+    stopVoiceInput();
+  } else {
+    startVoiceInput();
+  }
+}
+
+function startVoiceInput() {
+  const Recognition = getSpeechRecognitionConstructor();
+  if (!Recognition) {
+    ElMessage.warning("当前浏览器暂不支持语音输入");
+    return;
+  }
+
+  stopVoiceInput();
+  const recognition = new Recognition();
+  voiceBaseText.value = inputValue.value.trim();
+  recognition.lang = "zh-CN";
+  recognition.continuous = true;
+  recognition.interimResults = true;
+  recognition.onresult = (event) => {
+    if (voiceRecognition.value !== recognition) return;
+
+    let finalText = "";
+    let interimText = "";
+    for (let i = 0; i < event.results.length; i += 1) {
+      const result = event.results[i];
+      const transcript = result?.[0]?.transcript || "";
+      if (result?.isFinal) {
+        finalText += transcript;
+      } else if (i >= event.resultIndex) {
+        interimText += transcript;
+      }
+    }
+    inputValue.value = [voiceBaseText.value, finalText, interimText]
+      .filter((item) => item.trim())
+      .join(voiceBaseText.value ? "\n" : "");
+  };
+  recognition.onerror = (event) => {
+    if (voiceRecognition.value !== recognition) return;
+
+    voiceListening.value = false;
+    voiceRecognition.value = null;
+    voiceBaseText.value = "";
+    if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+      ElMessage.warning("请允许浏览器使用麦克风后再试");
+    } else if (event.error !== "aborted" && event.error !== "no-speech") {
+      ElMessage.warning("语音输入暂时不可用");
+    }
+  };
+  recognition.onend = () => {
+    if (voiceRecognition.value !== recognition) return;
+
+    voiceListening.value = false;
+    voiceRecognition.value = null;
+    voiceBaseText.value = "";
+  };
+
+  try {
+    voiceRecognition.value = recognition;
+    recognition.start();
+    voiceListening.value = true;
+  } catch {
+    voiceRecognition.value = null;
+    voiceListening.value = false;
+    ElMessage.warning("语音输入启动失败");
+  }
+}
+
+function stopVoiceInput() {
+  if (!voiceRecognition.value) {
+    voiceListening.value = false;
+    return;
+  }
+  const recognition = voiceRecognition.value;
+  voiceRecognition.value = null;
+  voiceListening.value = false;
+  voiceBaseText.value = "";
+  try {
+    recognition.stop();
+  } catch {
+    // ignore browser recognition state races
+  }
+}
+
+async function sendQuestion(question: string) {
+  inputValue.value = question;
+  await handleSend();
+}
+
+function buildHistory(): ChatHistoryMessage[] {
+  return messages.value
+    .filter((item) => item.role === "user" || item.role === "assistant")
+    .map((item) => ({
+      role: item.role,
+      content: item.content,
+    }));
+}
+
+async function handleSend() {
+  const content = inputValue.value.trim();
+  if (!content || streaming.value) return;
+
+  stopVoiceInput();
+  ensureConversation(content);
+  const history = buildHistory();
+  const userMessageId = createMessageId("user");
+  const assistantMessageId = createMessageId("assistant");
+  messages.value.push({
+    id: Date.now(),
+    messageId: userMessageId,
+    role: "user",
+    content,
+  });
+  inputValue.value = "";
+  streaming.value = true;
+  streamingContent.value = "";
+  streamingThinking.value = "";
+  streamingSources.value = [];
+  activeAbortController.value = new AbortController();
+  activeAssistantMessageId.value = assistantMessageId;
+  stopRequested.value = false;
+  openedSourceMessages.value = new Set();
+  errorText.value = "";
+  shouldStickToBottom.value = true;
+  syncConversation();
+  scrollToBottom();
+
+  await streamPublicChat(content, pageConfig.value.knowledgeBaseIds || [], history, 5, {
+    onToken: (chunk) => {
+      streamingContent.value += chunk;
+    },
+    onThinking: (event) => {
+      streamingThinking.value += event.content;
+    },
+    onToolResult: (event) => {
+      streamingSources.value = mergeSources(
+        streamingSources.value,
+        parseSourceLinks(event.content),
+      );
+    },
+    onDone: (fullText) => {
+      messages.value.push({
+        id: Date.now() + 1,
+        messageId: assistantMessageId,
+        role: "assistant",
+        content: fullText || streamingContent.value,
+        sources: [...streamingSources.value],
+      });
+      streaming.value = false;
+      streamingContent.value = "";
+      streamingThinking.value = "";
+      streamingSources.value = [];
+      activeAbortController.value = null;
+      activeAssistantMessageId.value = "";
+      stopRequested.value = false;
+      openedSourceMessages.value = new Set();
+      syncConversation();
+    },
+    onError: (err) => {
+      if (err.name === "AbortError") {
+        if (stopRequested.value) {
+          finalizeStoppedAnswer();
+        } else {
+          resetStreamingState();
+        }
+        return;
+      }
+      resetStreamingState();
+      errorText.value = err.message || "咨询服务暂时不可用";
+    },
+  }, {
+    userId: currentUser.userId,
+    userType: currentUser.userType,
+    serviceId: getActiveServiceId(),
+    userMessageId,
+    assistantMessageId,
+    robotId: pageConfig.value.id || getRouteRobotId() || "default",
+    robotName: pageConfig.value.name || pageConfig.value.brand.name || "",
+    signal: activeAbortController.value.signal,
+  });
+}
+
+function stopGenerating() {
+  if (!streaming.value) return;
+  stopRequested.value = true;
+  activeAbortController.value?.abort();
+}
+
+function resetStreamingState() {
+  streaming.value = false;
+  streamingContent.value = "";
+  streamingThinking.value = "";
+  streamingSources.value = [];
+  activeAbortController.value = null;
+  activeAssistantMessageId.value = "";
+  stopRequested.value = false;
+  openedSourceMessages.value = new Set();
+}
+
+function finalizeStoppedAnswer() {
+  const content = streamingContent.value.trim() || "回答已停止。";
+  messages.value.push({
+    id: Date.now() + 1,
+    messageId: activeAssistantMessageId.value || createMessageId("assistant"),
+    role: "assistant",
+    content,
+    sources: [...streamingSources.value],
+  });
+  resetStreamingState();
+  syncConversation();
+}
+
+function getCurrentUserContext() {
+  const params = new URLSearchParams(window.location.search);
+  const businessId =
+    params.get("businessId") ||
+    params.get("business_id") ||
+    params.get("userId") ||
+    params.get("user_id") ||
+    "";
+  if (businessId.trim()) {
+    return {
+      userId: businessId.trim(),
+      userType: "formal" as const,
+    };
+  }
+
+  let guestId = localStorage.getItem(GUEST_ID_KEY);
+  if (!guestId) {
+    guestId = `guest_${crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36)}`;
+    localStorage.setItem(GUEST_ID_KEY, guestId);
+  }
+  return {
+    userId: guestId,
+    userType: "guest" as const,
+  };
+}
+
+function createServiceId() {
+  return `svc_${crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36)}`;
+}
+
+function createMessageId(role: "user" | "assistant") {
+  return `msg_${role}_${crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`}`;
+}
+
+function getActiveServiceId() {
+  const target = conversations.value.find((item) => item.id === activeConversationId.value);
+  return target?.serviceId || createServiceId();
+}
+
+function renderMarkdown(content: string) {
+  const raw = marked.parse(rewriteAnswerImageUrls(content || "")) as string;
+  const sanitized = DOMPurify.sanitize(raw, {
+    ADD_ATTR: ["target", "rel", "loading"],
+  });
+  const wrapper = document.createElement("div");
+  wrapper.innerHTML = sanitized;
+  wrapper.querySelectorAll("a[href]").forEach((link) => {
+    link.setAttribute("target", "_blank");
+    link.setAttribute("rel", "noopener noreferrer");
+  });
+  wrapper.querySelectorAll("img").forEach((image) => {
+    image.setAttribute("loading", "lazy");
+  });
+  return wrapper.innerHTML;
+}
+
+function rewriteAnswerImageUrls(content: string): string {
+  return content.replace(
+    /!\[([^\]]*)\]\((https?:\/\/web-sucai-smart-minio\.test\.cai-inc\.com\/open-qa\/[^)\s]+)\)/g,
+    (_match, alt: string, url: string) => `![${alt}](${getKnowledgeImagePreviewUrl(url)})`,
+  );
+}
+
+function parseSourceLinks(content: string): SourceLink[] {
+  try {
+    const parsed = JSON.parse(content);
+    const items = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.results) ? parsed.results : [];
+    return items
+      .map((item: Record<string, unknown>) => {
+        const url = typeof item.sourceUrl === "string" ? item.sourceUrl : "";
+        if (!url) return null;
+        return {
+          title: typeof item.fileName === "string" ? item.fileName : "知识库原文",
+          url,
+        };
+      })
+      .filter(Boolean) as SourceLink[];
+  } catch {
+    return [];
+  }
+}
+
+function mergeSources(current: SourceLink[], incoming: SourceLink[]): SourceLink[] {
+  const seen = new Set(current.map((item) => item.url));
+  const next = [...current];
+  for (const item of incoming) {
+    if (seen.has(item.url)) continue;
+    seen.add(item.url);
+    next.push(item);
+  }
+  return next.slice(0, 5);
+}
+
+async function submitFeedback(message: ConsultMessage, feedbackType: QualityFeedbackType) {
+  if (message.role !== "assistant" || message.messageId === "streaming") return;
+  const question = findQuestionBefore(message);
+  try {
+    const record = await submitQualityFeedback({
+      robot_id: pageConfig.value.id || getRouteRobotId() || "default",
+      robot_name: pageConfig.value.name || pageConfig.value.brand.name || "",
+      service_id: getActiveServiceId(),
+      assistant_message_id: message.messageId,
+      feedback_type: feedbackType,
+      user_id: currentUser.userId,
+      user_type: currentUser.userType,
+      question: question?.content || "",
+      answer: message.content,
+    });
+    message.feedbackType = record.feedback_type;
+    syncConversation();
+    ElMessage.success(feedbackType === "like" ? "已点赞" : "已点踩");
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : "提交反馈失败");
+  }
+}
+
+async function copyAnswer(message: ConsultMessage) {
+  try {
+    await navigator.clipboard.writeText(message.content || "");
+    ElMessage.success("已复制答案");
+  } catch {
+    ElMessage.error("复制失败");
+  }
+}
+
+function findQuestionBefore(message: ConsultMessage) {
+  const index = messages.value.findIndex((item) => item.messageId === message.messageId);
+  if (index <= 0) return null;
+  for (let i = index - 1; i >= 0; i -= 1) {
+    if (messages.value[i].role === "user") return messages.value[i];
+  }
+  return null;
+}
+
+function getAssistantStage(message: ConsultMessage): AnswerStage {
+  if (message.messageId !== "streaming") return "completed";
+  if (streamingContent.value.trim()) return "generating";
+  if (streamingThinking.value.trim() || message.sources?.length) return "thinking";
+  return "retrieving";
+}
+
+function getAssistantStageLabel(message: ConsultMessage) {
+  const stage = getAssistantStage(message);
+  const labels: Record<AnswerStage, string> = {
+    retrieving: "正在检索资料",
+    thinking: "正在思考",
+    generating: "正在生成答案",
+    completed: "回答完成",
+  };
+  return labels[stage];
+}
+
+function isSourcesOpen(message: ConsultMessage) {
+  if (openedSourceMessages.value.has(message.messageId)) return true;
+  return message.messageId === "streaming" && getAssistantStage(message) !== "generating";
+}
+
+function toggleSources(messageId: string) {
+  const next = new Set(openedSourceMessages.value);
+  if (next.has(messageId)) {
+    next.delete(messageId);
+  } else {
+    next.add(messageId);
+  }
+  openedSourceMessages.value = next;
+}
+
+function isNearBottom(el: HTMLElement) {
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+}
+
+function handleScroll() {
+  if (!scrollRef.value) return;
+  shouldStickToBottom.value = isNearBottom(scrollRef.value);
+}
+
+async function scrollToBottom() {
+  await nextTick();
+  if (scrollRef.value) {
+    scrollRef.value.scrollTop = scrollRef.value.scrollHeight;
+  }
+}
+
+watch(
+  () => [messages.value.length, streamingContent.value],
+  async () => {
+    if (shouldStickToBottom.value) {
+      await scrollToBottom();
+    }
+  },
+  { deep: true },
+);
+
+watch(
+  () => [route.params.robotId, route.query.robotId],
+  () => {
+    startNewConversation();
+    loadPageConfig();
+  },
+);
+</script>

@@ -42,6 +42,36 @@ export interface DocumentBatchParseResponse {
   queued: number;
 }
 
+export interface FaqKnowledgeItem {
+  id: number;
+  knowledge_base_id: number;
+  title: string;
+  answer: string;
+  similar_questions: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FaqKnowledgePayload {
+  title: string;
+  answer: string;
+  similar_questions: string[];
+}
+
+export interface FaqKnowledgeListResponse {
+  faqs: FaqKnowledgeItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface FaqKnowledgeImportResponse {
+  total: number;
+  imported: number;
+  failed: number;
+  errors: string[];
+}
+
 export interface ChunkItem {
   id: number;
   document_id: number;
@@ -133,6 +163,71 @@ export async function getKbDocuments(
   const res = await client.get<DocumentListResponse>(
     `/knowledge/bases/${kbId}/documents`,
     { params: { page, page_size: pageSize, keyword } }
+  );
+  return res.data;
+}
+
+// ── 常见问题知识 ────────────────────────────────────────
+
+export async function getKbFaqs(
+  kbId: number,
+  page = 1,
+  pageSize = 10,
+  keyword = ""
+): Promise<FaqKnowledgeListResponse> {
+  const res = await client.get<FaqKnowledgeListResponse>(
+    `/knowledge/bases/${kbId}/faqs`,
+    { params: { page, page_size: pageSize, keyword } }
+  );
+  return res.data;
+}
+
+export async function createKbFaq(
+  kbId: number,
+  payload: FaqKnowledgePayload
+): Promise<FaqKnowledgeItem> {
+  const res = await client.post<FaqKnowledgeItem>(
+    `/knowledge/bases/${kbId}/faqs`,
+    payload
+  );
+  return res.data;
+}
+
+export async function updateKbFaq(
+  kbId: number,
+  faqId: number,
+  payload: FaqKnowledgePayload
+): Promise<FaqKnowledgeItem> {
+  const res = await client.put<FaqKnowledgeItem>(
+    `/knowledge/bases/${kbId}/faqs/${faqId}`,
+    payload
+  );
+  return res.data;
+}
+
+export async function deleteKbFaq(
+  kbId: number,
+  faqId: number
+): Promise<void> {
+  await client.delete(`/knowledge/bases/${kbId}/faqs/${faqId}`);
+}
+
+export function getFaqImportTemplateUrl(kbId: number): string {
+  return withToken(`/api/knowledge/bases/${kbId}/faqs/import-template`);
+}
+
+export async function importKbFaqs(
+  kbId: number,
+  file: File
+): Promise<FaqKnowledgeImportResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const res = await client.post<FaqKnowledgeImportResponse>(
+    `/knowledge/bases/${kbId}/faqs/import`,
+    formData,
+    {
+      headers: { "Content-Type": "multipart/form-data" },
+    }
   );
   return res.data;
 }

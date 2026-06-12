@@ -46,7 +46,7 @@ const props = defineProps<{
   toolCalls?: ToolCallEvent[];
 }>();
 defineEmits<{
-  openSource: [source: { title: string; summary: string; content: string }];
+  openSource: [source: { title: string; summary: string; content: string; sourceUrl?: string; confidenceText?: string }];
 }>();
 
 const renderedContent = computed(() => {

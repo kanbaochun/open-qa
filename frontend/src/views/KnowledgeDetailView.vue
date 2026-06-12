@@ -12,7 +12,10 @@
         <p>{{ currentKb?.description || "管理该知识库下的文档，上传后可按需配置切片并手动解析。" }}</p>
       </header>
 
-      <section class="file-list-banner">
+      <section class="knowledge-type-panel">
+        <el-tabs v-model="activeKnowledgeTab" class="knowledge-type-tabs" @tab-change="handleKnowledgeTabChange">
+          <el-tab-pane label="文件知识" name="files">
+            <section class="file-list-banner">
         <div class="file-list-header">
           <div class="file-list-title">
             <h2>文件列表</h2>
@@ -207,8 +210,193 @@
             @current-change="handlePageChange"
           />
         </div>
+            </section>
+          </el-tab-pane>
+
+          <el-tab-pane label="常见问题" name="faqs">
+            <section class="faq-list-banner">
+              <div class="file-list-header">
+                <div class="file-list-title">
+                  <h2>常见问题</h2>
+                  <span>{{ store.faqTotal }} 条知识</span>
+                </div>
+                <div class="file-list-actions">
+                  <el-input
+                    v-model="faqSearchKeyword"
+                    class="file-search"
+                    clearable
+                    :prefix-icon="Search"
+                    placeholder="搜索标题、答案"
+                    @clear="handleFaqSearch"
+                    @keyup.enter="handleFaqSearch"
+                  />
+                  <el-button
+                    v-if="authStore.isAdmin"
+                    @click="downloadFaqTemplate"
+                  >
+                    下载导入模板
+                  </el-button>
+                  <el-upload
+                    v-if="authStore.isAdmin"
+                    :show-file-list="false"
+                    :auto-upload="true"
+                    :http-request="handleFaqImport"
+                    accept=".csv"
+                  >
+                    <el-button :loading="store.faqImporting">
+                      批量导入
+                    </el-button>
+                  </el-upload>
+                  <el-button
+                    v-if="authStore.isAdmin"
+                    type="primary"
+                    :icon="Plus"
+                    @click="openFaqDialog()"
+                  >
+                    新增常见问题
+                  </el-button>
+                </div>
+              </div>
+
+              <el-table
+                class="faq-table"
+                :data="store.faqs"
+                v-loading="store.faqsLoading"
+                style="width: 100%"
+              >
+                <el-table-column prop="title" label="标题" min-width="240" show-overflow-tooltip />
+                <el-table-column label="相似问" min-width="280" show-overflow-tooltip>
+                  <template #default="{ row }">
+                    <span class="muted-text">
+                      {{ asFaqItem(row).similar_questions.join("；") || "无" }}
+                    </span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="答案" min-width="360" show-overflow-tooltip>
+                  <template #default="{ row }">
+                    <span>{{ faqAnswerPreview(asFaqItem(row).answer) }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="updated_at" label="更新时间" width="180">
+                  <template #default="{ row }">
+                    <span class="muted-text">{{ formatTime(asFaqItem(row).updated_at) }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="动作" width="120" align="left" fixed="right">
+                  <template #default="{ row }">
+                    <div class="table-actions">
+                      <el-tooltip content="编辑" placement="top">
+                        <el-button
+                          v-if="authStore.isAdmin"
+                          text
+                          circle
+                          @click="openFaqDialog(asFaqItem(row))"
+                        >
+                          <el-icon><EditPen /></el-icon>
+                        </el-button>
+                      </el-tooltip>
+                      <el-tooltip content="删除" placement="top">
+                        <el-button
+                          v-if="authStore.isAdmin"
+                          text
+                          circle
+                          class="delete-action"
+                          @click="handleDeleteFaq(asFaqItem(row))"
+                        >
+                          <el-icon><Delete /></el-icon>
+                        </el-button>
+                      </el-tooltip>
+                    </div>
+                  </template>
+                </el-table-column>
+                <template #empty>
+                  <div class="table-empty">
+                    <el-icon :size="42"><Document /></el-icon>
+                    <h3>{{ faqSearchKeyword ? "没有找到匹配的常见问题" : "还没有常见问题知识" }}</h3>
+                    <p>{{ authStore.isAdmin ? "新增后可通过标题、答案和相似问参与知识库检索。" : "该知识库下暂无常见问题知识。" }}</p>
+                  </div>
+                </template>
+              </el-table>
+
+              <div v-if="store.faqTotal > 0" class="document-pagination">
+                <el-pagination
+                  v-model:current-page="store.faqPage"
+                  v-model:page-size="store.faqPageSize"
+                  background
+                  layout="total, sizes, prev, pager, next, jumper"
+                  :page-sizes="[10, 20, 50, 100]"
+                  :total="store.faqTotal"
+                  @size-change="handleFaqPageSizeChange"
+                  @current-change="handleFaqPageChange"
+                />
+              </div>
+            </section>
+          </el-tab-pane>
+        </el-tabs>
       </section>
     </main>
+
+    <el-dialog
+      v-model="showFaqDialog"
+      :title="editingFaq ? '编辑常见问题' : '新增常见问题'"
+      width="760px"
+      class="faq-dialog"
+      destroy-on-close
+      @closed="resetFaqForm"
+    >
+      <el-form label-position="top">
+        <el-form-item label="标题">
+          <el-input v-model="faqForm.title" maxlength="300" placeholder="请输入常见问题标题" />
+        </el-form-item>
+        <el-form-item label="相似问">
+          <div class="similar-question-list">
+            <div
+              v-for="(_, index) in faqForm.similar_questions"
+              :key="index"
+              class="similar-question-row"
+            >
+              <el-input
+                v-model="faqForm.similar_questions[index]"
+                maxlength="300"
+                placeholder="请输入相似问"
+              />
+              <el-button
+                text
+                :icon="Delete"
+                @click="removeSimilarQuestion(index)"
+              />
+            </div>
+            <el-button :icon="Plus" @click="addSimilarQuestion">新增相似问</el-button>
+          </div>
+        </el-form-item>
+        <el-form-item label="答案">
+          <div class="rich-text-wrap">
+            <div class="rich-text-toolbar">
+              <el-button size="small" @click="formatAnswer('bold')">B</el-button>
+              <el-button size="small" @click="formatAnswer('insertUnorderedList')">列表</el-button>
+              <el-button size="small" @click="formatAnswer('removeFormat')">清除格式</el-button>
+            </div>
+            <div
+              ref="answerEditorRef"
+              class="rich-text-editor"
+              contenteditable="true"
+              @input="handleAnswerInput"
+              @blur="handleAnswerInput"
+            />
+          </div>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="showFaqDialog = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="store.faqSaving"
+          @click="handleSaveFaq"
+        >
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
 
     <el-drawer
       v-model="showChunksDrawer"
@@ -456,7 +644,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, reactive, watch } from "vue";
+import { ref, computed, nextTick, onMounted, reactive, watch } from "vue";
 import { useRouter, useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import type { UploadRequestOptions } from "element-plus";
@@ -470,6 +658,7 @@ import {
   Tickets,
   Refresh,
   CopyDocument,
+  EditPen,
   Search,
   Plus,
 } from "@element-plus/icons-vue";
@@ -477,9 +666,11 @@ import { useKnowledgeStore } from "@/stores/knowledge";
 import { useAuthStore } from "@/stores/auth";
 import {
   getDocumentPreviewUrl,
+  getFaqImportTemplateUrl,
   getDownloadUrl,
   getKnowledgeImagePreviewUrl,
   type DocumentItem,
+  type FaqKnowledgeItem,
 } from "@/api/knowledge";
 
 const marked = new Marked();
@@ -493,6 +684,8 @@ const currentKb = computed(() =>
   store.knowledgeBases.find((kb) => kb.id === kbId.value)
 );
 const searchKeyword = ref("");
+const faqSearchKeyword = ref("");
+const activeKnowledgeTab = ref("files");
 const selectedDocuments = ref<DocumentItem[]>([]);
 const selectedParseableDocuments = computed(() =>
   selectedDocuments.value.filter((doc) => doc.status === "uploaded" || doc.status === "failed")
@@ -525,6 +718,7 @@ onMounted(async () => {
     await store.loadKnowledgeBases();
   }
   await store.loadDocuments(kbId.value);
+  await store.loadFaqs(kbId.value);
 });
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -538,6 +732,23 @@ watch(searchKeyword, () => {
   }, 300);
 });
 
+let faqSearchTimer: ReturnType<typeof setTimeout> | null = null;
+
+watch(faqSearchKeyword, () => {
+  if (faqSearchTimer) {
+    clearTimeout(faqSearchTimer);
+  }
+  faqSearchTimer = setTimeout(() => {
+    void handleFaqSearch();
+  }, 300);
+});
+
+function handleKnowledgeTabChange() {
+  if (activeKnowledgeTab.value === "faqs") {
+    void store.loadFaqs(kbId.value);
+  }
+}
+
 async function handleSearch() {
   selectedDocuments.value = [];
   try {
@@ -549,6 +760,35 @@ async function handleSearch() {
     );
   } catch {
     ElMessage.error("文件列表加载失败");
+  }
+}
+
+async function handleFaqSearch() {
+  try {
+    await store.loadFaqs(
+      kbId.value,
+      1,
+      store.faqPageSize,
+      faqSearchKeyword.value
+    );
+  } catch {
+    ElMessage.error("常见问题加载失败");
+  }
+}
+
+async function handleFaqPageChange(page: number) {
+  try {
+    await store.loadFaqs(kbId.value, page, store.faqPageSize);
+  } catch {
+    ElMessage.error("常见问题加载失败");
+  }
+}
+
+async function handleFaqPageSizeChange(pageSize: number) {
+  try {
+    await store.loadFaqs(kbId.value, 1, pageSize);
+  } catch {
+    ElMessage.error("常见问题加载失败");
   }
 }
 
@@ -590,6 +830,16 @@ function isParseBusy(doc: DocumentItem): boolean {
 
 function asDocumentItem(row: unknown): DocumentItem {
   return row as DocumentItem;
+}
+
+function asFaqItem(row: unknown): FaqKnowledgeItem {
+  return row as FaqKnowledgeItem;
+}
+
+function faqAnswerPreview(answer: string): string {
+  const wrapper = document.createElement("div");
+  wrapper.innerHTML = DOMPurify.sanitize(answer || "");
+  return (wrapper.textContent || "").replace(/\s+/g, " ").trim() || "无";
 }
 
 function canViewChunks(doc: DocumentItem): boolean {
@@ -696,6 +946,130 @@ async function handleDeleteDoc(doc: DocumentItem) {
     ElMessage.success("删除成功");
   } catch {
     // cancelled
+  }
+}
+
+const showFaqDialog = ref(false);
+const editingFaq = ref<FaqKnowledgeItem | null>(null);
+const answerEditorRef = ref<HTMLDivElement | null>(null);
+const faqForm = reactive({
+  title: "",
+  answer: "",
+  similar_questions: [] as string[],
+});
+
+function resetFaqForm() {
+  editingFaq.value = null;
+  faqForm.title = "";
+  faqForm.answer = "";
+  faqForm.similar_questions = [];
+  if (answerEditorRef.value) {
+    answerEditorRef.value.innerHTML = "";
+  }
+}
+
+async function openFaqDialog(faq?: FaqKnowledgeItem) {
+  editingFaq.value = faq || null;
+  faqForm.title = faq?.title || "";
+  faqForm.answer = faq?.answer || "";
+  faqForm.similar_questions = faq ? [...faq.similar_questions] : [""];
+  showFaqDialog.value = true;
+  await nextTick();
+  if (answerEditorRef.value) {
+    answerEditorRef.value.innerHTML = DOMPurify.sanitize(faqForm.answer);
+  }
+}
+
+function handleAnswerInput() {
+  faqForm.answer = answerEditorRef.value?.innerHTML || "";
+}
+
+function formatAnswer(command: string) {
+  answerEditorRef.value?.focus();
+  document.execCommand(command);
+  handleAnswerInput();
+}
+
+function addSimilarQuestion() {
+  faqForm.similar_questions.push("");
+}
+
+function removeSimilarQuestion(index: number) {
+  faqForm.similar_questions.splice(index, 1);
+}
+
+async function handleSaveFaq() {
+  if (!authStore.isAdmin) return;
+  handleAnswerInput();
+  const title = faqForm.title.trim();
+  const answer = faqForm.answer.trim();
+  if (!title) {
+    ElMessage.warning("请输入标题");
+    return;
+  }
+  if (!faqAnswerPreview(answer)) {
+    ElMessage.warning("请输入答案");
+    return;
+  }
+
+  const payload = {
+    title,
+    answer,
+    similar_questions: faqForm.similar_questions
+      .map((item) => item.trim())
+      .filter(Boolean),
+  };
+
+  try {
+    if (editingFaq.value) {
+      await store.updateFaq(kbId.value, editingFaq.value.id, payload);
+      ElMessage.success("常见问题已更新");
+    } else {
+      await store.createFaq(kbId.value, payload);
+      ElMessage.success("常见问题已新增");
+    }
+    showFaqDialog.value = false;
+  } catch {
+    ElMessage.error("常见问题保存失败");
+  }
+}
+
+async function handleDeleteFaq(faq: FaqKnowledgeItem) {
+  if (!authStore.isAdmin) return;
+  try {
+    await ElMessageBox.confirm(`确定要删除常见问题"${faq.title}"吗？`, "确认删除", {
+      type: "warning",
+      confirmButtonText: "删除",
+      cancelButtonText: "取消",
+    });
+    await store.removeFaq(kbId.value, faq.id);
+    ElMessage.success("删除成功");
+  } catch {
+    // cancelled
+  }
+}
+
+function downloadFaqTemplate() {
+  window.open(getFaqImportTemplateUrl(kbId.value), "_blank");
+}
+
+async function handleFaqImport(options: UploadRequestOptions): Promise<void> {
+  if (!authStore.isAdmin) return;
+  const file = options.file as File;
+  try {
+    const result = await store.importFaqs(kbId.value, file);
+    if (result.failed > 0) {
+      ElMessage.warning(`导入完成：成功 ${result.imported} 条，失败 ${result.failed} 条`);
+      if (result.errors.length > 0) {
+        await ElMessageBox.alert(result.errors.join("\n"), "导入失败明细", {
+          confirmButtonText: "知道了",
+        });
+      }
+    } else {
+      ElMessage.success(`已导入 ${result.imported} 条常见问题`);
+    }
+  } catch {
+    ElMessage.error("常见问题导入失败");
   }
 }
 
@@ -938,12 +1312,36 @@ async function refreshChunksAfterParseDone(docId: number) {
   line-height: 1.5;
 }
 
-.file-list-banner {
+.knowledge-type-panel {
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
   border: 1px solid #ebeef5;
   border-radius: 6px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.knowledge-type-tabs :deep(.el-tabs__header) {
+  margin: 0;
+  padding: 0 16px;
+  background: #fff;
+}
+
+.knowledge-type-tabs :deep(.el-tabs__nav-wrap::after) {
+  height: 1px;
+  background: #ebeef5;
+}
+
+.knowledge-type-tabs :deep(.el-tabs__content) {
+  background: #fff;
+}
+
+.file-list-banner,
+.faq-list-banner {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   background: #fff;
   overflow: hidden;
 }
@@ -1056,10 +1454,21 @@ async function refreshChunksAfterParseDone(docId: number) {
   overflow-x: auto;
 }
 
+.faq-table {
+  width: 100%;
+  overflow-x: auto;
+}
+
 .document-table :deep(.el-table__inner-wrapper),
 .document-table :deep(.el-table__body),
 .document-table :deep(.el-table__header) {
   min-width: 1280px;
+}
+
+.faq-table :deep(.el-table__inner-wrapper),
+.faq-table :deep(.el-table__body),
+.faq-table :deep(.el-table__header) {
+  min-width: 980px;
 }
 
 .document-table :deep(.el-table__header th) {
@@ -1234,6 +1643,66 @@ async function refreshChunksAfterParseDone(docId: number) {
   margin: 0 0 4px;
   color: #6b7280;
   font-size: 13px;
+}
+
+.similar-question-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+.similar-question-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px;
+  gap: 8px;
+  align-items: center;
+}
+
+.rich-text-wrap {
+  width: 100%;
+  border: 1px solid #dcdfe6;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #fff;
+}
+
+.rich-text-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid #ebeef5;
+  background: #f8fafc;
+}
+
+.rich-text-toolbar :deep(.el-button) {
+  margin-left: 0;
+}
+
+.rich-text-editor {
+  min-height: 220px;
+  max-height: 360px;
+  padding: 12px;
+  overflow-y: auto;
+  box-sizing: border-box;
+  outline: none;
+  color: #1f2937;
+  line-height: 1.7;
+}
+
+.rich-text-editor:focus {
+  box-shadow: inset 0 0 0 1px #409eff;
+}
+
+.rich-text-editor :deep(p) {
+  margin: 0 0 8px;
+}
+
+.rich-text-editor :deep(ul),
+.rich-text-editor :deep(ol) {
+  margin: 0 0 8px;
+  padding-left: 22px;
 }
 
 .form-control-row {

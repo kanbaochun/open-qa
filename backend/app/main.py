@@ -12,8 +12,10 @@ from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.consult_page import router as consult_page_router
 from app.api.knowledge import router as knowledge_router
+from app.api.quality import router as quality_router
 from app.api.service_records import router as service_records_router
 from app.api.skills import router as skills_router
+from app.api.sensitive_words import router as sensitive_words_router
 from app.models.base import engine
 from app.services.parse_queue import (
     enqueue_pending_document_parses,
@@ -83,7 +85,9 @@ app.include_router(auth_router)
 app.include_router(analytics_router)
 app.include_router(consult_page_router)
 app.include_router(skills_router)
+app.include_router(sensitive_words_router)
 app.include_router(service_records_router)
+app.include_router(quality_router)
 
 
 @app.get("/api/health")

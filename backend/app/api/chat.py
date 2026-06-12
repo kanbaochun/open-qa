@@ -9,10 +9,12 @@ from starlette.responses import StreamingResponse
 from app.core.agent import stream_agent_response
 from app.core.llm import stream_chat as stream_llm_chat
 from app.core.security import get_current_user
+from app.api.consult_page import get_robot_prompt_config, get_robot_sensitive_word_config
 from app.models.base import async_session
 from app.models.chat import ConsultationMetric
 from app.models.knowledge import KnowledgeBase
 from app.services.service_record_service import create_service_record
+from app.services.sensitive_word_service import find_sensitive_word
 
 logger = logging.getLogger(__name__)
 
@@ -70,16 +72,29 @@ def _parse_history(value) -> list[dict[str, str]]:
     return history
 
 
-def _build_llm_messages(history: list[dict[str, str]], content: str) -> list[dict[str, str]]:
+def _build_llm_messages(history: list[dict[str, str]], content: str, system_prompt: str | None = None) -> list[dict[str, str]]:
     messages = [
         {
             "role": "system",
-            "content": "你是智能问答管理后台的通用问答助手。请直接、准确地回答用户问题。",
+            "content": system_prompt or "你是智能问答管理后台的通用问答助手。请直接、准确地回答用户问题。",
         }
     ]
     messages.extend(history[-20:])
     messages.append({"role": "user", "content": content})
     return messages
+
+
+async def _sensitive_block_reply(content: str, robot_id: str | None) -> str | None:
+    config = await get_robot_sensitive_word_config(robot_id or None)
+    if not config.get("enabled"):
+        return None
+    word_set_ids = config.get("wordSetIds") or []
+    if not word_set_ids:
+        return None
+    matched_word = await find_sensitive_word(content, word_set_ids)
+    if not matched_word:
+        return None
+    return str(config.get("replyText") or "很抱歉，您的问题包含暂不支持处理的内容。请调整表述后重新提问。")
 
 
 async def _ensure_knowledge_bases(knowledge_base_ids: list[int]) -> None:
@@ -119,9 +134,14 @@ async def _stream_direct_chat(body: dict, source: str):
     user_id = str(body.get("user_id") or "").strip()[:120]
     user_type = str(body.get("user_type") or "guest").strip()[:30] or "guest"
     assistant_message_id = str(body.get("assistant_message_id") or f"msg_assistant_{uuid4().hex}").strip()[:120]
+    robot_id = str(body.get("robot_id") or "").strip()[:120]
+    robot_name = str(body.get("robot_name") or "").strip()[:120]
 
     if not content:
         raise HTTPException(status_code=400, detail="Content is required")
+
+    prompts = await get_robot_prompt_config(robot_id or None)
+    blocked_reply = await _sensitive_block_reply(content, robot_id)
 
     async def save_metric(
         answer: str | None,
@@ -134,6 +154,8 @@ async def _stream_direct_chat(body: dict, source: str):
                 session.add(
                     ConsultationMetric(
                         source=request_source,
+                        robot_id=robot_id,
+                        robot_name=robot_name,
                         question=content,
                         answer=answer,
                         response_ms=response_ms,
@@ -173,10 +195,15 @@ async def _stream_direct_chat(body: dict, source: str):
         status = "success"
         error_message = None
         try:
-            async for chunk in stream_llm_chat(_build_llm_messages(chat_history, content)):
-                answer += chunk
-                yield _sse_data({"content": chunk})
-            yield _sse_data("[DONE]")
+            if blocked_reply:
+                answer = blocked_reply
+                yield _sse_data({"content": blocked_reply})
+                yield _sse_data("[DONE]")
+            else:
+                async for chunk in stream_llm_chat(_build_llm_messages(chat_history, content, prompts.get("answer"))):
+                    answer += chunk
+                    yield _sse_data({"content": chunk})
+                yield _sse_data("[DONE]")
         except Exception as e:
             logger.exception("Direct chat stream error")
             status = "error"
@@ -213,11 +240,15 @@ async def _stream_chat(body: dict):
     user_id = str(body.get("user_id") or "").strip()[:120]
     user_type = str(body.get("user_type") or "guest").strip()[:30] or "guest"
     assistant_message_id = str(body.get("assistant_message_id") or f"msg_assistant_{uuid4().hex}").strip()[:120]
+    robot_id = str(body.get("robot_id") or "").strip()[:120]
+    robot_name = str(body.get("robot_name") or "").strip()[:120]
 
     if not content:
         raise HTTPException(status_code=400, detail="Content is required")
 
     await _ensure_knowledge_bases(knowledge_base_ids)
+    prompts = await get_robot_prompt_config(robot_id or None)
+    blocked_reply = await _sensitive_block_reply(content, robot_id)
 
     async def save_metric(
         answer: str | None,
@@ -230,6 +261,8 @@ async def _stream_chat(body: dict):
                 session.add(
                     ConsultationMetric(
                         source=source,
+                        robot_id=robot_id,
+                        robot_name=robot_name,
                         question=content,
                         answer=answer,
                         response_ms=response_ms,
@@ -269,19 +302,25 @@ async def _stream_chat(body: dict):
         status = "success"
         error_message = None
         try:
-            messages = [*chat_history, {"role": "user", "content": content}]
-            async for event_type, data in stream_agent_response(
-                messages,
-                knowledge_base_ids=knowledge_base_ids,
-            ):
-                if event_type == "token":
-                    answer += str(data.get("content", ""))
-                elif event_type == "done":
-                    answer = str(data.get("content") or answer)
-                elif event_type == "error":
-                    status = "error"
-                    error_message = str(data.get("message", "服务暂时不可用"))
-                yield _sse_event(event_type, data)
+            if blocked_reply:
+                answer = blocked_reply
+                yield _sse_event("token", {"content": blocked_reply})
+                yield _sse_event("done", {"content": blocked_reply})
+            else:
+                messages = [*chat_history, {"role": "user", "content": content}]
+                async for event_type, data in stream_agent_response(
+                    messages,
+                    knowledge_base_ids=knowledge_base_ids,
+                    system_prompt=prompts.get("answer"),
+                ):
+                    if event_type == "token":
+                        answer += str(data.get("content", ""))
+                    elif event_type == "done":
+                        answer = str(data.get("content") or answer)
+                    elif event_type == "error":
+                        status = "error"
+                        error_message = str(data.get("message", "服务暂时不可用"))
+                    yield _sse_event(event_type, data)
         except Exception as e:
             logger.exception("Chat stream error")
             status = "error"

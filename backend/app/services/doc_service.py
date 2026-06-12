@@ -3,6 +3,7 @@
 import asyncio
 import base64
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from io import BytesIO
 import logging
 import json
@@ -32,8 +33,8 @@ from app.core.minio_storage import (
     upload_image_bytes,
 )
 from app.models.base import async_session
-from app.models.knowledge import Document, DocumentChunk, KnowledgeBase
-from app.schemas.knowledge import DocumentResponse
+from app.models.knowledge import Document, DocumentChunk, KnowledgeBase, KnowledgeFaq, KnowledgeFaqChunk
+from app.schemas.knowledge import DocumentResponse, FaqKnowledgeResponse
 
 logger = logging.getLogger(__name__)
 _document_parse_semaphore: asyncio.Semaphore | None = None
@@ -81,6 +82,24 @@ LLM_MARKDOWN_CHUNK_PROMPT = """【任务描述】
 
 UPLOAD_DIR = Path(__file__).parent.parent.parent / "uploads"
 UPLOAD_DIR.mkdir(exist_ok=True)
+
+
+class _HtmlTextExtractor(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+
+    def handle_data(self, data: str) -> None:
+        if data.strip():
+            self.parts.append(data.strip())
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        if tag in {"br", "p", "div", "li", "tr", "h1", "h2", "h3", "h4"}:
+            self.parts.append("\n")
+
+    def get_text(self) -> str:
+        text = " ".join(" ".join(self.parts).split())
+        return re.sub(r"\s*\n\s*", "\n", text).strip()
 
 
 def get_document_parse_semaphore() -> asyncio.Semaphore:
@@ -1488,23 +1507,218 @@ async def list_kb_documents(
         return [DocumentResponse.model_validate(d) for d in docs], total, status_counts
 
 
+# ── 常见问题知识 ────────────────────────────────────────
+
+def html_to_text(html: str) -> str:
+    parser = _HtmlTextExtractor()
+    parser.feed(html or "")
+    return parser.get_text()
+
+
+def normalize_similar_questions(items: list[str]) -> list[str]:
+    normalized: list[str] = []
+    for item in items:
+        question = str(item).strip()
+        if question and question not in normalized:
+            normalized.append(question[:300])
+    return normalized[:20]
+
+
+def build_faq_chunk_content(title: str, answer: str, similar_questions: list[str]) -> str:
+    answer_text = html_to_text(answer) or answer.strip()
+    lines = [f"问题：{title.strip()}"]
+    if similar_questions:
+        lines.append("相似问：")
+        lines.extend(f"- {item}" for item in similar_questions)
+    lines.append("答案：")
+    lines.append(answer_text)
+    return "\n".join(lines).strip()
+
+
+async def refresh_faq_chunk(faq_id: int) -> None:
+    async with async_session() as session:
+        faq = await session.get(KnowledgeFaq, faq_id)
+        if not faq:
+            return
+        content = build_faq_chunk_content(
+            faq.title,
+            faq.answer,
+            faq.similar_questions or [],
+        )
+
+    embedding = await asyncio.to_thread(get_embeddings, [content])
+    vector = embedding[0] if embedding else None
+
+    async with async_session() as session:
+        await session.execute(
+            sa_delete(KnowledgeFaqChunk).where(KnowledgeFaqChunk.faq_id == faq_id)
+        )
+        session.add(
+            KnowledgeFaqChunk(
+                faq_id=faq_id,
+                content=content,
+                embedding=vector,
+            )
+        )
+        await session.commit()
+
+
+async def list_kb_faqs(
+    kb_id: int,
+    page: int = 1,
+    page_size: int = 10,
+    keyword: str = "",
+) -> tuple[list[FaqKnowledgeResponse], int]:
+    offset = (page - 1) * page_size
+    conditions = [KnowledgeFaq.knowledge_base_id == kb_id]
+    if keyword.strip():
+        pattern = f"%{keyword.strip()}%"
+        conditions.append(
+            KnowledgeFaq.title.ilike(pattern)
+            | KnowledgeFaq.answer.ilike(pattern)
+        )
+
+    async with async_session() as session:
+        total_result = await session.execute(
+            select(func.count(KnowledgeFaq.id)).where(*conditions)
+        )
+        total = total_result.scalar_one()
+        result = await session.execute(
+            select(KnowledgeFaq)
+            .where(*conditions)
+            .order_by(KnowledgeFaq.updated_at.desc(), KnowledgeFaq.created_at.desc())
+            .offset(offset)
+            .limit(page_size)
+        )
+        faqs = result.scalars().all()
+        return [FaqKnowledgeResponse.model_validate(faq) for faq in faqs], total
+
+
+async def create_kb_faq(
+    kb_id: int,
+    title: str,
+    answer: str,
+    similar_questions: list[str],
+) -> FaqKnowledgeResponse:
+    title = title.strip()
+    answer = answer.strip()
+    if not title:
+        raise ValueError("标题不能为空")
+    if not answer:
+        raise ValueError("答案不能为空")
+
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            raise ValueError("知识库不存在")
+        faq = KnowledgeFaq(
+            knowledge_base_id=kb_id,
+            title=title[:300],
+            answer=answer,
+            similar_questions=normalize_similar_questions(similar_questions),
+        )
+        session.add(faq)
+        await session.commit()
+        await session.refresh(faq)
+        faq_id = faq.id
+
+    await refresh_faq_chunk(faq_id)
+
+    async with async_session() as session:
+        faq = await session.get(KnowledgeFaq, faq_id)
+        return FaqKnowledgeResponse.model_validate(faq)
+
+
+async def update_kb_faq(
+    kb_id: int,
+    faq_id: int,
+    title: str,
+    answer: str,
+    similar_questions: list[str],
+) -> FaqKnowledgeResponse | None:
+    title = title.strip()
+    answer = answer.strip()
+    if not title:
+        raise ValueError("标题不能为空")
+    if not answer:
+        raise ValueError("答案不能为空")
+
+    async with async_session() as session:
+        faq = await session.get(KnowledgeFaq, faq_id)
+        if not faq or faq.knowledge_base_id != kb_id:
+            return None
+        faq.title = title[:300]
+        faq.answer = answer
+        faq.similar_questions = normalize_similar_questions(similar_questions)
+        faq.updated_at = func.now()
+        await session.commit()
+        await session.refresh(faq)
+
+    await refresh_faq_chunk(faq_id)
+
+    async with async_session() as session:
+        faq = await session.get(KnowledgeFaq, faq_id)
+        return FaqKnowledgeResponse.model_validate(faq)
+
+
+async def delete_kb_faq(kb_id: int, faq_id: int) -> bool:
+    async with async_session() as session:
+        faq = await session.get(KnowledgeFaq, faq_id)
+        if not faq or faq.knowledge_base_id != kb_id:
+            return False
+        await session.delete(faq)
+        await session.commit()
+    return True
+
+
 # ── 切片查询 ────────────────────────────────────────────
 
 async def search_chunks_by_bm25(kb_id: int, query: str, top_k: int = 5) -> list[dict]:
     async with async_session() as session:
-        result = await session.execute(
+        doc_result = await session.execute(
             select(DocumentChunk, Document.filename)
             .join(Document, Document.id == DocumentChunk.document_id)
             .where(Document.knowledge_base_id == kb_id)
             .where(Document.status == "completed")
             .order_by(DocumentChunk.document_id, DocumentChunk.chunk_index)
         )
-        rows = result.all()
+        doc_rows = doc_result.all()
+        faq_result = await session.execute(
+            select(KnowledgeFaqChunk, KnowledgeFaq.title)
+            .join(KnowledgeFaq, KnowledgeFaq.id == KnowledgeFaqChunk.faq_id)
+            .where(KnowledgeFaq.knowledge_base_id == kb_id)
+            .order_by(KnowledgeFaqChunk.faq_id)
+        )
+        faq_rows = faq_result.all()
+
+    rows = [
+        {
+            "id": chunk.id,
+            "document_id": chunk.document_id,
+            "filename": filename,
+            "chunk_index": chunk.chunk_index,
+            "content": chunk.content,
+            "source_type": "document",
+            "source_url": f"/api/knowledge/public/documents/{chunk.document_id}/original",
+        }
+        for chunk, filename in doc_rows
+    ] + [
+        {
+            "id": chunk.id,
+            "document_id": chunk.faq_id,
+            "filename": f"常见问题：{title}",
+            "chunk_index": 0,
+            "content": chunk.content,
+            "source_type": "faq",
+            "source_url": f"/api/knowledge/public/faqs/{chunk.faq_id}",
+        }
+        for chunk, title in faq_rows
+    ]
 
     if not rows:
         return []
 
-    corpus_tokens = [tokenize_for_bm25(chunk.content) for chunk, _ in rows]
+    corpus_tokens = [tokenize_for_bm25(item["content"]) for item in rows]
     if not any(corpus_tokens):
         return []
     query_tokens = tokenize_for_bm25(query)
@@ -1522,14 +1736,10 @@ async def search_chunks_by_bm25(kb_id: int, query: str, top_k: int = 5) -> list[
 
     return [
         {
-            "id": chunk.id,
-            "document_id": chunk.document_id,
-            "filename": filename,
-            "chunk_index": chunk.chunk_index,
-            "content": chunk.content,
+            **item,
             "score": float(score),
         }
-        for (chunk, filename), score in ranked
+        for item, score in ranked
     ]
 
 
@@ -1538,23 +1748,37 @@ async def search_chunks_by_embedding(
 ) -> list[dict]:
     query_embedding = get_embeddings([query])[0]
     async with async_session() as session:
-        distance = DocumentChunk.embedding.cosine_distance(query_embedding)
-        result = await session.execute(
+        doc_distance = DocumentChunk.embedding.cosine_distance(query_embedding)
+        doc_result = await session.execute(
             select(
                 DocumentChunk,
                 Document.filename,
-                distance.label("distance"),
+                doc_distance.label("distance"),
             )
             .join(Document, Document.id == DocumentChunk.document_id)
             .where(Document.knowledge_base_id == kb_id)
             .where(Document.status == "completed")
             .where(DocumentChunk.embedding.is_not(None))
-            .order_by(distance)
+            .order_by(doc_distance)
             .limit(top_k)
         )
-        rows = result.all()
+        doc_rows = doc_result.all()
+        faq_distance = KnowledgeFaqChunk.embedding.cosine_distance(query_embedding)
+        faq_result = await session.execute(
+            select(
+                KnowledgeFaqChunk,
+                KnowledgeFaq.title,
+                faq_distance.label("distance"),
+            )
+            .join(KnowledgeFaq, KnowledgeFaq.id == KnowledgeFaqChunk.faq_id)
+            .where(KnowledgeFaq.knowledge_base_id == kb_id)
+            .where(KnowledgeFaqChunk.embedding.is_not(None))
+            .order_by(faq_distance)
+            .limit(top_k)
+        )
+        faq_rows = faq_result.all()
 
-    return [
+    results = [
         {
             "id": chunk.id,
             "document_id": chunk.document_id,
@@ -1562,9 +1786,24 @@ async def search_chunks_by_embedding(
             "chunk_index": chunk.chunk_index,
             "content": chunk.content,
             "score": 1.0 - float(distance),
+            "source_type": "document",
+            "source_url": f"/api/knowledge/public/documents/{chunk.document_id}/original",
         }
-        for chunk, filename, distance in rows
+        for chunk, filename, distance in doc_rows
+    ] + [
+        {
+            "id": chunk.id,
+            "document_id": chunk.faq_id,
+            "filename": f"常见问题：{title}",
+            "chunk_index": 0,
+            "content": chunk.content,
+            "score": 1.0 - float(distance),
+            "source_type": "faq",
+            "source_url": f"/api/knowledge/public/faqs/{chunk.faq_id}",
+        }
+        for chunk, title, distance in faq_rows
     ]
+    return sorted(results, key=lambda item: item["score"], reverse=True)[:top_k]
 
 
 async def get_chunk_by_document_and_index(

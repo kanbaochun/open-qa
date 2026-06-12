@@ -62,3 +62,50 @@ AGENT_REWRITE_PROMPT = """# 角色
 {question}
 
 # 改写后的检索问题"""
+
+
+SKILL_TOOL_PROMPT = """功能：
+检索后台维护的可调用技能。技能通常包含平台操作流程、固定话术、业务规则、接口说明或特定任务的执行步骤。
+当用户问题涉及某个已维护技能时，应先调用本工具获取技能内容，再结合技能内容回答。
+
+参数:
+    query (str): 用户问题或需要匹配的技能关键词
+    topK (int, optional): 返回技能数量，默认值为 5
+
+返回:
+    list[dict]: 技能列表，每个元素包含：
+        skillId: 技能 ID
+        name: 技能名称
+        description: 技能描述
+        content: 技能正文，可作为回答依据或执行步骤"""
+
+
+MCP_TOOL_PROMPT = """# MCP 调用提示词
+
+当前系统暂未接入独立 MCP 工具链。
+当后续启用 MCP 工具时，请遵循以下规则：
+1. 仅在用户问题需要外部系统、实时数据、业务工具或本地资源能力时调用 MCP。
+2. 调用前明确所需参数，缺少关键参数时先向用户澄清。
+3. 优先返回工具结果中可验证的信息，不编造工具未返回的内容。
+4. 工具调用失败时说明失败原因，并给出可继续处理的替代方案。"""
+
+
+SENSITIVE_WORD_HANDLING_PROMPT = """# 敏感词命中后的标准处理流程
+
+当用户输入命中机器人配置的敏感词库时，系统必须在调用大模型、知识库检索、技能或 MCP 工具之前拦截该请求。
+
+处理要求：
+1. 不复述、不扩展、不解释命中的敏感词。
+2. 不进入知识库检索、技能调用、MCP 调用或大模型生成。
+3. 使用机器人配置的标准拦截回复直接响应用户。
+4. 回复应保持礼貌、简洁，并引导用户重新描述合规问题。
+5. 后台可记录命中情况用于审计，但不向用户展示内部规则、词库名称或命中词。"""
+
+
+DEFAULT_AGENT_PROMPTS = {
+    "intentRecognition": AGENT_REWRITE_PROMPT,
+    "answer": AGENT_SYSTEM_PROMPT,
+    "skill": SKILL_TOOL_PROMPT,
+    "mcp": MCP_TOOL_PROMPT,
+    "sensitiveHandling": SENSITIVE_WORD_HANDLING_PROMPT,
+}

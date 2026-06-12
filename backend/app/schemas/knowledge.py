@@ -72,6 +72,40 @@ class DocumentBatchParseResponse(BaseModel):
     queued: int
 
 
+# ── 常见问题知识 ────────────────────────────────────────
+
+class FaqKnowledgePayload(BaseModel):
+    title: str = Field(..., min_length=1, max_length=300)
+    answer: str = Field(..., min_length=1)
+    similar_questions: list[str] = Field(default_factory=list)
+
+
+class FaqKnowledgeResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    knowledge_base_id: int
+    title: str
+    answer: str
+    similar_questions: list[str]
+    created_at: datetime
+    updated_at: datetime
+
+
+class FaqKnowledgeListResponse(BaseModel):
+    faqs: list[FaqKnowledgeResponse]
+    total: int
+    page: int = 1
+    page_size: int = 10
+
+
+class FaqKnowledgeImportResponse(BaseModel):
+    total: int
+    imported: int
+    failed: int
+    errors: list[str] = Field(default_factory=list)
+
+
 # ── 文档切片 ────────────────────────────────────────────
 
 class ChunkResponse(BaseModel):
@@ -101,6 +135,8 @@ class ChunkSearchItem(BaseModel):
     chunk_index: int
     content: str
     score: float
+    source_type: str = "document"
+    source_url: str = ""
 
 
 class ChunkSearchResponse(BaseModel):

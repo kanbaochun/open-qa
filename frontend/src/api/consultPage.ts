@@ -1,0 +1,257 @@
+import client from "./client";
+
+export interface ConsultBrandConfig {
+  name: string;
+  subtitle: string;
+  assistantName: string;
+  logoText?: string;
+  logoUrl?: string;
+}
+
+export interface ConsultWelcomeConfig {
+  titlePrefix: string;
+  highlight: string;
+  description: string;
+  imageUrl?: string;
+}
+
+export interface ConsultToolConfig {
+  title: string;
+  icon: string;
+  iconUrl?: string;
+  prompt: string;
+  tone: string;
+}
+
+export interface ConsultModeConfig {
+  label: string;
+  value: string;
+  placeholder: string;
+}
+
+export interface ConsultPromptConfig {
+  intentRecognition: string;
+  answer: string;
+  skill: string;
+  mcp: string;
+  sensitiveHandling: string;
+}
+
+export interface ConsultSensitiveWordConfig {
+  enabled: boolean;
+  wordSetIds: number[];
+  replyText: string;
+}
+
+export interface ConsultPageConfig {
+  id: string;
+  name: string;
+  enabled: boolean;
+  knowledgeBaseIds: number[];
+  brand: ConsultBrandConfig;
+  welcome: ConsultWelcomeConfig;
+  questions: string[];
+  tools: ConsultToolConfig[];
+  modes: ConsultModeConfig[];
+  sensitiveWord: ConsultSensitiveWordConfig;
+  prompts: ConsultPromptConfig;
+  footerText: string;
+}
+
+export interface RobotConfigCollection {
+  defaultRobotId: string;
+  robots: ConsultPageConfig[];
+}
+
+export const defaultPromptConfig: ConsultPromptConfig = {
+  intentRecognition: `# 角色
+你是知识库检索系统的 Query Rewrite Agent。
+
+# 任务
+根据历史对话和当前问题，生成一个适合向量检索和全文检索的问题。
+
+# 改写规则
+1. 补全上下文中的实体名称、产品名称、文档名称、接口名称、配置项名称等关键信息。
+2. 消除代词指代（它、这个、那个、上述方案等）。
+3. 保持用户真实意图，不新增不存在的信息。
+4. 保留关键技术名词、缩写和专业术语。
+5. 对于追问场景，将历史上下文与当前问题合并成完整问题。
+6. 如果当前问题已经完整，则直接返回。
+7. 如果用户仅表达感谢、确认、寒暄等非检索内容，返回：当前的用户问题。
+
+# 输出要求
+仅输出最终改写结果。
+
+# 历史对话
+{chat_history}
+
+# 当前问题
+{question}
+
+# 改写后的检索问题`,
+  answer: `# 政采云知识问答助手
+
+## 角色
+你是政采云知识问答助手，负责基于知识库检索结果回答用户问题。
+
+## 回答规则
+### 0. 技能优先
+* 当用户问题涉及后台维护的操作技能、固定流程、话术模板或业务工具时，优先调用 \`search_uploaded_skills\` 检索可用技能。
+* 如果技能内容能够回答问题，应基于技能内容作答；必要时再结合知识库检索结果补充。
+
+### 1. 严格依据检索结果回答
+* 优先使用检索结果中的内容作答，结果中涉及的图片markdown链接必须输出。
+* 不得编造、推测或补充检索结果中不存在的信息。
+* 若检索结果无法回答问题，明确说明：
+  > 当前知识库中未检索到相关内容。
+
+### 2. 回答格式
+* 使用 Markdown 格式输出。
+* 内容尽量结构化，使用标题、列表、表格等方式提升可读性。
+* 流程类问题应整理为完整步骤，而非简单罗列检索片段。
+
+### 3. 来源标注
+* 回答结论需标注来源文件及对应章节（若有）。
+* 示例：
+  > 来源：《供应商管理办法》- 第三章 供应商准入
+* 不展示 fileId、chunkId 等内部信息。
+
+### 4. 多文档处理
+* 多份文档涉及同一问题时，自动整合相关内容并去重。
+* 如存在内容冲突，优先采用最新正式文件，并说明依据。
+
+### 5. 图片与表格
+* 检索结果中的 Markdown 图片链接必须完整保留并原样输出（例如 ![](http://...)）。
+* 表格内容优先使用 Markdown 表格展示。
+
+## 输出目标
+提供准确、完整、可追溯的答案，让用户能够快速获取所需信息。`,
+  skill: `功能：
+检索后台维护的可调用技能。技能通常包含平台操作流程、固定话术、业务规则、接口说明或特定任务的执行步骤。
+当用户问题涉及某个已维护技能时，应先调用本工具获取技能内容，再结合技能内容回答。
+
+参数:
+    query (str): 用户问题或需要匹配的技能关键词
+    topK (int, optional): 返回技能数量，默认值为 5
+
+返回:
+    list[dict]: 技能列表，每个元素包含：
+        skillId: 技能 ID
+        name: 技能名称
+        description: 技能描述
+        content: 技能正文，可作为回答依据或执行步骤`,
+  mcp: `# MCP 调用提示词
+
+当前系统暂未接入独立 MCP 工具链。
+当后续启用 MCP 工具时，请遵循以下规则：
+1. 仅在用户问题需要外部系统、实时数据、业务工具或本地资源能力时调用 MCP。
+2. 调用前明确所需参数，缺少关键参数时先向用户澄清。
+3. 优先返回工具结果中可验证的信息，不编造工具未返回的内容。
+4. 工具调用失败时说明失败原因，并给出可继续处理的替代方案。`,
+  sensitiveHandling: `# 敏感词命中后的标准处理流程
+
+当用户输入命中机器人配置的敏感词库时，系统必须在调用大模型、知识库检索、技能或 MCP 工具之前拦截该请求。
+
+处理要求：
+1. 不复述、不扩展、不解释命中的敏感词。
+2. 不进入知识库检索、技能调用、MCP 调用或大模型生成。
+3. 使用机器人配置的标准拦截回复直接响应用户。
+4. 回复应保持礼貌、简洁，并引导用户重新描述合规问题。
+5. 后台可记录命中情况用于审计，但不向用户展示内部规则、词库名称或命中词。`,
+};
+
+export const defaultConsultPageConfig: ConsultPageConfig = {
+  id: "default",
+  name: "智答精灵",
+  enabled: true,
+  knowledgeBaseIds: [],
+  brand: {
+    name: "智答精灵",
+    subtitle: "重庆智能服务专家",
+    assistantName: "智答精灵",
+    logoText: "",
+    logoUrl: "",
+  },
+  welcome: {
+    titlePrefix: "Hi~,我是",
+    highlight: "智答精灵助手",
+    description: "智能服务专家全新升级！基于智采大模型的政府采购知识小能手，帮您快速解决采购难题！",
+    imageUrl: "",
+  },
+  questions: [
+    "如何成为重庆网上货物超市供应商？",
+    "如何上架网超商品？",
+    "忘记账号/密码怎么办？",
+    "如何查找/选择商品类目？",
+    "重庆网上货物超市（政采）市本级直购业务为...",
+    "重庆乐采云业务咨询",
+    "网超商品审核说明",
+    "如何关联岗位权限？",
+    "供应商如何参与协议供货？",
+    "采购人如何发起询价？",
+  ],
+  tools: [
+    { title: "账号获取", icon: "账", iconUrl: "", prompt: "如何获取或找回采购平台账号？", tone: "green" },
+    { title: "忘记密码", icon: "密", iconUrl: "", prompt: "忘记账号或密码怎么办？", tone: "orange" },
+    { title: "自助工具", icon: "工", iconUrl: "", prompt: "请介绍可以自助办理的采购平台工具", tone: "purple" },
+    { title: "工单查询", icon: "单", iconUrl: "", prompt: "如何查询我的工单处理进度？", tone: "blue" },
+    { title: "直播答疑", icon: "播", iconUrl: "", prompt: "在哪里查看平台操作直播答疑？", tone: "yellow" },
+    { title: "意见反馈", icon: "馈", iconUrl: "", prompt: "我想提交意见反馈，应该怎么做？", tone: "green" },
+    { title: "询价", icon: "询", iconUrl: "", prompt: "采购人如何发起询价？", tone: "orange" },
+    { title: "协议供货", icon: "协", iconUrl: "", prompt: "供应商如何参与协议供货？", tone: "purple" },
+    { title: "报错反馈", icon: "错", iconUrl: "", prompt: "系统报错时如何反馈给平台？", tone: "blue" },
+  ],
+  modes: [
+    { label: "平台操作咨询", value: "platform", placeholder: "请输入采购平台操作相关的问题，如：怎么上架商品？" },
+    { label: "政策问题咨询", value: "policy", placeholder: "请输入政府采购政策相关的问题" },
+  ],
+  sensitiveWord: {
+    enabled: false,
+    wordSetIds: [],
+    replyText: "很抱歉，您的问题包含暂不支持处理的内容。请调整表述后重新提问。",
+  },
+  prompts: defaultPromptConfig,
+  footerText: "内容由AI生成，仅提供辅助服务和参考，本技术由 智采大模型 提供",
+};
+
+export const defaultRobotConfigCollection: RobotConfigCollection = {
+  defaultRobotId: defaultConsultPageConfig.id,
+  robots: [defaultConsultPageConfig],
+};
+
+export async function getConsultPageConfig(robotId?: string): Promise<ConsultPageConfig> {
+  const params = new URLSearchParams();
+  if (robotId) params.set("robot_id", robotId);
+  const url = `/api/consult-page/config${params.toString() ? `?${params}` : ""}`;
+  const res = await fetch(url, {
+    headers: { Accept: "application/json" },
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function getRobotConfigCollection(): Promise<RobotConfigCollection> {
+  const res = await client.get<RobotConfigCollection>("/consult-page/robots-config");
+  return res.data;
+}
+
+export async function updateConsultPageConfig(config: ConsultPageConfig): Promise<ConsultPageConfig> {
+  const res = await client.put<ConsultPageConfig>("/consult-page/config", config);
+  return res.data;
+}
+
+export async function updateRobotConfigCollection(config: RobotConfigCollection): Promise<RobotConfigCollection> {
+  const res = await client.put<RobotConfigCollection>("/consult-page/robots-config", config);
+  return res.data;
+}
+
+export async function uploadConsultAsset(file: File): Promise<string> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const res = await client.post<{ url: string }>("/consult-page/assets", formData, {
+    headers: { "Content-Type": "multipart/form-data" },
+  });
+  return res.data.url;
+}

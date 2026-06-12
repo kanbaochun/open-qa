@@ -32,6 +32,7 @@ def create_agent(
     knowledge_base_id: int | None = None,
     knowledge_base_ids: list[int] | None = None,
     tool_loop: asyncio.AbstractEventLoop | None = None,
+    system_prompt: str | None = None,
 ):
     """Create a DeepAgent with knowledge search tools.
 
@@ -60,9 +61,16 @@ def create_agent(
     def to_tool_results(items: list[dict]) -> list[dict]:
         return [
             {
-                "fileId": str(item["document_id"]),
+                "fileId": (
+                    f"faq:{item['document_id']}"
+                    if item.get("source_type") == "faq"
+                    else str(item["document_id"])
+                ),
                 "fileName": item["filename"],
                 "chunkId": str(item["chunk_index"]),
+                "sourceType": item.get("source_type", "document"),
+                "sourceUrl": item.get("source_url", ""),
+                "confidence": "high",
                 "knowledgeBaseId": str(item.get("knowledge_base_id", "")),
                 "chunk": item["content"],
             }
@@ -256,7 +264,7 @@ def create_agent(
     agent = create_deep_agent(
         model=model,
         tools=[bm25_search, vector_search, find_chunk_by_id, search_uploaded_skills],
-        system_prompt=AGENT_SYSTEM_PROMPT,
+        system_prompt=system_prompt or AGENT_SYSTEM_PROMPT,
     )
 
     return agent
@@ -266,6 +274,7 @@ async def stream_agent_response(
     messages: list[dict[str, str]],
     knowledge_base_id: int | None = None,
     knowledge_base_ids: list[int] | None = None,
+    system_prompt: str | None = None,
 ):
     """Stream agent responses as structured (event_type, data_dict) tuples.
 
@@ -287,6 +296,7 @@ async def stream_agent_response(
         knowledge_base_id=knowledge_base_id,
         knowledge_base_ids=knowledge_base_ids,
         tool_loop=loop,
+        system_prompt=system_prompt,
     )
     queue: asyncio.Queue = asyncio.Queue()
 

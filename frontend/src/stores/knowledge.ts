@@ -5,6 +5,8 @@ import type {
   KnowledgeBaseItem,
   DocumentItem,
   ChunkItem,
+  FaqKnowledgeItem,
+  FaqKnowledgePayload,
 } from "@/api/knowledge";
 
 export const useKnowledgeStore = defineStore("knowledge", () => {
@@ -307,6 +309,87 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     return waitForDocumentParseDone(kbId, id, attemptsLeft - 1);
   }
 
+  // ── 常见问题知识 ──────────────────────────────────────
+  const faqs = ref<FaqKnowledgeItem[]>([]);
+  const faqTotal = ref(0);
+  const faqPage = ref(1);
+  const faqPageSize = ref(10);
+  const faqSearchKeyword = ref("");
+  const faqsLoading = ref(false);
+  const faqSaving = ref(false);
+  const faqImporting = ref(false);
+
+  async function loadFaqs(
+    kbId: number,
+    page = faqPage.value,
+    pageSize = faqPageSize.value,
+    keyword = faqSearchKeyword.value
+  ) {
+    faqsLoading.value = true;
+    try {
+      faqSearchKeyword.value = keyword.trim();
+      const res = await knowledgeApi.getKbFaqs(
+        kbId,
+        page,
+        pageSize,
+        faqSearchKeyword.value
+      );
+      faqs.value = res.faqs;
+      faqTotal.value = res.total;
+      faqPage.value = res.page;
+      faqPageSize.value = res.page_size;
+    } finally {
+      faqsLoading.value = false;
+    }
+  }
+
+  async function createFaq(kbId: number, payload: FaqKnowledgePayload) {
+    faqSaving.value = true;
+    try {
+      const item = await knowledgeApi.createKbFaq(kbId, payload);
+      await loadFaqs(kbId, 1, faqPageSize.value, faqSearchKeyword.value);
+      return item;
+    } finally {
+      faqSaving.value = false;
+    }
+  }
+
+  async function updateFaq(
+    kbId: number,
+    faqId: number,
+    payload: FaqKnowledgePayload
+  ) {
+    faqSaving.value = true;
+    try {
+      const item = await knowledgeApi.updateKbFaq(kbId, faqId, payload);
+      faqs.value = faqs.value.map((faq) => (faq.id === faqId ? item : faq));
+      return item;
+    } finally {
+      faqSaving.value = false;
+    }
+  }
+
+  async function removeFaq(kbId: number, faqId: number) {
+    await knowledgeApi.deleteKbFaq(kbId, faqId);
+    faqs.value = faqs.value.filter((faq) => faq.id !== faqId);
+    faqTotal.value = Math.max(0, faqTotal.value - 1);
+    await loadFaqs(kbId);
+    if (faqs.value.length === 0 && faqPage.value > 1) {
+      await loadFaqs(kbId, faqPage.value - 1, faqPageSize.value);
+    }
+  }
+
+  async function importFaqs(kbId: number, file: File) {
+    faqImporting.value = true;
+    try {
+      const result = await knowledgeApi.importKbFaqs(kbId, file);
+      await loadFaqs(kbId, 1, faqPageSize.value, faqSearchKeyword.value);
+      return result;
+    } finally {
+      faqImporting.value = false;
+    }
+  }
+
   // ── 切片详情 ──────────────────────────────────────────
   const chunks = ref<ChunkItem[]>([]);
 
@@ -355,6 +438,19 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     isDocumentParseBusy,
     saveDocumentChunkConfig,
     waitForDocumentParseDone,
+    faqs,
+    faqTotal,
+    faqPage,
+    faqPageSize,
+    faqSearchKeyword,
+    faqsLoading,
+    faqSaving,
+    faqImporting,
+    loadFaqs,
+    createFaq,
+    updateFaq,
+    removeFaq,
+    importFaqs,
     chunks,
     loadChunks,
     saveChunkConfig,

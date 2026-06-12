@@ -65,6 +65,16 @@
                         </div>
                         <span class="tool-result-size">{{ block.content.length }} 字符</span>
                       </div>
+                      <a
+                        v-if="block.sourceUrl"
+                        class="tool-result-link"
+                        :href="block.sourceUrl"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        @click.stop
+                      >
+                        查看原文
+                      </a>
                     </div>
                   </div>
                   <div v-else class="tool-result-empty">等待结果...</div>
@@ -136,6 +146,9 @@ interface ToolResultBlock {
   title: string;
   summary: string;
   content: string;
+  sourceUrl?: string;
+  sourceType?: string;
+  confidenceText?: string;
 }
 
 function formatArgs(args: Record<string, unknown>): string {
@@ -194,6 +207,9 @@ function resultBlocks(content: string): ToolResultBlock[] {
           title: titleParts.join(" · ") || `结果 ${index + 1}`,
           summary: typeof chunk === "string" ? extractChunkSummary(chunk) : "",
           content: typeof chunk === "string" ? chunk : JSON.stringify(obj, null, 2),
+          sourceUrl: typeof obj.sourceUrl === "string" ? obj.sourceUrl : "",
+          sourceType: typeof obj.sourceType === "string" ? obj.sourceType : "",
+          confidenceText: typeof obj.confidenceText === "string" ? obj.confidenceText : "",
         };
       }
       const itemContent = typeof item === "string" ? item : JSON.stringify(item, null, 2);
@@ -506,6 +522,19 @@ function toggleToolDetail(idx: number) {
   flex: 0 0 auto;
   color: #9ca3af;
   font-size: 12px;
+}
+
+.tool-result-link {
+  display: inline-flex;
+  margin: 8px 12px 10px;
+  color: #409eff;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.tool-result-link:hover {
+  text-decoration: underline;
 }
 
 /* Slide transition */

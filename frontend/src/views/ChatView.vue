@@ -123,6 +123,20 @@
         </div>
       </template>
       <div
+        v-if="selectedSource?.sourceUrl || selectedSource?.confidenceText"
+        class="source-drawer-meta"
+      >
+        <a
+          v-if="selectedSource?.sourceUrl"
+          :href="selectedSource.sourceUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          查看原文
+        </a>
+        <span v-if="selectedSource?.confidenceText">{{ selectedSource.confidenceText }}</span>
+      </div>
+      <div
         class="source-drawer-content"
         v-html="renderedSourceContent"
       />
@@ -167,6 +181,8 @@ const selectedSource = ref<{
   title: string;
   summary: string;
   content: string;
+  sourceUrl?: string;
+  confidenceText?: string;
 } | null>(null);
 const renderedSourceContent = computed(() => {
   if (!selectedSource.value) return "";
@@ -199,6 +215,8 @@ function openSourceDrawer(source: {
   title: string;
   summary: string;
   content: string;
+  sourceUrl?: string;
+  confidenceText?: string;
 }) {
   selectedSource.value = source;
   sourceDrawerOpen.value = true;
@@ -520,6 +538,29 @@ watch(
   font-size: 14px;
   line-height: 1.75;
   word-break: break-word;
+}
+
+.source-drawer-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  background: #eff6ff;
+  color: #475569;
+  font-size: 13px;
+}
+
+.source-drawer-meta a {
+  color: #2563eb;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.source-drawer-meta a:hover {
+  text-decoration: underline;
 }
 
 .source-drawer-content :deep(*) {

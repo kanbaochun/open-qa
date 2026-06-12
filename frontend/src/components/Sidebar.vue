@@ -120,6 +120,20 @@
 
     <div v-if="authStore.isAdmin" class="sidebar-divider" />
 
+    <!-- Quality Data Navigation -->
+    <div v-if="authStore.isAdmin" class="section">
+      <div
+        class="nav-item"
+        :class="{ active: route.path === '/quality-data' }"
+        @click="router.push('/quality-data')"
+      >
+        <el-icon class="item-icon"><Star /></el-icon>
+        <span>质量数据</span>
+      </div>
+    </div>
+
+    <div v-if="authStore.isAdmin" class="sidebar-divider" />
+
     <!-- Skills Navigation -->
     <div v-if="authStore.isAdmin" class="section">
       <div
@@ -129,6 +143,20 @@
       >
         <el-icon class="item-icon"><DataAnalysis /></el-icon>
         <span>技能</span>
+      </div>
+    </div>
+
+    <div v-if="authStore.isAdmin" class="sidebar-divider" />
+
+    <!-- Sensitive Words Navigation -->
+    <div v-if="authStore.isAdmin" class="section">
+      <div
+        class="nav-item"
+        :class="{ active: route.path === '/sensitive-words' }"
+        @click="router.push('/sensitive-words')"
+      >
+        <el-icon class="item-icon"><Warning /></el-icon>
+        <span>敏感词</span>
       </div>
     </div>
 
@@ -224,10 +252,12 @@ import {
   Fold,
   FolderOpened,
   Management,
+  Star,
   SwitchButton,
   Tickets,
   TrendCharts,
   UserFilled,
+  Warning,
 } from "@element-plus/icons-vue";
 
 import { useAppStore } from "@/stores/app";

@@ -2,9 +2,11 @@ from app.models.annotation import Annotation, AnnotationTask
 from app.models.base import Base
 from app.models.chat import ConsultationMetric, Conversation, Message
 from app.models.consult_page import ConsultPageConfig
-from app.models.knowledge import Document, DocumentChunk, KnowledgeBase
+from app.models.knowledge import Document, DocumentChunk, KnowledgeBase, KnowledgeFaq, KnowledgeFaqChunk
+from app.models.quality import MessageQualityFeedback
 from app.models.service_record import ServiceRecord
 from app.models.skill import Skill
+from app.models.sensitive_word import SensitiveWordSet
 
 __all__ = [
     "Base",
@@ -17,6 +19,10 @@ __all__ = [
     "Document",
     "DocumentChunk",
     "KnowledgeBase",
+    "KnowledgeFaq",
+    "KnowledgeFaqChunk",
+    "MessageQualityFeedback",
     "Skill",
+    "SensitiveWordSet",
     "ServiceRecord",
 ]

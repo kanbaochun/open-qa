@@ -16,9 +16,11 @@ from app.models.base import Base
 # Import all models so Base.metadata is complete
 from app.models.chat import ConsultationMetric, Conversation, Message  # noqa: F401
 from app.models.consult_page import ConsultPageConfig  # noqa: F401
-from app.models.knowledge import Document, DocumentChunk, KnowledgeBase  # noqa: F401
+from app.models.knowledge import Document, DocumentChunk, KnowledgeBase, KnowledgeFaq, KnowledgeFaqChunk  # noqa: F401
+from app.models.quality import MessageQualityFeedback  # noqa: F401
 from app.models.service_record import ServiceRecord  # noqa: F401
 from app.models.skill import Skill  # noqa: F401
+from app.models.sensitive_word import SensitiveWordSet  # noqa: F401
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.DB_URL)

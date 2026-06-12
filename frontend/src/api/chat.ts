@@ -37,6 +37,9 @@ export interface ChatUserContext {
   serviceId?: string;
   userMessageId?: string;
   assistantMessageId?: string;
+  robotId?: string;
+  robotName?: string;
+  signal?: AbortSignal;
 }
 
 function parseSSEStream(
@@ -175,10 +178,12 @@ export async function streamChat(
   knowledgeBaseIds: number[],
   history: ChatHistoryMessage[],
   topK: number,
-  cbs: ChatStreamCallbacks
+  cbs: ChatStreamCallbacks,
+  robotId?: string,
+  robotName?: string,
 ): Promise<void> {
   const endpoint = knowledgeBaseIds.length > 0 ? "/api/chat/stream" : "/api/chat/direct-stream";
-  return streamChatRequest(endpoint, content, knowledgeBaseIds, history, topK, cbs, true);
+  return streamChatRequest(endpoint, content, knowledgeBaseIds, history, topK, cbs, true, { robotId, robotName });
 }
 
 export async function streamPublicChat(
@@ -212,22 +217,31 @@ async function streamChatRequest(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      content,
-      knowledge_base_ids: knowledgeBaseIds,
-      history,
-      top_k: topK,
-      source: withAuth ? "admin" : "consult",
-      user_id: userContext.userId,
-      user_type: userContext.userType,
-      service_id: userContext.serviceId,
-      user_message_id: userContext.userMessageId,
-      assistant_message_id: userContext.assistantMessageId,
-    }),
-  });
+  let response: Response;
+  try {
+    response = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      signal: userContext.signal,
+      body: JSON.stringify({
+        content,
+        knowledge_base_ids: knowledgeBaseIds,
+        history,
+        top_k: topK,
+        source: withAuth ? "admin" : "consult",
+        user_id: userContext.userId,
+        user_type: userContext.userType,
+        service_id: userContext.serviceId,
+        user_message_id: userContext.userMessageId,
+        assistant_message_id: userContext.assistantMessageId,
+        robot_id: userContext.robotId,
+        robot_name: userContext.robotName,
+      }),
+    });
+  } catch (err) {
+    cbs.onError(err instanceof Error ? err : new Error(String(err)));
+    return;
+  }
 
   if (!response.ok) {
     cbs.onError(new Error(await readErrorMessage(response)));
