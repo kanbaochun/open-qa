@@ -5,7 +5,10 @@
         <h1>服务记录</h1>
         <p>查看前台用户咨询时产生的服务记录。</p>
       </div>
-      <el-button :icon="Refresh" :loading="loading" @click="loadRecords">刷新</el-button>
+      <div class="header-actions">
+        <el-button type="danger" plain :loading="clearing" @click="clearRecords">清空记录</el-button>
+        <el-button :icon="Refresh" :loading="loading" @click="loadRecords">刷新</el-button>
+      </div>
     </header>
 
     <section class="toolbar">
@@ -13,7 +16,7 @@
         v-model="keyword"
         :prefix-icon="Search"
         clearable
-        placeholder="搜索用户ID、服务ID、消息ID、咨询内容或回复内容"
+        placeholder="搜索机器人、用户、服务、消息、咨询内容或回复内容"
         @keyup.enter="loadRecords"
         @clear="loadRecords"
       />
@@ -35,10 +38,14 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="user_id" label="用户ID" min-width="190" show-overflow-tooltip />
-      <el-table-column prop="service_id" label="服务ID" min-width="190" show-overflow-tooltip />
-      <el-table-column prop="user_message_id" label="用户消息ID" min-width="210" show-overflow-tooltip />
-      <el-table-column prop="assistant_message_id" label="机器人消息ID" min-width="230" show-overflow-tooltip />
+      <el-table-column prop="robot_name" label="机器人" min-width="180" show-overflow-tooltip>
+        <template #default="{ row }">
+          <div class="robot-cell">
+            <span>{{ displayRobotName(row) }}</span>
+            <small v-if="row.robot_id">{{ row.robot_id }}</small>
+          </div>
+        </template>
+      </el-table-column>
       <el-table-column prop="question" label="咨询内容" min-width="260" show-overflow-tooltip />
       <el-table-column prop="answer" label="回复内容" min-width="320" show-overflow-tooltip />
       <el-table-column label="操作" width="90" fixed="right">
@@ -64,6 +71,8 @@
       <div v-if="currentRecord" class="detail">
         <div class="meta-grid">
           <span>用户类型</span><strong>{{ currentRecord.user_type === "formal" ? "正式用户" : "游客" }}</strong>
+          <span>机器人</span><strong>{{ displayRobotName(currentRecord) }}</strong>
+          <span>机器人ID</span><strong>{{ currentRecord.robot_id || "-" }}</strong>
           <span>用户ID</span><strong>{{ currentRecord.user_id }}</strong>
           <span>服务ID</span><strong>{{ currentRecord.service_id }}</strong>
           <span>用户消息ID</span><strong>{{ currentRecord.user_message_id }}</strong>
@@ -72,20 +81,25 @@
         </div>
         <h3>咨询内容</h3>
         <p>{{ currentRecord.question }}</p>
-        <h3>回复内容</h3>
-        <p>{{ currentRecord.answer || "-" }}</p>
+        <h3>回复预览</h3>
+        <div class="answer-preview markdown-content" v-html="renderedAnswer"></div>
       </div>
     </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { Refresh, Search } from "@element-plus/icons-vue";
+import { Marked } from "marked";
+import DOMPurify from "dompurify";
 import * as serviceRecordApi from "@/api/serviceRecords";
 import type { ServiceRecordItem } from "@/api/serviceRecords";
 
+const marked = new Marked();
 const loading = ref(false);
+const clearing = ref(false);
 const keyword = ref("");
 const userType = ref("");
 const records = ref<ServiceRecordItem[]>([]);
@@ -94,6 +108,11 @@ const page = ref(1);
 const pageSize = ref(50);
 const detailVisible = ref(false);
 const currentRecord = ref<ServiceRecordItem | null>(null);
+const renderedAnswer = computed(() => {
+  const content = currentRecord.value?.answer?.trim();
+  if (!content) return "-";
+  return DOMPurify.sanitize(marked.parse(content) as string);
+});
 
 onMounted(() => {
   loadRecords();
@@ -123,6 +142,34 @@ function handleSizeChange() {
 function openDetail(record: ServiceRecordItem) {
   currentRecord.value = record;
   detailVisible.value = true;
+}
+
+async function clearRecords() {
+  await ElMessageBox.confirm(
+    "清空后服务记录页将不再展示这些咨询消息，确认继续？",
+    "清空服务记录",
+    {
+      type: "warning",
+      confirmButtonText: "确认清空",
+      cancelButtonText: "取消",
+    },
+  );
+  clearing.value = true;
+  try {
+    const res = await serviceRecordApi.clearServiceRecords();
+    records.value = [];
+    total.value = 0;
+    page.value = 1;
+    detailVisible.value = false;
+    currentRecord.value = null;
+    ElMessage.success(`已清空 ${res.deleted} 条服务记录`);
+  } finally {
+    clearing.value = false;
+  }
+}
+
+function displayRobotName(record: ServiceRecordItem) {
+  return record.robot_name || (record.robot_id ? `机器人 ${record.robot_id}` : "未识别机器人");
 }
 
 function formatDate(value: string) {
@@ -161,6 +208,12 @@ function formatDate(value: string) {
   margin-bottom: 18px;
 }
 
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .page-header h1 {
   margin: 0 0 8px;
   font-size: 26px;
@@ -182,6 +235,29 @@ function formatDate(value: string) {
 
 .toolbar .el-select {
   width: 150px;
+}
+
+.robot-cell {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.robot-cell span {
+  overflow: hidden;
+  color: #111827;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.robot-cell small {
+  overflow: hidden;
+  color: #94a3b8;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pager {
@@ -226,6 +302,115 @@ function formatDate(value: string) {
   color: #334155;
   line-height: 1.7;
   white-space: pre-wrap;
+}
+
+.answer-preview {
+  max-height: 360px;
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #334155;
+  line-height: 1.72;
+}
+
+.markdown-content :deep(*) {
+  box-sizing: border-box;
+}
+
+.markdown-content :deep(p) {
+  margin: 0 0 10px;
+}
+
+.markdown-content :deep(p:last-child) {
+  margin-bottom: 0;
+}
+
+.markdown-content :deep(h1),
+.markdown-content :deep(h2),
+.markdown-content :deep(h3),
+.markdown-content :deep(h4) {
+  margin: 14px 0 8px;
+  color: #0f172a;
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.markdown-content :deep(ul),
+.markdown-content :deep(ol) {
+  margin: 8px 0 10px;
+  padding-left: 22px;
+}
+
+.markdown-content :deep(li) {
+  margin: 4px 0;
+}
+
+.markdown-content :deep(a) {
+  color: #2563eb;
+  text-decoration: none;
+}
+
+.markdown-content :deep(a:hover) {
+  text-decoration: underline;
+}
+
+.markdown-content :deep(blockquote) {
+  margin: 10px 0;
+  padding: 8px 12px;
+  border-left: 3px solid #60a5fa;
+  background: #eff6ff;
+  color: #475569;
+}
+
+.markdown-content :deep(pre) {
+  overflow: auto;
+  margin: 10px 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #e2e8f0;
+}
+
+.markdown-content :deep(code) {
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: #e2e8f0;
+  color: #0f172a;
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 0.92em;
+}
+
+.markdown-content :deep(pre code) {
+  padding: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.markdown-content :deep(table) {
+  width: 100%;
+  margin: 10px 0;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.markdown-content :deep(th),
+.markdown-content :deep(td) {
+  padding: 8px 10px;
+  border: 1px solid #cbd5e1;
+  text-align: left;
+}
+
+.markdown-content :deep(th) {
+  background: #e2e8f0;
+}
+
+.markdown-content :deep(img) {
+  display: block;
+  max-width: 100%;
+  margin: 10px 0;
+  border-radius: 8px;
 }
 
 @media (max-width: 760px) {

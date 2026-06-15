@@ -11,6 +11,8 @@ class ServiceRecord(Base):
     service_id: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
     user_message_id: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
     assistant_message_id: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    robot_id: Mapped[str] = mapped_column(String(120), default="", nullable=False, index=True)
+    robot_name: Mapped[str] = mapped_column(String(120), default="", nullable=False)
     user_id: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
     user_type: Mapped[str] = mapped_column(String(30), default="guest", nullable=False)
     question: Mapped[str] = mapped_column(Text, nullable=False)

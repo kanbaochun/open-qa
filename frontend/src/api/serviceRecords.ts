@@ -5,6 +5,8 @@ export interface ServiceRecordItem {
   service_id: string;
   user_message_id: string;
   assistant_message_id: string;
+  robot_id: string;
+  robot_name: string;
   user_id: string;
   user_type: "guest" | "formal" | string;
   question: string;
@@ -24,5 +26,10 @@ export async function getServiceRecords(params: {
   offset?: number;
 } = {}): Promise<ServiceRecordListResponse> {
   const res = await client.get<ServiceRecordListResponse>("/service-records", { params });
+  return res.data;
+}
+
+export async function clearServiceRecords(): Promise<{ deleted: number }> {
+  const res = await client.delete<{ deleted: number }>("/service-records");
   return res.data;
 }

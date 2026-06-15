@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 
 from app.core.security import require_admin
-from app.services.service_record_service import list_service_records
+from app.services.service_record_service import clear_service_records, list_service_records
 
 router = APIRouter(prefix="/api/service-records", tags=["service-records"])
 
@@ -22,3 +22,8 @@ async def get_service_records(
         limit=limit,
         offset=offset,
     )
+
+
+@router.delete("")
+async def delete_service_records(user: dict = Depends(require_admin)):
+    return await clear_service_records()

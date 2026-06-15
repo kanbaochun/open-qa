@@ -18,7 +18,6 @@
           :prefix-icon="Search"
           clearable
         />
-        <el-button @click="resetToDefault">恢复默认</el-button>
         <el-button type="primary" :icon="Plus" @click="addRobot">新建机器人</el-button>
       </div>
       <div v-else class="header-actions">
@@ -73,7 +72,18 @@
               </el-tag>
               <el-tag v-if="robot.id === form.defaultRobotId" type="primary" size="small">默认</el-tag>
             </div>
-            <el-button text type="primary" @click.stop="openRobot(robot.id)">配置</el-button>
+            <div class="robot-card-actions">
+              <el-button text type="primary" @click.stop="openRobot(robot.id)">配置</el-button>
+              <el-button
+                text
+                type="danger"
+                :icon="Delete"
+                :disabled="form.robots.length <= 1"
+                :loading="deletingRobotId === robot.id"
+                aria-label="删除机器人"
+                @click.stop="deleteRobot(robot)"
+              />
+            </div>
           </div>
         </article>
       </div>
@@ -98,259 +108,365 @@
           <div class="toolbar-actions">
             <el-button :disabled="activeRobot.id === form.defaultRobotId" @click="setDefaultRobot">设为默认</el-button>
             <el-button @click="copyConsultUrl">复制</el-button>
-            <el-button :disabled="form.robots.length <= 1" type="danger" plain @click="removeActiveRobot">删除</el-button>
+            <el-button
+              :disabled="form.robots.length <= 1"
+              :loading="deletingRobotId === activeRobot.id"
+              type="danger"
+              plain
+              @click="removeActiveRobot"
+            >
+              删除
+            </el-button>
           </div>
         </section>
 
         <section class="panel">
           <el-tabs v-model="activeTab" class="config-tabs">
             <el-tab-pane label="基础信息" name="base">
-              <el-form label-position="top">
-                <div class="form-grid">
-                  <el-form-item label="机器人ID">
-                    <el-input :model-value="activeRobot.id" readonly />
-                  </el-form-item>
-                  <el-form-item label="机器人名称">
-                    <el-input v-model="activeRobot.name" maxlength="40" />
-                  </el-form-item>
-                  <el-form-item label="启用状态">
-                    <el-switch v-model="activeRobot.enabled" active-text="启用" inactive-text="停用" />
-                  </el-form-item>
-                  <el-form-item label="品牌名称">
-                    <el-input v-model="activeRobot.brand.name" maxlength="20" />
-                  </el-form-item>
-                  <el-form-item label="品牌副标题">
-                    <el-input v-model="activeRobot.brand.subtitle" maxlength="40" />
-                  </el-form-item>
-                  <el-form-item label="助手名称">
-                    <el-input v-model="activeRobot.brand.assistantName" maxlength="20" />
-                  </el-form-item>
-                  <el-form-item label="文字 Logo">
-                    <el-input v-model="activeRobot.brand.logoText" maxlength="8" placeholder="未上传 Logo 时显示" />
-                  </el-form-item>
+              <div class="tab-page">
+                <div class="tab-intro">
+                  <h3>基础信息</h3>
+                  <p>定义机器人在后台和咨询页中的身份、展示名称和品牌视觉。</p>
                 </div>
-                <el-form-item label="品牌 Logo">
-                  <div class="upload-row">
-                    <div class="image-preview logo-preview">
-                      <img v-if="activeRobot.brand.logoUrl" :src="activeRobot.brand.logoUrl" alt="品牌 Logo" />
-                      <span v-else>{{ activeRobot.brand.logoText || "默认" }}</span>
+                <el-form label-position="top">
+                  <section class="config-section">
+                    <div class="config-section-title">
+                      <strong>机器人身份</strong>
+                      <span>用于后台识别、默认机器人切换和访问链接生成。</span>
                     </div>
-                    <input ref="logoInputRef" type="file" accept="image/*" hidden @change="handleBrandLogoChange" />
-                    <el-button :loading="uploadingTarget === 'brand-logo'" @click="logoInputRef?.click()">上传图片</el-button>
-                    <el-button v-if="activeRobot.brand.logoUrl" text @click="activeRobot.brand.logoUrl = ''">清除</el-button>
-                  </div>
-                </el-form-item>
-              </el-form>
+                    <div class="form-grid">
+                      <el-form-item label="机器人ID">
+                        <el-input :model-value="activeRobot.id" readonly />
+                      </el-form-item>
+                      <el-form-item label="机器人名称">
+                        <el-input v-model="activeRobot.name" maxlength="40" />
+                      </el-form-item>
+                      <el-form-item label="启用状态">
+                        <el-switch v-model="activeRobot.enabled" active-text="启用" inactive-text="停用" />
+                      </el-form-item>
+                    </div>
+                  </section>
+
+                  <section class="config-section">
+                    <div class="config-section-title">
+                      <strong>品牌展示</strong>
+                      <span>控制咨询页左上角品牌区、助手称呼和浏览器标题展示。</span>
+                    </div>
+                    <div class="form-grid">
+                      <el-form-item label="品牌名称">
+                        <el-input v-model="activeRobot.brand.name" maxlength="20" />
+                      </el-form-item>
+                      <el-form-item label="品牌副标题">
+                        <el-input v-model="activeRobot.brand.subtitle" maxlength="40" />
+                      </el-form-item>
+                      <el-form-item label="助手名称">
+                        <el-input v-model="activeRobot.brand.assistantName" maxlength="20" />
+                      </el-form-item>
+                      <el-form-item label="文字 Logo">
+                        <el-input v-model="activeRobot.brand.logoText" maxlength="8" placeholder="未上传 Logo 时显示" />
+                      </el-form-item>
+                    </div>
+                    <el-form-item label="品牌 Logo">
+                      <div class="upload-row">
+                        <div class="image-preview logo-preview">
+                          <img v-if="activeRobot.brand.logoUrl" :src="activeRobot.brand.logoUrl" alt="品牌 Logo" />
+                          <span v-else>{{ activeRobot.brand.logoText || "默认" }}</span>
+                        </div>
+                        <input ref="logoInputRef" type="file" accept="image/*" hidden @change="handleBrandLogoChange" />
+                        <el-button :loading="uploadingTarget === 'brand-logo'" @click="logoInputRef?.click()">上传图片</el-button>
+                        <el-button v-if="activeRobot.brand.logoUrl" text @click="activeRobot.brand.logoUrl = ''">清除</el-button>
+                      </div>
+                    </el-form-item>
+                  </section>
+                </el-form>
+              </div>
             </el-tab-pane>
 
             <el-tab-pane label="欢迎语" name="welcome">
-              <el-form label-position="top">
-                <div class="form-grid">
-                  <el-form-item label="标题前缀">
-                    <el-input v-model="activeRobot.welcome.titlePrefix" maxlength="30" />
-                  </el-form-item>
-                  <el-form-item label="高亮标题">
-                    <el-input v-model="activeRobot.welcome.highlight" maxlength="30" />
-                  </el-form-item>
+              <div class="tab-page">
+                <div class="tab-intro">
+                  <h3>欢迎语</h3>
+                  <p>配置用户进入咨询页后第一眼看到的标题、说明和机器人形象。</p>
                 </div>
-                <el-form-item label="欢迎说明">
-                  <el-input v-model="activeRobot.welcome.description" type="textarea" :rows="4" maxlength="160" />
-                </el-form-item>
-                <el-form-item label="欢迎语形象">
-                  <div class="upload-row">
-                    <div class="image-preview hero-preview">
-                      <img v-if="activeRobot.welcome.imageUrl" :src="activeRobot.welcome.imageUrl" alt="欢迎语形象" />
-                      <span v-else>默认机器人</span>
+                <el-form label-position="top">
+                  <section class="config-section">
+                    <div class="config-section-title">
+                      <strong>首屏文案</strong>
+                      <span>标题建议简短，说明用于概括机器人可提供的服务范围。</span>
                     </div>
-                    <input ref="welcomeImageInputRef" type="file" accept="image/*" hidden @change="handleWelcomeImageChange" />
-                    <el-button :loading="uploadingTarget === 'welcome-image'" @click="welcomeImageInputRef?.click()">上传图片</el-button>
-                    <el-button v-if="activeRobot.welcome.imageUrl" text @click="activeRobot.welcome.imageUrl = ''">清除</el-button>
-                  </div>
-                </el-form-item>
-              </el-form>
+                    <div class="form-grid">
+                      <el-form-item label="标题前缀">
+                        <el-input v-model="activeRobot.welcome.titlePrefix" maxlength="30" />
+                      </el-form-item>
+                      <el-form-item label="高亮标题">
+                        <el-input v-model="activeRobot.welcome.highlight" maxlength="30" />
+                      </el-form-item>
+                    </div>
+                    <el-form-item label="欢迎说明">
+                      <el-input v-model="activeRobot.welcome.description" type="textarea" :rows="4" maxlength="160" show-word-limit />
+                    </el-form-item>
+                  </section>
+
+                  <section class="config-section">
+                    <div class="config-section-title">
+                      <strong>欢迎形象</strong>
+                      <span>用于欢迎区域展示，未上传时使用默认机器人图。</span>
+                    </div>
+                    <el-form-item label="欢迎语形象">
+                      <div class="upload-row">
+                        <div class="image-preview hero-preview">
+                          <img v-if="activeRobot.welcome.imageUrl" :src="activeRobot.welcome.imageUrl" alt="欢迎语形象" />
+                          <span v-else>默认机器人</span>
+                        </div>
+                        <input ref="welcomeImageInputRef" type="file" accept="image/*" hidden @change="handleWelcomeImageChange" />
+                        <el-button :loading="uploadingTarget === 'welcome-image'" @click="welcomeImageInputRef?.click()">上传图片</el-button>
+                        <el-button v-if="activeRobot.welcome.imageUrl" text @click="activeRobot.welcome.imageUrl = ''">清除</el-button>
+                      </div>
+                    </el-form-item>
+                  </section>
+                </el-form>
+              </div>
             </el-tab-pane>
 
             <el-tab-pane label="知识库" name="knowledge">
-              <el-form label-position="top">
-                <el-form-item label="绑定知识库">
-                  <el-select
-                    v-model="activeRobot.knowledgeBaseIds"
-                    multiple
-                    filterable
-                    clearable
-                    collapse-tags
-                    collapse-tags-tooltip
-                    placeholder="不选择时使用普通大模型回答"
-                    :loading="kbLoading"
-                    style="width: 100%"
-                  >
-                    <el-option
-                      v-for="kb in knowledgeBases"
-                      :key="kb.id"
-                      :label="`${kb.name}（${kb.document_count} 个文档）`"
-                      :value="kb.id"
-                    />
-                  </el-select>
-                </el-form-item>
-                <div class="knowledge-summary">
-                  <el-tag v-if="!activeRobot.knowledgeBaseIds.length" type="info">未绑定知识库</el-tag>
-                  <el-tag v-for="name in selectedKnowledgeBaseNames" :key="name">{{ name }}</el-tag>
+              <div class="tab-page">
+                <div class="tab-intro">
+                  <h3>知识库绑定</h3>
+                  <p>选择机器人回答时可检索的知识库；不绑定时会直接使用大模型回答。</p>
                 </div>
-              </el-form>
+                <section class="config-section">
+                  <div class="knowledge-overview">
+                    <div>
+                      <strong>{{ activeRobot.knowledgeBaseIds.length }}</strong>
+                      <span>已绑定知识库</span>
+                    </div>
+                    <div>
+                      <strong>{{ selectedKnowledgeBaseNames.length ? selectedKnowledgeBaseNames.join("、") : "普通大模型回答" }}</strong>
+                      <span>当前回答模式</span>
+                    </div>
+                  </div>
+                  <el-form label-position="top">
+                    <el-form-item label="绑定知识库">
+                      <el-select
+                        v-model="activeRobot.knowledgeBaseIds"
+                        multiple
+                        filterable
+                        clearable
+                        collapse-tags
+                        collapse-tags-tooltip
+                        placeholder="不选择时使用普通大模型回答"
+                        :loading="kbLoading"
+                        style="width: 100%"
+                      >
+                        <el-option
+                          v-for="kb in knowledgeBases"
+                          :key="kb.id"
+                          :label="`${kb.name}（${kb.document_count} 个文档）`"
+                          :value="kb.id"
+                        />
+                      </el-select>
+                    </el-form-item>
+                    <div class="knowledge-summary">
+                      <el-tag v-if="!activeRobot.knowledgeBaseIds.length" type="info">未绑定知识库</el-tag>
+                      <el-tag v-for="name in selectedKnowledgeBaseNames" :key="name">{{ name }}</el-tag>
+                    </div>
+                  </el-form>
+                </section>
+              </div>
             </el-tab-pane>
 
             <el-tab-pane label="常见问题" name="questions">
-              <div class="section-head tab-head">
-                <h3>常见问题</h3>
-                <el-button :icon="Plus" @click="addQuestion">新增问题</el-button>
-              </div>
-              <div class="list-editor">
-                <div v-for="(_, index) in activeRobot.questions" :key="index" class="question-edit-row">
-                  <span>{{ index + 1 }}</span>
-                  <el-input v-model="activeRobot.questions[index]" maxlength="80" />
-                  <el-button :icon="Delete" text @click="removeQuestion(index)" />
+              <div class="tab-page">
+                <div class="tab-intro action-intro">
+                  <div>
+                    <h3>常见问题</h3>
+                    <p>这些问题会显示在咨询页欢迎区域，适合放高频入口和测试问题。</p>
+                  </div>
+                  <el-button :icon="Plus" @click="addQuestion">新增问题</el-button>
+                </div>
+                <div class="list-editor config-section">
+                  <div v-for="(_, index) in activeRobot.questions" :key="index" class="question-edit-row">
+                    <span>{{ index + 1 }}</span>
+                    <el-input v-model="activeRobot.questions[index]" maxlength="80" placeholder="请输入常见问题" />
+                    <el-button :icon="Delete" text @click="removeQuestion(index)" />
+                  </div>
+                  <div v-if="!activeRobot.questions.length" class="inline-empty">暂无常见问题</div>
                 </div>
               </div>
             </el-tab-pane>
 
             <el-tab-pane label="常用工具" name="tools">
-              <div class="section-head tab-head">
-                <h3>常用工具</h3>
-                <el-button :icon="Plus" @click="addTool">新增工具</el-button>
-              </div>
-              <div class="tool-editor">
-                <article v-for="(tool, index) in activeRobot.tools" :key="index" class="tool-edit-card">
-                  <div class="tool-edit-head">
-                    <strong>工具 {{ index + 1 }}</strong>
-                    <el-button :icon="Delete" text @click="removeTool(index)" />
+              <div class="tab-page">
+                <div class="tab-intro action-intro">
+                  <div>
+                    <h3>常用工具</h3>
+                    <p>工具会展示为快捷入口，点击后自动发送预设问题。</p>
                   </div>
-                  <div class="form-grid">
-                    <el-form-item label="名称">
-                      <el-input v-model="tool.title" maxlength="12" />
-                    </el-form-item>
-                    <el-form-item label="颜色">
-                      <el-select v-model="tool.tone">
-                        <el-option label="绿色" value="green" />
-                        <el-option label="橙色" value="orange" />
-                        <el-option label="紫色" value="purple" />
-                        <el-option label="蓝色" value="blue" />
-                        <el-option label="黄色" value="yellow" />
-                      </el-select>
-                    </el-form-item>
-                    <el-form-item label="文字图标">
-                      <el-input v-model="tool.icon" maxlength="2" />
-                    </el-form-item>
-                  </div>
-                  <el-form-item label="工具图标">
-                    <div class="upload-row">
-                      <div class="image-preview tool-icon-preview">
-                        <img v-if="tool.iconUrl" :src="tool.iconUrl" :alt="tool.title" />
-                        <span v-else>{{ tool.icon || tool.title.slice(0, 1) }}</span>
+                  <el-button :icon="Plus" @click="addTool">新增工具</el-button>
+                </div>
+                <div class="tool-editor">
+                  <article v-for="(tool, index) in activeRobot.tools" :key="index" class="tool-edit-card">
+                    <div class="tool-edit-head">
+                      <div>
+                        <strong>{{ tool.title || `工具 ${index + 1}` }}</strong>
+                        <span>快捷入口 {{ index + 1 }}</span>
                       </div>
-                      <input :id="`tool-icon-input-${index}`" type="file" accept="image/*" hidden @change="(event) => handleToolIconChange(index, event)" />
-                      <el-button :loading="uploadingTarget === `tool-${index}`" @click="openToolIconPicker(index)">上传图标</el-button>
-                      <el-button v-if="tool.iconUrl" text @click="tool.iconUrl = ''">清除</el-button>
+                      <el-button :icon="Delete" text @click="removeTool(index)" />
                     </div>
-                  </el-form-item>
-                  <el-form-item label="点击后发送的问题">
-                    <el-input v-model="tool.prompt" maxlength="80" />
-                  </el-form-item>
-                </article>
+                    <div class="form-grid">
+                      <el-form-item label="名称">
+                        <el-input v-model="tool.title" maxlength="12" />
+                      </el-form-item>
+                      <el-form-item label="颜色">
+                        <el-select v-model="tool.tone">
+                          <el-option label="绿色" value="green" />
+                          <el-option label="橙色" value="orange" />
+                          <el-option label="紫色" value="purple" />
+                          <el-option label="蓝色" value="blue" />
+                          <el-option label="黄色" value="yellow" />
+                        </el-select>
+                      </el-form-item>
+                      <el-form-item label="文字图标">
+                        <el-input v-model="tool.icon" maxlength="2" />
+                      </el-form-item>
+                    </div>
+                    <el-form-item label="工具图标">
+                      <div class="upload-row">
+                        <div class="image-preview tool-icon-preview">
+                          <img v-if="tool.iconUrl" :src="tool.iconUrl" :alt="tool.title" />
+                          <span v-else>{{ tool.icon || tool.title.slice(0, 1) }}</span>
+                        </div>
+                        <input :id="`tool-icon-input-${index}`" type="file" accept="image/*" hidden @change="(event) => handleToolIconChange(index, event)" />
+                        <el-button :loading="uploadingTarget === `tool-${index}`" @click="openToolIconPicker(index)">上传图标</el-button>
+                        <el-button v-if="tool.iconUrl" text @click="tool.iconUrl = ''">清除</el-button>
+                      </div>
+                    </el-form-item>
+                    <el-form-item label="点击后发送的问题">
+                      <el-input v-model="tool.prompt" maxlength="80" placeholder="用户点击该工具后自动发送的问题" />
+                    </el-form-item>
+                  </article>
+                  <div v-if="!activeRobot.tools.length" class="inline-empty">暂无常用工具</div>
+                </div>
               </div>
             </el-tab-pane>
 
             <el-tab-pane label="敏感词拦截" name="sensitive-word">
-              <el-form label-position="top">
-                <el-form-item label="拦截状态">
-                  <el-switch v-model="activeRobot.sensitiveWord.enabled" active-text="启用" inactive-text="停用" />
-                </el-form-item>
-                <el-form-item label="敏感词库">
-                  <el-select
-                    v-model="activeRobot.sensitiveWord.wordSetIds"
-                    multiple
-                    filterable
-                    clearable
-                    collapse-tags
-                    collapse-tags-tooltip
-                    placeholder="请选择敏感词库"
-                    :loading="sensitiveWordsLoading"
-                    style="width: 100%"
-                  >
-                    <el-option
-                      v-for="item in sensitiveWordSets"
-                      :key="item.id"
-                      :label="`${item.name}（${item.word_count} 个词）`"
-                      :value="item.id"
-                    />
-                  </el-select>
-                </el-form-item>
-                <el-form-item label="命中后的标准回复">
-                  <el-input
-                    v-model="activeRobot.sensitiveWord.replyText"
-                    type="textarea"
-                    :rows="4"
-                    maxlength="500"
-                    show-word-limit
-                  />
-                </el-form-item>
-              </el-form>
+              <div class="tab-page">
+                <div class="tab-intro">
+                  <h3>敏感词拦截</h3>
+                  <p>命中敏感词后会在调用模型和检索前直接拦截，并返回标准回复。</p>
+                </div>
+                <el-form label-position="top">
+                  <section class="config-section">
+                    <div class="form-grid">
+                      <el-form-item label="拦截状态">
+                        <el-switch v-model="activeRobot.sensitiveWord.enabled" active-text="启用" inactive-text="停用" />
+                      </el-form-item>
+                      <el-form-item label="敏感词库">
+                        <el-select
+                          v-model="activeRobot.sensitiveWord.wordSetIds"
+                          multiple
+                          filterable
+                          clearable
+                          collapse-tags
+                          collapse-tags-tooltip
+                          placeholder="请选择敏感词库"
+                          :loading="sensitiveWordsLoading"
+                          style="width: 100%"
+                        >
+                          <el-option
+                            v-for="item in sensitiveWordSets"
+                            :key="item.id"
+                            :label="`${item.name}（${item.word_count} 个词）`"
+                            :value="item.id"
+                          />
+                        </el-select>
+                      </el-form-item>
+                    </div>
+                    <el-form-item label="命中后的标准回复">
+                      <el-input
+                        v-model="activeRobot.sensitiveWord.replyText"
+                        type="textarea"
+                        :rows="5"
+                        maxlength="500"
+                        show-word-limit
+                      />
+                    </el-form-item>
+                  </section>
+                </el-form>
+              </div>
             </el-tab-pane>
 
             <el-tab-pane label="提示词配置" name="prompts">
-              <div class="section-head tab-head">
-                <h3>提示词配置</h3>
-                <el-button @click="resetActivePrompt">恢复当前项默认提示词</el-button>
+              <div class="tab-page">
+                <div class="tab-intro action-intro">
+                  <div>
+                    <h3>提示词配置</h3>
+                    <p>按能力拆分机器人提示词，调整后会影响该机器人的识别、检索和回答风格。</p>
+                  </div>
+                  <el-button @click="resetActivePrompt">恢复当前项默认提示词</el-button>
+                </div>
+                <section class="config-section prompt-section">
+                  <el-tabs v-model="activePromptTab" class="prompt-tabs">
+                    <el-tab-pane label="意图识别" name="intentRecognition">
+                      <el-input
+                        v-model="activeRobot.prompts.intentRecognition"
+                        type="textarea"
+                        :rows="18"
+                        resize="vertical"
+                      />
+                    </el-tab-pane>
+                    <el-tab-pane label="综合回答" name="answer">
+                      <el-input
+                        v-model="activeRobot.prompts.answer"
+                        type="textarea"
+                        :rows="18"
+                        resize="vertical"
+                      />
+                    </el-tab-pane>
+                    <el-tab-pane label="技能" name="skill">
+                      <el-input
+                        v-model="activeRobot.prompts.skill"
+                        type="textarea"
+                        :rows="18"
+                        resize="vertical"
+                      />
+                    </el-tab-pane>
+                    <el-tab-pane label="MCP 调用" name="mcp">
+                      <el-input
+                        v-model="activeRobot.prompts.mcp"
+                        type="textarea"
+                        :rows="18"
+                        resize="vertical"
+                      />
+                    </el-tab-pane>
+                    <el-tab-pane label="敏感词处理" name="sensitiveHandling">
+                      <el-input
+                        v-model="activeRobot.prompts.sensitiveHandling"
+                        type="textarea"
+                        :rows="18"
+                        resize="vertical"
+                      />
+                    </el-tab-pane>
+                  </el-tabs>
+                </section>
               </div>
-              <el-tabs v-model="activePromptTab" class="prompt-tabs">
-                <el-tab-pane label="意图识别" name="intentRecognition">
-                  <el-input
-                    v-model="activeRobot.prompts.intentRecognition"
-                    type="textarea"
-                    :rows="18"
-                    resize="vertical"
-                  />
-                </el-tab-pane>
-                <el-tab-pane label="综合回答" name="answer">
-                  <el-input
-                    v-model="activeRobot.prompts.answer"
-                    type="textarea"
-                    :rows="18"
-                    resize="vertical"
-                  />
-                </el-tab-pane>
-                <el-tab-pane label="技能" name="skill">
-                  <el-input
-                    v-model="activeRobot.prompts.skill"
-                    type="textarea"
-                    :rows="18"
-                    resize="vertical"
-                  />
-                </el-tab-pane>
-                <el-tab-pane label="MCP 调用" name="mcp">
-                  <el-input
-                    v-model="activeRobot.prompts.mcp"
-                    type="textarea"
-                    :rows="18"
-                    resize="vertical"
-                  />
-                </el-tab-pane>
-                <el-tab-pane label="敏感词处理" name="sensitiveHandling">
-                  <el-input
-                    v-model="activeRobot.prompts.sensitiveHandling"
-                    type="textarea"
-                    :rows="18"
-                    resize="vertical"
-                  />
-                </el-tab-pane>
-              </el-tabs>
             </el-tab-pane>
 
             <el-tab-pane label="页脚" name="footer">
-              <el-form label-position="top">
-                <el-form-item label="页脚提示">
-                  <el-input v-model="activeRobot.footerText" type="textarea" :rows="3" maxlength="100" />
-                </el-form-item>
-              </el-form>
+              <div class="tab-page">
+                <div class="tab-intro">
+                  <h3>页脚提示</h3>
+                  <p>配置咨询页底部固定提示，适合展示 AI 生成说明、免责声明或技术来源。</p>
+                </div>
+                <section class="config-section">
+                  <el-form label-position="top">
+                    <el-form-item label="页脚提示">
+                      <el-input v-model="activeRobot.footerText" type="textarea" :rows="4" maxlength="100" show-word-limit />
+                    </el-form-item>
+                  </el-form>
+                </section>
+              </div>
             </el-tab-pane>
 
             <el-tab-pane label="预览" name="preview">
@@ -420,6 +536,7 @@ import { getSensitiveWordSets, type SensitiveWordSetItem } from "@/api/sensitive
 const saving = ref(false);
 const loading = ref(false);
 const uploadingTarget = ref("");
+const deletingRobotId = ref("");
 const logoInputRef = ref<HTMLInputElement | null>(null);
 const welcomeImageInputRef = ref<HTMLInputElement | null>(null);
 const activeRobotId = ref(defaultConsultPageConfig.id);
@@ -525,11 +642,6 @@ async function loadSensitiveWordSets() {
   }
 }
 
-function resetToDefault() {
-  assignConfig(defaultRobotConfigCollection);
-  currentView.value = "list";
-}
-
 function createRobotId() {
   return `robot_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -591,16 +703,7 @@ async function copyConsultUrl() {
 
 async function removeActiveRobot() {
   if (!activeRobot.value || form.robots.length <= 1) return;
-  await ElMessageBox.confirm("删除后该机器人配置不可恢复，确认删除？", "删除机器人", {
-    type: "warning",
-  });
-  const removedId = activeRobot.value.id;
-  const index = form.robots.findIndex((robot) => robot.id === removedId);
-  form.robots.splice(index, 1);
-  if (form.defaultRobotId === removedId) {
-    form.defaultRobotId = form.robots.find((robot) => robot.enabled)?.id || form.robots[0].id;
-  }
-  activeRobotId.value = form.defaultRobotId;
+  await deleteRobot(activeRobot.value);
 }
 
 function addQuestion() {
@@ -630,14 +733,51 @@ function resetActivePrompt() {
   activeRobot.value.prompts[activePromptTab.value] = defaultPromptConfig[activePromptTab.value];
 }
 
-function buildPayload(): RobotConfigCollection {
-  const robots = form.robots.map((robot) => normalizeRobot(robot));
+function buildPayloadFromRobots(robotsSource: ConsultPageConfig[], defaultRobotId = form.defaultRobotId): RobotConfigCollection {
+  const robots = robotsSource.map((robot) => normalizeRobot(robot));
   return {
-    defaultRobotId: robots.some((robot) => robot.id === form.defaultRobotId)
-      ? form.defaultRobotId
+    defaultRobotId: robots.some((robot) => robot.id === defaultRobotId)
+      ? defaultRobotId
       : robots[0].id,
     robots,
   };
+}
+
+function buildPayload(): RobotConfigCollection {
+  return buildPayloadFromRobots(form.robots);
+}
+
+async function deleteRobot(robot: ConsultPageConfig) {
+  if (form.robots.length <= 1) return;
+  try {
+    await ElMessageBox.confirm(
+      `确定要删除机器人"${robot.name || robot.brand.name || "未命名机器人"}"吗？删除后该机器人配置不可恢复。`,
+      "确认删除",
+      { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" },
+    );
+  } catch {
+    return;
+  }
+
+  deletingRobotId.value = robot.id;
+  try {
+    const wasDeletingActiveRobot = activeRobotId.value === robot.id;
+    const nextRobots = form.robots.filter((item) => item.id !== robot.id);
+    const nextDefaultRobotId = form.defaultRobotId === robot.id
+      ? (nextRobots.find((item) => item.enabled)?.id || nextRobots[0].id)
+      : form.defaultRobotId;
+    const saved = await updateRobotConfigCollection(buildPayloadFromRobots(nextRobots, nextDefaultRobotId));
+    assignConfig(saved, wasDeletingActiveRobot ? nextDefaultRobotId : activeRobotId.value);
+    if (currentView.value === "config" && wasDeletingActiveRobot) {
+      currentView.value = "list";
+    }
+    ElMessage.success("删除成功");
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "删除失败";
+    ElMessage.error(message);
+  } finally {
+    deletingRobotId.value = "";
+  }
 }
 
 async function handleSave() {
@@ -692,13 +832,12 @@ function consultUrl(robotId: string) {
 
 <style scoped>
 .robot-manage-page {
+  padding: 32px;
   width: 100%;
   height: 100%;
-  overflow: auto;
   box-sizing: border-box;
-  padding: 28px;
-  background: #f6f8fb;
-  color: #1f2937;
+  overflow-y: auto;
+  background: #f7f8fa;
 }
 
 .page-header,
@@ -709,20 +848,30 @@ function consultUrl(robotId: string) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 20px;
 }
 
 .page-header {
-  margin-bottom: 22px;
+  margin-bottom: 20px;
 }
 
-.page-header h1,
-.robot-list-panel h2,
+.page-header h1 {
+  margin: 0;
+  color: #1f2937;
+  font-size: 24px;
+  font-weight: 600;
+}
+
+.page-header p {
+  margin: 8px 0 0;
+  color: #6b7280;
+  font-size: 14px;
+}
+
 .robot-toolbar h2 {
   margin: 0;
 }
 
-.page-header p,
 .robot-toolbar p {
   margin: 8px 0 0;
   color: #7b8798;
@@ -754,6 +903,10 @@ function consultUrl(robotId: string) {
 
 .header-actions,
 .toolbar-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
@@ -808,24 +961,22 @@ function consultUrl(robotId: string) {
 
 .robot-card {
   display: flex;
-  min-height: 188px;
+  min-height: 168px;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   padding: 20px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid #e8eaed;
   border-radius: 8px;
   background: #fff;
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.04);
   cursor: pointer;
-  transition: border-color 0.2s, box-shadow 0.2s, transform 0.2s;
+  transition: box-shadow 0.2s, border-color 0.2s;
 }
 
 .robot-card:hover,
 .robot-card:focus {
-  border-color: #3b82f6;
-  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.08);
+  border-color: #409eff;
+  box-shadow: 0 8px 24px rgba(31, 41, 55, 0.08);
   outline: none;
-  transform: translateY(-2px);
 }
 
 .robot-card-head,
@@ -834,7 +985,7 @@ function consultUrl(robotId: string) {
 .robot-tags {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .robot-card-head {
@@ -842,16 +993,16 @@ function consultUrl(robotId: string) {
 }
 
 .robot-card-logo {
-  width: 52px;
-  height: 52px;
+  width: 36px;
+  height: 36px;
   display: grid;
   place-items: center;
-  flex: 0 0 52px;
+  flex: 0 0 36px;
   overflow: hidden;
   border-radius: 8px;
-  background: #eef4ff;
-  color: #2563eb;
-  font-size: 22px;
+  background: #eef5ff;
+  color: #409eff;
+  font-size: 18px;
   font-weight: 800;
 }
 
@@ -867,10 +1018,10 @@ function consultUrl(robotId: string) {
 
 .robot-card-title h2 {
   overflow: hidden;
-  margin: 2px 0 8px;
+  margin: 0 0 8px;
   color: #1f2937;
-  font-size: 18px;
-  font-weight: 700;
+  font-size: 16px;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -898,8 +1049,9 @@ function consultUrl(robotId: string) {
 
 .robot-card-stats {
   flex-wrap: wrap;
-  color: #64748b;
-  font-size: 13px;
+  margin-top: 12px;
+  color: #9ca3af;
+  font-size: 12px;
 }
 
 .robot-card-stats span {
@@ -909,9 +1061,38 @@ function consultUrl(robotId: string) {
 }
 
 .robot-card-footer {
+  margin-top: auto;
   justify-content: space-between;
-  padding-top: 14px;
-  border-top: 1px solid #f1f5f9;
+  padding-top: 10px;
+}
+
+.robot-card-actions {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+.robot-tags {
+  gap: 8px;
+}
+
+.robot-tags :deep(.el-tag) {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.robot-card-actions :deep(.el-button) {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 6px;
+  font-size: 13px;
+}
+
+.robot-card-actions :deep(.el-button .el-icon) {
+  font-size: 13px;
 }
 
 .edit-panel,
@@ -920,15 +1101,107 @@ function consultUrl(robotId: string) {
 .preview-stack {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 20px;
 }
 
 .panel {
-  padding: 22px;
+  padding: 28px;
+}
+
+.config-tabs :deep(.el-tabs__header) {
+  margin-bottom: 22px;
+}
+
+.config-tabs :deep(.el-tabs__item) {
+  height: 42px;
+  padding: 0 20px;
+  font-size: 15px;
 }
 
 .config-tabs :deep(.el-tabs__content) {
-  padding-top: 12px;
+  padding-top: 4px;
+}
+
+.tab-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.tab-intro {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 18px;
+  border: 1px solid #e8edf5;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.tab-intro h3 {
+  margin: 0;
+  color: #111827;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.tab-intro p {
+  margin: 6px 0 0;
+  color: #64748b;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.action-intro {
+  align-items: center;
+}
+
+.config-section {
+  padding: 20px;
+  border: 1px solid #eef2f7;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.config-section + .config-section {
+  margin-top: 18px;
+}
+
+.config-section-title {
+  margin-bottom: 18px;
+}
+
+.config-section-title strong {
+  display: block;
+  color: #1f2937;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.config-section-title span {
+  display: block;
+  margin-top: 5px;
+  color: #7b8798;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.config-tabs :deep(.el-form-item) {
+  margin-bottom: 22px;
+}
+
+.config-tabs :deep(.el-form-item__label) {
+  margin-bottom: 8px;
+  color: #374151;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.config-tabs :deep(.el-input__wrapper),
+.config-tabs :deep(.el-textarea__inner),
+.config-tabs :deep(.el-select__wrapper) {
+  border-radius: 8px;
 }
 
 .prompt-tabs :deep(.el-textarea__inner) {
@@ -936,26 +1209,68 @@ function consultUrl(robotId: string) {
   line-height: 1.6;
 }
 
+.prompt-section {
+  padding-top: 12px;
+}
+
 .tab-head {
-  margin-bottom: 14px;
+  margin-bottom: 20px;
 }
 
 .tab-head h3 {
   margin: 0;
+  color: #1f2937;
+  font-size: 16px;
+  font-weight: 600;
 }
 
 .form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 2px 24px;
 }
 
 .upload-row,
 .knowledge-summary {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   flex-wrap: wrap;
+}
+
+.knowledge-overview {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: 14px;
+  margin-bottom: 20px;
+}
+
+.knowledge-overview > div {
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.knowledge-overview strong,
+.knowledge-overview span {
+  display: block;
+}
+
+.knowledge-overview strong {
+  overflow: hidden;
+  color: #1f2937;
+  font-size: 16px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.knowledge-overview span {
+  margin-top: 6px;
+  color: #7b8798;
+  font-size: 12px;
 }
 
 .image-preview {
@@ -998,8 +1313,9 @@ function consultUrl(robotId: string) {
 .question-edit-row {
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr) 36px;
-  gap: 10px;
+  gap: 14px;
   align-items: center;
+  padding: 10px 0;
 }
 
 .question-edit-row span {
@@ -1009,14 +1325,45 @@ function consultUrl(robotId: string) {
 }
 
 .tool-edit-card {
-  padding: 16px;
+  padding: 20px;
   border: 1px solid #eef2f7;
   border-radius: 8px;
   background: #fbfdff;
 }
 
 .tool-edit-head {
-  margin-bottom: 12px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.tool-edit-head strong,
+.tool-edit-head span {
+  display: block;
+}
+
+.tool-edit-head strong {
+  color: #1f2937;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.tool-edit-head span {
+  margin-top: 4px;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.inline-empty {
+  display: grid;
+  place-items: center;
+  min-height: 92px;
+  border: 1px dashed #d8dde6;
+  border-radius: 8px;
+  color: #94a3b8;
+  font-size: 13px;
 }
 
 .preview-brand {
@@ -1144,17 +1491,24 @@ function consultUrl(robotId: string) {
   .robot-grid {
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   }
+
+  .form-grid,
+  .knowledge-overview {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 720px) {
   .robot-manage-page {
-    padding: 18px;
+    padding: 16px;
   }
 
   .page-header,
   .header-actions,
   .robot-toolbar,
-  .toolbar-actions {
+  .toolbar-actions,
+  .tab-intro,
+  .action-intro {
     align-items: stretch;
     flex-direction: column;
   }
@@ -1162,6 +1516,15 @@ function consultUrl(robotId: string) {
   .form-grid,
   .preview-tools {
     grid-template-columns: 1fr;
+  }
+
+  .panel {
+    padding: 20px;
+  }
+
+  .config-tabs :deep(.el-tabs__item) {
+    padding: 0 14px;
+    font-size: 14px;
   }
 
   .header-actions .el-input,
