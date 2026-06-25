@@ -12,6 +12,7 @@ from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.consult_page import router as consult_page_router
 from app.api.knowledge import router as knowledge_router
+from app.api.llm_wiki import router as llm_wiki_router
 from app.api.quality import router as quality_router
 from app.api.service_records import router as service_records_router
 from app.api.skills import router as skills_router
@@ -81,6 +82,7 @@ app.add_middleware(
 app.include_router(chat_router)
 app.include_router(annotations_router)
 app.include_router(knowledge_router)
+app.include_router(llm_wiki_router)
 app.include_router(auth_router)
 app.include_router(analytics_router)
 app.include_router(consult_page_router)

@@ -30,6 +30,12 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAdmin: true },
   },
   {
+    path: "/llm-wiki",
+    name: "llm-wiki",
+    component: () => import("@/views/LlmWikiView.vue"),
+    meta: { requiresAdmin: true },
+  },
+  {
     path: "/sensitive-words",
     name: "sensitive-words",
     component: () => import("@/views/SensitiveWordView.vue"),

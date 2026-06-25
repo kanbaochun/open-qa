@@ -142,7 +142,21 @@
         @click="handleSkillsClick"
       >
         <el-icon class="item-icon"><DataAnalysis /></el-icon>
-        <span>技能</span>
+        <span>技能管理</span>
+      </div>
+    </div>
+
+    <div v-if="authStore.isAdmin" class="sidebar-divider" />
+
+    <!-- LLM Wiki Navigation -->
+    <div v-if="authStore.isAdmin" class="section">
+      <div
+        class="nav-item"
+        :class="{ active: route.path === '/llm-wiki' }"
+        @click="router.push('/llm-wiki')"
+      >
+        <el-icon class="item-icon"><FolderOpened /></el-icon>
+        <span>LLM Wiki 管理</span>
       </div>
     </div>
 

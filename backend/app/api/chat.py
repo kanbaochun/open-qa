@@ -7,7 +7,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.exc import ProgrammingError
 from starlette.responses import StreamingResponse
 from app.core.agent import stream_agent_response
-from app.core.llm import stream_chat as stream_llm_chat
 from app.core.security import get_current_user
 from app.api.consult_page import get_robot_prompt_config, get_robot_sensitive_word_config
 from app.models.base import async_session
@@ -70,18 +69,6 @@ def _parse_history(value) -> list[dict[str, str]]:
         if content.strip():
             history.append({"role": role, "content": content})
     return history
-
-
-def _build_llm_messages(history: list[dict[str, str]], content: str, system_prompt: str | None = None) -> list[dict[str, str]]:
-    messages = [
-        {
-            "role": "system",
-            "content": system_prompt or "你是智能问答管理后台的通用问答助手。请直接、准确地回答用户问题。",
-        }
-    ]
-    messages.extend(history[-20:])
-    messages.append({"role": "user", "content": content})
-    return messages
 
 
 async def _sensitive_block_reply(content: str, robot_id: str | None) -> str | None:
@@ -202,10 +189,24 @@ async def _stream_direct_chat(body: dict, source: str):
                 yield _sse_data({"content": blocked_reply})
                 yield _sse_data("[DONE]")
             else:
-                async for chunk in stream_llm_chat(_build_llm_messages(chat_history, content, prompts.get("answer"))):
-                    answer += chunk
-                    yield _sse_data({"content": chunk})
-                yield _sse_data("[DONE]")
+                messages = [*chat_history, {"role": "user", "content": content}]
+                async for event_type, data in stream_agent_response(
+                    messages,
+                    knowledge_base_ids=[],
+                    system_prompt=prompts.get("answer"),
+                ):
+                    if event_type == "token":
+                        chunk = str(data.get("content", ""))
+                        answer += chunk
+                        yield _sse_data({"content": chunk})
+                    elif event_type == "done":
+                        answer = str(data.get("content") or answer)
+                    elif event_type == "error":
+                        status = "error"
+                        error_message = str(data.get("message", "服务暂时不可用"))
+                        yield _sse_data({"error": error_message, "message": error_message})
+                if not error_message:
+                    yield _sse_data("[DONE]")
         except Exception as e:
             logger.exception("Direct chat stream error")
             status = "error"

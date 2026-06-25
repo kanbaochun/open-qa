@@ -424,7 +424,7 @@
                         resize="vertical"
                       />
                     </el-tab-pane>
-                    <el-tab-pane label="技能" name="skill">
+                    <el-tab-pane label="技能管理" name="skill">
                       <el-input
                         v-model="activeRobot.prompts.skill"
                         type="textarea"
