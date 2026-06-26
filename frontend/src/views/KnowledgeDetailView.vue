@@ -936,6 +936,7 @@ import {
   type KnowledgeGraphPreviewNode,
   type KnowledgeGraphStatus,
 } from "@/api/knowledge";
+import { apiUrl } from "@/config/api";
 
 type GraphCanvasNode = KnowledgeGraphPreviewNode & {
   x: number;
@@ -1838,7 +1839,7 @@ function openGraphDetailSource(detail: KnowledgeGraphNodeDetail) {
     previewFile(doc);
     return;
   }
-  window.open(`/api/knowledge/public/documents/${detail.document_id}/original`, "_blank");
+  window.open(apiUrl(`/knowledge/public/documents/${detail.document_id}/original`), "_blank");
 }
 
 async function handleSearch() {

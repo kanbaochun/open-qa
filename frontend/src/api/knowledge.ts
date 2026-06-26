@@ -1,4 +1,5 @@
 import client from "./client";
+import { apiUrl } from "@/config/api";
 
 // ── Types ──────────────────────────────────────────────
 
@@ -329,7 +330,7 @@ export async function deleteKbFaq(
 }
 
 export function getFaqImportTemplateUrl(kbId: number): string {
-  return withToken(`/api/knowledge/bases/${kbId}/faqs/import-template`);
+  return withToken(apiUrl(`/knowledge/bases/${kbId}/faqs/import-template`));
 }
 
 export async function importKbFaqs(
@@ -458,7 +459,7 @@ export async function buildKnowledgeGraph(
   const token = localStorage.getItem("token");
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
-  const response = await fetch(`/api/knowledge/bases/${kbId}/graph/build`, {
+  const response = await fetch(apiUrl(`/knowledge/bases/${kbId}/graph/build`), {
     method: "POST",
     headers,
   });
@@ -514,11 +515,11 @@ export async function buildKnowledgeGraph(
 // ── 下载 / 预览 ────────────────────────────────────────
 
 export function getDownloadUrl(kbId: number, docId: number): string {
-  return withToken(`/api/knowledge/bases/${kbId}/documents/${docId}/download`);
+  return withToken(apiUrl(`/knowledge/bases/${kbId}/documents/${docId}/download`));
 }
 
 export function getPreviewUrl(kbId: number, docId: number): string {
-  return withToken(`/api/knowledge/bases/${kbId}/documents/${docId}/preview`);
+  return withToken(apiUrl(`/knowledge/bases/${kbId}/documents/${docId}/preview`));
 }
 
 function isDirectTextPreview(doc: DocumentItem): boolean {
@@ -534,7 +535,7 @@ export function getDocumentPreviewUrl(kbId: number, doc: DocumentItem): string {
 }
 
 export function getKnowledgeImagePreviewUrl(url: string): string {
-  return withToken(`/api/knowledge/images/preview?url=${encodeURIComponent(url)}`);
+  return withToken(apiUrl(`/knowledge/images/preview?url=${encodeURIComponent(url)}`));
 }
 
 function withToken(url: string): string {

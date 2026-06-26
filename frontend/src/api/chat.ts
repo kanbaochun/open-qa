@@ -182,7 +182,7 @@ export async function streamChat(
   robotId?: string,
   robotName?: string,
 ): Promise<void> {
-  const endpoint = knowledgeBaseIds.length > 0 ? "/api/chat/stream" : "/api/chat/direct-stream";
+  const endpoint = knowledgeBaseIds.length > 0 ? apiUrl("/chat/stream") : apiUrl("/chat/direct-stream");
   return streamChatRequest(endpoint, content, knowledgeBaseIds, history, topK, cbs, true, { robotId, robotName });
 }
 
@@ -194,7 +194,7 @@ export async function streamPublicChat(
   cbs: ChatStreamCallbacks,
   userContext: ChatUserContext = {},
 ): Promise<void> {
-  const endpoint = knowledgeBaseIds.length > 0 ? "/api/chat/public-stream" : "/api/chat/public-direct-stream";
+  const endpoint = knowledgeBaseIds.length > 0 ? apiUrl("/chat/public-stream") : apiUrl("/chat/public-direct-stream");
   return streamChatRequest(endpoint, content, knowledgeBaseIds, history, topK, cbs, false, userContext);
 }
 
@@ -258,3 +258,4 @@ async function streamChatRequest(
     cbs.onThinking,
   );
 }
+import { apiUrl } from "@/config/api";

@@ -1,4 +1,5 @@
 import client from "./client";
+import { apiUrl } from "@/config/api";
 
 export interface ConsultBrandConfig {
   name: string;
@@ -222,7 +223,7 @@ export const defaultRobotConfigCollection: RobotConfigCollection = {
 export async function getConsultPageConfig(robotId?: string): Promise<ConsultPageConfig> {
   const params = new URLSearchParams();
   if (robotId) params.set("robot_id", robotId);
-  const url = `/api/consult-page/config${params.toString() ? `?${params}` : ""}`;
+  const url = apiUrl(`/consult-page/config${params.toString() ? `?${params}` : ""}`);
   const res = await fetch(url, {
     headers: { Accept: "application/json" },
   });

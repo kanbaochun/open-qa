@@ -1,4 +1,5 @@
 import client from "./client";
+import { apiUrl } from "@/config/api";
 
 export type LlmWikiNodeType = "directory" | "file";
 
@@ -93,7 +94,7 @@ export async function ingestFile(path: string, callbacks: LlmWikiIngestCallbacks
 
 export async function runWorkflow(payload: LlmWikiWorkflowPayload, callbacks: LlmWikiIngestCallbacks): Promise<void> {
   const token = localStorage.getItem("token");
-  const response = await fetch("/api/llm-wiki/workflow", {
+  const response = await fetch(apiUrl("/llm-wiki/workflow"), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

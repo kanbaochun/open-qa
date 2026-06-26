@@ -1,4 +1,5 @@
 import client from "./client";
+import { apiUrl } from "@/config/api";
 
 export type QualityFeedbackType = "like" | "dislike";
 
@@ -35,7 +36,7 @@ export interface SubmitQualityFeedbackPayload {
 }
 
 export async function submitQualityFeedback(payload: SubmitQualityFeedbackPayload): Promise<QualityFeedbackItem> {
-  const res = await fetch("/api/quality/feedback", {
+  const res = await fetch(apiUrl("/quality/feedback"), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

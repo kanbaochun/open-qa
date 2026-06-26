@@ -1,5 +1,6 @@
 import axios, { type AxiosError, type InternalAxiosRequestConfig } from "axios";
 import { ElMessage } from "element-plus";
+import { API_BASE_URL } from "@/config/api";
 
 type ApiErrorResponse = {
   detail?: unknown;
@@ -26,7 +27,7 @@ function formatErrorDetail(detail: unknown): string | undefined {
 }
 
 const client = axios.create({
-  baseURL: "/api",
+  baseURL: API_BASE_URL,
   timeout: 30000,
   headers: { "Content-Type": "application/json" },
 });
