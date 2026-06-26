@@ -42,7 +42,24 @@ _document_parse_semaphore_limit = 0
 _llm_chunk_semaphore: asyncio.Semaphore | None = None
 _llm_chunk_semaphore_limit = 0
 
-ALLOWED_EXTENSIONS = {".pdf", ".doc", ".docx", ".ppt", ".pptx", ".md", ".txt", ".markdown"}
+ALLOWED_EXTENSIONS = {
+    ".pdf",
+    ".doc",
+    ".docx",
+    ".ppt",
+    ".pptx",
+    ".md",
+    ".txt",
+    ".markdown",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".bmp",
+    ".webp",
+    ".tif",
+    ".tiff",
+}
 TEXT_DIRECT_EXTENSIONS = {".md", ".markdown", ".txt"}
 ACTIVE_PARSE_STATUSES = {"queued", "parsing", "chunking"}
 OFFICE_EXTENSIONS_REQUIRING_PDF_CONVERSION = {".doc", ".ppt"}
@@ -391,6 +408,107 @@ async def parse_document_for_mineu(content: bytes, filename: str) -> dict:
         filename,
     )
     return await parse_document_bytes_with_remote_service(pdf_content, pdf_filename)
+
+
+class _ThinkingOffCompletions:
+    def __init__(self, completions) -> None:
+        self._completions = completions
+
+    def create(self, *args, **kwargs):
+        extra_body = kwargs.pop("extra_body", {}) or {}
+        extra_body["chat_template_kwargs"] = {
+            **extra_body.get("chat_template_kwargs", {}),
+            "enable_thinking": False,
+        }
+        kwargs["extra_body"] = extra_body
+        return self._completions.create(*args, **kwargs)
+
+
+class _ThinkingOffChat:
+    def __init__(self, chat) -> None:
+        self.completions = _ThinkingOffCompletions(chat.completions)
+
+
+class _ThinkingOffClient:
+    def __init__(self, client) -> None:
+        self._client = client
+        self.chat = _ThinkingOffChat(client.chat)
+
+    def __getattr__(self, name: str):
+        return getattr(self._client, name)
+
+
+def _build_markitdown_llm_client():
+    from openai import OpenAI
+
+    client = OpenAI(
+        api_key=settings.LLM_API_KEY,
+        base_url=settings.LLM_BASE_URL,
+        timeout=settings.DOCUMENT_PARSE_TIMEOUT_SECONDS,
+        max_retries=settings.LLM_MAX_RETRIES,
+    )
+    if settings.DOCUMENT_PARSE_MARKITDOWN_ENABLE_THINKING:
+        return client
+    return _ThinkingOffClient(client)
+
+
+def _parse_document_with_markitdown_sync(content: bytes, filename: str) -> str:
+    try:
+        from markitdown import MarkItDown
+    except ModuleNotFoundError as exc:
+        raise ValueError("MarkItDown 未安装，请先同步后端依赖") from exc
+
+    source_content = content
+    source_filename = Path(filename).name or "document"
+    if Path(source_filename).suffix.lower() in OFFICE_EXTENSIONS_REQUIRING_PDF_CONVERSION:
+        source_content, source_filename = convert_office_to_pdf_bytes(content, source_filename)
+
+    with tempfile.TemporaryDirectory(prefix="openqa_markitdown_") as tmp_dir:
+        source_path = Path(tmp_dir) / source_filename
+        source_path.write_bytes(source_content)
+        converter = MarkItDown(
+            enable_plugins=settings.DOCUMENT_PARSE_MARKITDOWN_ENABLE_PLUGINS,
+            llm_client=_build_markitdown_llm_client(),
+            llm_model=settings.LLM_MODEL,
+        )
+        result = converter.convert(str(source_path))
+
+    markdown = getattr(result, "text_content", None) or getattr(result, "markdown", None)
+    if not isinstance(markdown, str) or not markdown.strip():
+        raise ValueError("MarkItDown 未返回 Markdown 内容")
+    return markdown
+
+
+async def parse_document_with_markitdown(content: bytes, filename: str) -> str:
+    return await asyncio.to_thread(_parse_document_with_markitdown_sync, content, filename)
+
+
+async def parse_document_content(content: bytes, filename: str) -> str:
+    """Parse document bytes into Markdown using the configured parser."""
+    if is_direct_text_file(filename):
+        return decode_text_content(content)
+
+    engine = (settings.DOCUMENT_PARSE_ENGINE or "markitdown").strip().lower()
+    if engine in {"mineu", "mine-u", "remote"}:
+        parse_payload = await parse_document_for_mineu(content, filename)
+        return await asyncio.to_thread(
+            extract_markdown_with_uploaded_images,
+            parse_payload,
+            filename,
+        )
+
+    try:
+        return await parse_document_with_markitdown(content, filename)
+    except Exception:
+        if engine in {"markitdown", "auto"}:
+            logger.exception("MarkItDown document parse failed; falling back to MineU: %s", filename)
+            parse_payload = await parse_document_for_mineu(content, filename)
+            return await asyncio.to_thread(
+                extract_markdown_with_uploaded_images,
+                parse_payload,
+                filename,
+            )
+        raise
 
 
 async def parse_document_bytes_with_remote_service(content: bytes, filename: str) -> dict:
@@ -1262,15 +1380,7 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
                     doc.status = "parsing"
                     await session.commit()
 
-            if is_direct_text_file(filename):
-                text = decode_text_content(content)
-            else:
-                parse_payload = await parse_document_for_mineu(content, filename)
-                text = await asyncio.to_thread(
-                    extract_markdown_with_uploaded_images,
-                    parse_payload,
-                    filename,
-                )
+            text = await parse_document_content(content, filename)
         if not text.strip():
             raise ValueError("文档解析为空")
 
@@ -1395,15 +1505,7 @@ async def ingest_document_to_kb(
                     doc.status = "parsing"
                     await session.commit()
 
-            if is_direct_text_file(file.filename):
-                text = decode_text_content(content)
-            else:
-                parse_payload = await parse_document_for_mineu(content, file.filename)
-                text = await asyncio.to_thread(
-                    extract_markdown_with_uploaded_images,
-                    parse_payload,
-                    file.filename,
-                )
+            text = await parse_document_content(content, file.filename)
 
         if not text.strip():
             async with async_session() as session:

@@ -124,7 +124,121 @@ class KnowledgeFaqChunk(Base):
     )
 
 
+class KnowledgeGraphEntity(Base):
+    __tablename__ = "knowledge_graph_entities"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    knowledge_base_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("knowledge_bases.id", ondelete="CASCADE"), nullable=False
+    )
+    entity_type: Mapped[str] = mapped_column(String(80), default="subject")
+    name: Mapped[str] = mapped_column(String(300), nullable=False)
+    normalized_name: Mapped[str] = mapped_column(String(300), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="")
+    embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(get_embedding_dim()), nullable=True
+    )
+    meta: Mapped[dict] = mapped_column(
+        "metadata",
+        JSONB,
+        default=dict,
+        nullable=False,
+        server_default="{}",
+    )
+    created_at: Mapped[DateTime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[DateTime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class KnowledgeGraphEvent(Base):
+    __tablename__ = "knowledge_graph_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    knowledge_base_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("knowledge_bases.id", ondelete="CASCADE"), nullable=False
+    )
+    document_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("documents.id", ondelete="CASCADE"), nullable=False
+    )
+    document_chunk_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("document_chunks.id", ondelete="CASCADE"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(500), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, default="")
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    rank: Mapped[int] = mapped_column(Integer, default=0)
+    title_embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(get_embedding_dim()), nullable=True
+    )
+    content_embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(get_embedding_dim()), nullable=True
+    )
+    meta: Mapped[dict] = mapped_column(
+        "metadata",
+        JSONB,
+        default=dict,
+        nullable=False,
+        server_default="{}",
+    )
+    created_at: Mapped[DateTime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[DateTime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class KnowledgeGraphEventEntity(Base):
+    __tablename__ = "knowledge_graph_event_entities"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("knowledge_graph_events.id", ondelete="CASCADE"), nullable=False
+    )
+    entity_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("knowledge_graph_entities.id", ondelete="CASCADE"), nullable=False
+    )
+    weight: Mapped[int] = mapped_column(Integer, default=1)
+    description: Mapped[str] = mapped_column(Text, default="")
+    meta: Mapped[dict] = mapped_column(
+        "metadata",
+        JSONB,
+        default=dict,
+        nullable=False,
+        server_default="{}",
+    )
+    created_at: Mapped[DateTime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
 Index("ix_documents_knowledge_base_id", Document.knowledge_base_id)
 Index("ix_document_chunks_document_id", DocumentChunk.document_id)
 Index("ix_knowledge_faqs_knowledge_base_id", KnowledgeFaq.knowledge_base_id)
 Index("ix_knowledge_faq_chunks_faq_id", KnowledgeFaqChunk.faq_id)
+Index("ix_kg_entities_kb", KnowledgeGraphEntity.knowledge_base_id)
+Index(
+    "uq_kg_entities_kb_type_name",
+    KnowledgeGraphEntity.knowledge_base_id,
+    KnowledgeGraphEntity.entity_type,
+    KnowledgeGraphEntity.normalized_name,
+    unique=True,
+)
+Index("ix_kg_events_kb", KnowledgeGraphEvent.knowledge_base_id)
+Index("ix_kg_events_document", KnowledgeGraphEvent.document_id)
+Index(
+    "uq_kg_events_chunk",
+    KnowledgeGraphEvent.document_chunk_id,
+    unique=True,
+)
+Index("ix_kg_event_entities_event", KnowledgeGraphEventEntity.event_id)
+Index("ix_kg_event_entities_entity", KnowledgeGraphEventEntity.entity_id)
+Index(
+    "uq_kg_event_entities_pair",
+    KnowledgeGraphEventEntity.event_id,
+    KnowledgeGraphEventEntity.entity_id,
+    unique=True,
+)

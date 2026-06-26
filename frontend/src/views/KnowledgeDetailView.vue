@@ -37,7 +37,7 @@
               :show-file-list="false"
               :auto-upload="true"
               :http-request="handleQueuedUpload"
-              accept=".pdf,.doc,.docx,.ppt,.pptx,.md,.txt,.markdown"
+              accept=".pdf,.doc,.docx,.ppt,.pptx,.md,.txt,.markdown,.png,.jpg,.jpeg,.gif,.bmp,.webp,.tif,.tiff"
             >
               <el-button type="primary" :icon="Plus" :loading="store.uploading">
                 {{ uploadButtonText }}
@@ -329,6 +329,259 @@
                   @size-change="handleFaqPageSizeChange"
                   @current-change="handleFaqPageChange"
                 />
+              </div>
+            </section>
+          </el-tab-pane>
+
+          <el-tab-pane label="图谱检索" name="graph">
+            <section class="graph-workbench">
+              <div class="graph-command-bar">
+                <div class="graph-stat-group">
+                  <div class="graph-stat-chip">
+                    <span>实体</span>
+                    <strong>{{ graphStatus?.entity_count ?? 0 }}</strong>
+                  </div>
+                  <div class="graph-stat-chip">
+                    <span>事件</span>
+                    <strong>{{ graphStatus?.event_count ?? 0 }}</strong>
+                  </div>
+                  <div class="graph-stat-chip">
+                    <span>关系</span>
+                    <strong>{{ graphStatus?.edge_count ?? 0 }}</strong>
+                  </div>
+                  <div class="graph-stat-chip graph-stat-wide">
+                    <span>最近构建</span>
+                    <strong>{{ graphStatus?.latest_updated_at ? formatTime(graphStatus.latest_updated_at) : "暂无" }}</strong>
+                  </div>
+                </div>
+                <div class="graph-command-actions">
+                  <el-button :icon="Refresh" :loading="graphPreviewLoading" @click="loadGraphPreview">
+                    刷新预览
+                  </el-button>
+                  <el-button
+                    v-if="authStore.isAdmin"
+                    type="primary"
+                    :icon="Refresh"
+                    :loading="graphBuilding"
+                    @click="handleBuildGraph"
+                  >
+                    构建图谱
+                  </el-button>
+                </div>
+              </div>
+
+              <div v-if="graphBuildLogs.length > 0" class="graph-build-log">
+                <div
+                  v-for="(log, index) in graphBuildLogs"
+                  :key="index"
+                  class="graph-build-log-line"
+                >
+                  {{ log }}
+                </div>
+              </div>
+
+              <div class="graph-layout">
+                <div class="graph-canvas-shell">
+                  <div class="graph-canvas-toolbar">
+                    <el-input
+                      v-model="graphNodeKeyword"
+                      class="graph-node-search"
+                      clearable
+                      :prefix-icon="Search"
+                      placeholder="搜索节点"
+                    />
+                    <div class="graph-canvas-actions">
+                      <el-button @click="graphZoom = Math.max(0.7, graphZoom - 0.1)">-</el-button>
+                      <span>{{ Math.round(graphZoom * 100) }}%</span>
+                      <el-button @click="graphZoom = Math.min(1.5, graphZoom + 0.1)">+</el-button>
+                      <el-button @click="resetGraphView">重置</el-button>
+                      <el-button @click="expandAllGraph">展开全部</el-button>
+                    </div>
+                  </div>
+                  <div class="graph-legend">
+                    <span><i class="legend-entity" />实体索引节点</span>
+                    <span><i class="legend-event" />事项节点</span>
+                    <span><i class="legend-edge" />实体参与/索引事项</span>
+                  </div>
+
+                  <div v-loading="graphPreviewLoading" class="graph-canvas">
+                    <svg
+                      ref="graphSvgRef"
+                      class="graph-svg"
+                      :viewBox="`0 0 ${GRAPH_CANVAS_WIDTH} ${GRAPH_CANVAS_HEIGHT}`"
+                      role="img"
+                      aria-label="知识图谱预览"
+                    >
+                      <defs>
+                        <pattern id="graph-grid" width="22" height="22" patternUnits="userSpaceOnUse">
+                          <circle cx="1" cy="1" r="1" fill="#dce6f5" />
+                        </pattern>
+                        <marker id="graph-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                          <path d="M 0 0 L 10 5 L 0 10 z" fill="#a7b0c0" />
+                        </marker>
+                      </defs>
+                      <rect :width="GRAPH_CANVAS_WIDTH" :height="GRAPH_CANVAS_HEIGHT" fill="url(#graph-grid)" />
+                      <g :transform="`translate(${GRAPH_CENTER_X} ${GRAPH_CENTER_Y}) scale(${graphZoom}) translate(-${GRAPH_CENTER_X} -${GRAPH_CENTER_Y})`">
+                        <g v-for="edge in graphCanvasEdges" :key="edge.id" class="graph-edge">
+                          <path :d="graphEdgePath(edge)" marker-end="url(#graph-arrow)" />
+                        </g>
+                        <g
+                          v-for="node in graphCanvasNodes"
+                          :key="node.id"
+                          class="graph-node"
+                          :class="[
+                            `graph-node-${node.type}`,
+                            {
+                              'graph-node-selected': selectedGraphNodeKey === node.id,
+                              'graph-node-dragging': graphDragState?.id === node.id,
+                              'graph-node-expanded': node.expanded,
+                              'graph-node-root': node.root,
+                            },
+                          ]"
+                          :transform="`translate(${node.x - node.width / 2} ${node.y - node.height / 2})`"
+                          role="button"
+                          tabindex="0"
+                          @pointerdown="startGraphNodeDrag($event, node)"
+                          @click="handleGraphNodeClick(node)"
+                          @keyup.enter="handleGraphNodeClick(node)"
+                        >
+                          <title>{{ node.label }}</title>
+                          <rect :width="node.width" :height="node.height" rx="7" />
+                          <text x="14" :y="node.height / 2 + 1">{{ node.type === "entity" ? "◆" : "▣" }}</text>
+                          <text
+                            x="34"
+                            :y="node.height / 2 - ((node.labelLines.length - 1) * GRAPH_NODE_LINE_HEIGHT) / 2 + 1"
+                          >
+                            <tspan
+                              v-for="(line, lineIndex) in node.labelLines"
+                              :key="`${node.id}-line-${lineIndex}`"
+                              x="34"
+                              :dy="lineIndex === 0 ? 0 : GRAPH_NODE_LINE_HEIGHT"
+                            >
+                              {{ line }}
+                            </tspan>
+                          </text>
+                        </g>
+                      </g>
+                    </svg>
+
+                    <div v-if="graphCanvasNodes.length === 0 && !graphPreviewLoading" class="graph-preview-empty">
+                      <el-icon :size="42"><Search /></el-icon>
+                      <h3>暂无可预览图谱</h3>
+                      <p>{{ graphStatus?.schema_ready === false ? "请先执行数据库迁移并构建图谱。" : "构建图谱后可在这里查看实体、事件和关系。" }}</p>
+                    </div>
+
+                    <div v-if="graphCanvasNodes.length > 0" class="graph-minimap">
+                      <svg :viewBox="`0 0 ${GRAPH_CANVAS_WIDTH} ${GRAPH_CANVAS_HEIGHT}`">
+                        <line
+                          v-for="edge in graphCanvasEdges"
+                          :key="`mini-${edge.id}`"
+                          :x1="edge.sourceNode.x"
+                          :y1="edge.sourceNode.y"
+                          :x2="edge.targetNode.x"
+                          :y2="edge.targetNode.y"
+                        />
+                        <circle
+                          v-for="node in graphCanvasNodes"
+                          :key="`mini-${node.id}`"
+                          :cx="node.x"
+                          :cy="node.y"
+                          :r="node.type === 'entity' ? 10 : 7"
+                          :class="`mini-${node.type}`"
+                        />
+                      </svg>
+                    </div>
+                  </div>
+                </div>
+
+                <aside class="graph-side-panel">
+                  <div v-loading="graphNodeDetailLoading" class="graph-detail-card">
+                    <div class="graph-detail-header">
+                      <div>
+                        <span>知识详情</span>
+                        <h3>{{ graphNodeDetailTitle }}</h3>
+                      </div>
+                      <el-button
+                        v-if="selectedGraphNodeKey"
+                        text
+                        size="small"
+                        @click="clearGraphNodeDetail"
+                      >
+                        清除
+                      </el-button>
+                    </div>
+
+                    <div v-if="!selectedGraphNodeKey && !graphNodeDetailLoading" class="graph-detail-empty">
+                      点击图谱节点查看对应知识。
+                    </div>
+
+                    <template v-else-if="graphNodeDetail">
+                      <template v-if="graphNodeDetail.type === 'entity'">
+                        <div class="graph-detail-meta">
+                          <span>{{ graphNodeDetail.entity_type || "subject" }}</span>
+                          <span>{{ graphNodeDetail.event_count }} 个关联事项</span>
+                        </div>
+                        <div
+                          v-if="graphNodeDetail.description"
+                          class="graph-detail-content graph-markdown-content"
+                          v-html="renderGraphMarkdown(graphNodeDetail.description)"
+                        />
+                        <div class="graph-detail-events">
+                          <button
+                            v-for="event in graphAlignedDetailEvents"
+                            :key="event.id"
+                            type="button"
+                            class="graph-detail-event-button"
+                            :class="{ 'graph-detail-linked': event.inPreview }"
+                            :disabled="!event.inPreview"
+                            @click="event.inPreview && openGraphNodeFromDetail('event', event.id)"
+                          >
+                            <strong>{{ event.title }}</strong>
+                            <span>{{ event.file_name || `文档 #${event.document_id}` }} · #{{ event.chunk_id + 1 }}</span>
+                            <em v-if="event.summary || event.relation">{{ graphPlainText(event.summary || event.relation || "") }}</em>
+                            <small v-if="!event.inPreview">未在当前图谱预览中</small>
+                          </button>
+                        </div>
+                      </template>
+
+                      <template v-else>
+                        <div class="graph-detail-meta">
+                          <span>{{ graphNodeDetail.file_name || `文档 #${graphNodeDetail.document_id}` }}</span>
+                          <span>切片 #{{ graphNodeDetail.chunk_id + 1 }}</span>
+                        </div>
+                        <div
+                          v-if="graphNodeDetail.summary"
+                          class="graph-detail-content graph-markdown-content"
+                          v-html="renderGraphMarkdown(graphNodeDetail.summary)"
+                        />
+                        <div
+                          class="graph-detail-content graph-detail-source graph-markdown-content"
+                          v-html="renderGraphMarkdown(graphNodeDetail.content)"
+                        />
+                        <div class="graph-detail-entities">
+                          <button
+                            v-for="entity in graphAlignedDetailEntities"
+                            :key="entity.id"
+                            type="button"
+                            :class="{ 'graph-detail-linked': entity.inPreview }"
+                            :disabled="!entity.inPreview"
+                            @click="entity.inPreview && openGraphNodeFromDetail('entity', entity.id)"
+                          >
+                            {{ entity.name }}
+                          </button>
+                        </div>
+                        <el-button
+                          size="small"
+                          class="graph-detail-source-button"
+                          @click="openGraphDetailSource(graphNodeDetail)"
+                        >
+                          查看原文
+                        </el-button>
+                      </template>
+                    </template>
+                  </div>
+
+                </aside>
               </div>
             </section>
           </el-tab-pane>
@@ -644,7 +897,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, nextTick, onMounted, reactive, watch } from "vue";
+import { ref, computed, nextTick, onBeforeUnmount, onMounted, reactive, watch } from "vue";
 import { useRouter, useRoute } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import type { UploadRequestOptions } from "element-plus";
@@ -665,13 +918,65 @@ import {
 import { useKnowledgeStore } from "@/stores/knowledge";
 import { useAuthStore } from "@/stores/auth";
 import {
+  buildKnowledgeGraph,
   getDocumentPreviewUrl,
   getFaqImportTemplateUrl,
   getDownloadUrl,
+  getKnowledgeGraphNodeDetail,
+  getKnowledgeGraphPreview,
+  getKnowledgeGraphStatus,
   getKnowledgeImagePreviewUrl,
   type DocumentItem,
   type FaqKnowledgeItem,
+  type KnowledgeGraphEntityRef,
+  type KnowledgeGraphEventRef,
+  type KnowledgeGraphNodeDetail,
+  type KnowledgeGraphPreview,
+  type KnowledgeGraphPreviewEdge,
+  type KnowledgeGraphPreviewNode,
+  type KnowledgeGraphStatus,
 } from "@/api/knowledge";
+
+type GraphCanvasNode = KnowledgeGraphPreviewNode & {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  labelLines: string[];
+  expanded: boolean;
+  root: boolean;
+};
+
+type GraphCanvasEdge = KnowledgeGraphPreviewEdge & {
+  sourceNode: GraphCanvasNode;
+  targetNode: GraphCanvasNode;
+};
+
+type GraphNodePosition = {
+  x: number;
+  y: number;
+};
+
+type GraphDragState = {
+  id: string;
+  pointerId: number;
+  offsetX: number;
+  offsetY: number;
+  startX: number;
+  startY: number;
+  moved: boolean;
+};
+
+const GRAPH_CANVAS_WIDTH = 1280;
+const GRAPH_CANVAS_HEIGHT = 760;
+const GRAPH_CENTER_X = GRAPH_CANVAS_WIDTH / 2;
+const GRAPH_CENTER_Y = GRAPH_CANVAS_HEIGHT / 2;
+const GRAPH_NODE_MIN_HEIGHT = 36;
+const GRAPH_NODE_LINE_HEIGHT = 16;
+const GRAPH_NODE_VERTICAL_PADDING = 8;
+const GRAPH_NODE_ICON_WIDTH = 24;
+const GRAPH_NODE_SAFE_GAP = 24;
+const GRAPH_ROOT_ENTITY_LIMIT = 8;
 
 const marked = new Marked();
 const router = useRouter();
@@ -686,6 +991,22 @@ const currentKb = computed(() =>
 const searchKeyword = ref("");
 const faqSearchKeyword = ref("");
 const activeKnowledgeTab = ref("files");
+const graphStatus = ref<KnowledgeGraphStatus | null>(null);
+const graphPreview = ref<KnowledgeGraphPreview | null>(null);
+const graphPreviewLoading = ref(false);
+const graphBuildLogs = ref<string[]>([]);
+const graphBuilding = ref(false);
+const graphNodeKeyword = ref("");
+const graphZoom = ref(1);
+const selectedGraphNodeKey = ref("");
+const graphNodeDetail = ref<KnowledgeGraphNodeDetail | null>(null);
+const graphNodeDetailLoading = ref(false);
+const graphSvgRef = ref<SVGSVGElement | null>(null);
+const graphNodePositions = ref<Record<string, GraphNodePosition>>({});
+const graphDragState = ref<GraphDragState | null>(null);
+const suppressNextGraphClick = ref(false);
+const expandedGraphEntityKeys = ref<Set<string>>(new Set());
+const expandedGraphEventKeys = ref<Set<string>>(new Set());
 const selectedDocuments = ref<DocumentItem[]>([]);
 const selectedParseableDocuments = computed(() =>
   selectedDocuments.value.filter((doc) => doc.status === "uploaded" || doc.status === "failed")
@@ -712,6 +1033,115 @@ const documentStatusStats = computed(() => {
     { key: "failed", label: "失败", value: counts.failed || 0 },
   ];
 });
+const graphVisibleNodes = computed(() => {
+  const nodes = graphPreview.value?.nodes || [];
+  const edges = graphPreview.value?.edges || [];
+  const keyword = graphNodeKeyword.value.trim().toLowerCase();
+  if (keyword) {
+    const matchedIds = new Set<string>();
+    for (const node of nodes) {
+      const matched =
+        node.label.toLowerCase().includes(keyword) ||
+        (node.summary || "").toLowerCase().includes(keyword) ||
+        (node.subtype || "").toLowerCase().includes(keyword);
+      if (matched) matchedIds.add(node.id);
+    }
+    for (const edge of edges) {
+      if (matchedIds.has(edge.source)) matchedIds.add(edge.target);
+      if (matchedIds.has(edge.target)) matchedIds.add(edge.source);
+    }
+    return nodes.filter((node) => matchedIds.has(node.id));
+  }
+
+  const visibleIds = new Set(graphRootEntityKeys.value);
+  for (const entityKey of expandedGraphEntityKeys.value) {
+    visibleIds.add(entityKey);
+    for (const edge of edges) {
+      if (edge.source === entityKey) visibleIds.add(edge.target);
+    }
+  }
+  for (const eventKey of expandedGraphEventKeys.value) {
+    visibleIds.add(eventKey);
+    for (const edge of edges) {
+      if (edge.target === eventKey) visibleIds.add(edge.source);
+    }
+  }
+  if (selectedGraphNodeKey.value && graphPreviewNodeIds.value.has(selectedGraphNodeKey.value)) {
+    visibleIds.add(selectedGraphNodeKey.value);
+  }
+  return nodes.filter((node) => visibleIds.has(node.id));
+});
+const graphRootEntityKeys = computed(() => {
+  return (graphPreview.value?.nodes || [])
+    .filter((node) => node.type === "entity")
+    .sort(
+      (a, b) =>
+        (b.count || 0) - (a.count || 0) ||
+        (a.subtype || "").localeCompare(b.subtype || "") ||
+        a.label.localeCompare(b.label)
+    )
+    .slice(0, GRAPH_ROOT_ENTITY_LIMIT)
+    .map((node) => node.id);
+});
+const graphVisibleEdges = computed(() => {
+  const visibleIds = new Set(graphVisibleNodes.value.map((node) => node.id));
+  return (graphPreview.value?.edges || []).filter((edge) => {
+    return (
+      visibleIds.has(edge.source) &&
+      visibleIds.has(edge.target)
+    );
+  });
+});
+const graphCanvasNodes = computed<GraphCanvasNode[]>(() => {
+  const nodes = graphVisibleNodes.value;
+  const layout = buildSafeGraphLayout(nodes, graphVisibleEdges.value);
+  return layout.map((node) => {
+    const customPosition = graphNodePositions.value[node.id];
+    if (!customPosition) return node;
+    return {
+      ...node,
+      x: clampGraphX(customPosition.x, node.width),
+      y: clampGraphY(customPosition.y, node.height),
+    };
+  });
+});
+const graphCanvasEdges = computed<GraphCanvasEdge[]>(() => {
+  const nodeMap = new Map(graphCanvasNodes.value.map((node) => [node.id, node]));
+  return graphVisibleEdges.value
+    .map((edge) => {
+      const eventExpandsEntity =
+        expandedGraphEventKeys.value.has(edge.target) &&
+        !expandedGraphEntityKeys.value.has(edge.source);
+      const sourceNode = nodeMap.get(eventExpandsEntity ? edge.target : edge.source);
+      const targetNode = nodeMap.get(eventExpandsEntity ? edge.source : edge.target);
+      if (!sourceNode || !targetNode) return null;
+      return { ...edge, sourceNode, targetNode };
+    })
+    .filter((edge): edge is GraphCanvasEdge => Boolean(edge));
+});
+const graphPreviewNodeIds = computed(() => new Set((graphPreview.value?.nodes || []).map((node) => node.id)));
+const graphNodeDetailTitle = computed(() => {
+  if (!graphNodeDetail.value) {
+    return selectedGraphNodeKey.value ? "加载中" : "未选择节点";
+  }
+  return graphNodeDetail.value.type === "entity"
+    ? graphNodeDetail.value.name
+    : graphNodeDetail.value.title;
+});
+const graphAlignedDetailEvents = computed<Array<KnowledgeGraphEventRef & { inPreview: boolean }>>(() => {
+  if (graphNodeDetail.value?.type !== "entity") return [];
+  return graphNodeDetail.value.events.map((event) => ({
+    ...event,
+    inPreview: graphPreviewNodeIds.value.has(graphNodeKey("event", event.id)),
+  }));
+});
+const graphAlignedDetailEntities = computed<Array<KnowledgeGraphEntityRef & { inPreview: boolean }>>(() => {
+  if (graphNodeDetail.value?.type !== "event") return [];
+  return graphNodeDetail.value.entities.map((entity) => ({
+    ...entity,
+    inPreview: graphPreviewNodeIds.value.has(graphNodeKey("entity", entity.id)),
+  }));
+});
 
 onMounted(async () => {
   if (store.knowledgeBases.length === 0) {
@@ -719,6 +1149,13 @@ onMounted(async () => {
   }
   await store.loadDocuments(kbId.value);
   await store.loadFaqs(kbId.value);
+  await loadGraphStatus();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("pointermove", handleGraphNodeDrag);
+  window.removeEventListener("pointerup", stopGraphNodeDrag);
+  window.removeEventListener("pointercancel", stopGraphNodeDrag);
 });
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -743,10 +1180,663 @@ watch(faqSearchKeyword, () => {
   }, 300);
 });
 
+watch(graphVisibleNodes, (nodes) => {
+  const visibleIds = new Set(nodes.map((node) => node.id));
+  const nextPositions = Object.fromEntries(
+    Object.entries(graphNodePositions.value).filter(([id]) => visibleIds.has(id))
+  );
+  if (Object.keys(nextPositions).length !== Object.keys(graphNodePositions.value).length) {
+    graphNodePositions.value = nextPositions;
+  }
+});
+
+watch(selectedGraphNodeKey, (nodeKey) => {
+  if (!nodeKey || !graphPreviewNodeIds.value.has(nodeKey)) return;
+  const visibleIds = new Set(graphVisibleNodes.value.map((node) => node.id));
+  if (visibleIds.has(nodeKey)) return;
+  const [nodeType] = nodeKey.split(":");
+  graphNodeKeyword.value = "";
+  if (nodeType === "entity") {
+    expandedGraphEntityKeys.value = new Set(expandedGraphEntityKeys.value).add(nodeKey);
+  } else if (nodeType === "event") {
+    expandedGraphEventKeys.value = new Set(expandedGraphEventKeys.value).add(nodeKey);
+  }
+  graphNodePositions.value = {};
+});
+
 function handleKnowledgeTabChange() {
   if (activeKnowledgeTab.value === "faqs") {
     void store.loadFaqs(kbId.value);
+  } else if (activeKnowledgeTab.value === "graph") {
+    void loadGraphPreview();
   }
+}
+
+function graphNodeKey(nodeType: "entity" | "event", nodeId: number | string) {
+  return `${nodeType}:${nodeId}`;
+}
+
+async function loadGraphStatus() {
+  try {
+    graphStatus.value = await getKnowledgeGraphStatus(kbId.value);
+  } catch {
+    graphStatus.value = null;
+  }
+}
+
+async function loadGraphPreview() {
+  graphPreviewLoading.value = true;
+  try {
+    const preview = await getKnowledgeGraphPreview(kbId.value, 100);
+    graphPreview.value = preview;
+    graphStatus.value = preview.status;
+    initializeGraphExpansion(preview);
+    const selectedNodeExists = Boolean(
+      selectedGraphNodeKey.value &&
+        preview.nodes.some((node) => node.id === selectedGraphNodeKey.value)
+    );
+    if (selectedGraphNodeKey.value && !selectedNodeExists) {
+      clearGraphNodeDetail();
+    }
+    if (!selectedNodeExists) {
+      await loadDefaultGraphNodeDetail(preview);
+    }
+  } catch {
+    graphPreview.value = null;
+    clearGraphNodeDetail();
+    await loadGraphStatus();
+  } finally {
+    graphPreviewLoading.value = false;
+  }
+}
+
+function initializeGraphExpansion(preview: KnowledgeGraphPreview) {
+  const nodeIds = new Set(preview.nodes.map((node) => node.id));
+  const validExpandedEntities = new Set(
+    Array.from(expandedGraphEntityKeys.value).filter((id) => nodeIds.has(id))
+  );
+  const validExpandedEvents = new Set(
+    Array.from(expandedGraphEventKeys.value).filter((id) => nodeIds.has(id))
+  );
+  if (validExpandedEntities.size === 0) {
+    const firstRootEntity = [...preview.nodes]
+      .filter((node) => node.type === "entity")
+      .sort((a, b) => (b.count || 0) - (a.count || 0) || a.label.localeCompare(b.label))[0];
+    if (firstRootEntity) validExpandedEntities.add(firstRootEntity.id);
+  }
+  expandedGraphEntityKeys.value = validExpandedEntities;
+  expandedGraphEventKeys.value = validExpandedEvents;
+}
+
+async function loadDefaultGraphNodeDetail(preview: KnowledgeGraphPreview) {
+  const firstChunkNode = [...preview.nodes]
+    .filter((node) => node.type === "event")
+    .sort(
+      (a, b) =>
+        (a.chunk_id || 0) - (b.chunk_id || 0) ||
+        Number(a.raw_id || 0) - Number(b.raw_id || 0) ||
+        a.label.localeCompare(b.label)
+    )[0];
+  if (!firstChunkNode) return;
+  const nodeId = Number(firstChunkNode.raw_id);
+  if (!Number.isFinite(nodeId)) return;
+  graphNodeKeyword.value = "";
+  expandedGraphEventKeys.value = new Set(expandedGraphEventKeys.value).add(firstChunkNode.id);
+  graphNodePositions.value = {};
+  await loadGraphNodeDetail("event", nodeId);
+}
+
+function expandAllGraph() {
+  const nodes = graphPreview.value?.nodes || [];
+  expandedGraphEntityKeys.value = new Set(nodes.filter((node) => node.type === "entity").map((node) => node.id));
+  expandedGraphEventKeys.value = new Set(nodes.filter((node) => node.type === "event").map((node) => node.id));
+  graphNodePositions.value = {};
+}
+
+async function handleBuildGraph() {
+  if (!authStore.isAdmin || graphBuilding.value) return;
+  graphBuilding.value = true;
+  graphBuildLogs.value = [];
+  try {
+    await buildKnowledgeGraph(kbId.value, {
+      onEvent: (event) => {
+        if (event.message) {
+          const progress = event.total
+            ? ` (${event.processed || 0}/${event.total})`
+            : "";
+          graphBuildLogs.value = [...graphBuildLogs.value.slice(-8), `${event.message}${progress}`];
+        }
+        if (event.status) {
+          graphStatus.value = event.status;
+        }
+      },
+      onError: (error) => {
+        graphBuildLogs.value = [...graphBuildLogs.value.slice(-8), error.message];
+        ElMessage.error(error.message || "图谱构建失败");
+      },
+      onDone: () => {
+        ElMessage.success("图谱构建完成");
+      },
+    });
+    await loadGraphPreview();
+  } catch {
+    ElMessage.error("图谱构建失败");
+  } finally {
+    graphBuilding.value = false;
+  }
+}
+
+function graphTextVisualWidth(text: string): number {
+  return Array.from(text).reduce((sum, char) => {
+    if (/[\u4e00-\u9fa5]/.test(char)) return sum + 13;
+    if (/[A-Z0-9]/.test(char)) return sum + 8;
+    if (/[a-z]/.test(char)) return sum + 7;
+    if (/\s/.test(char)) return sum + 4;
+    return sum + 7;
+  }, 0);
+}
+
+function graphLabelVisualUnits(text: string): number {
+  return Array.from(text).reduce((sum, char) => {
+    if (/[\u4e00-\u9fa5]/.test(char)) return sum + 1;
+    if (/[A-Z0-9]/.test(char)) return sum + 0.72;
+    if (/[a-z]/.test(char)) return sum + 0.58;
+    if (/\s/.test(char)) return sum + 0.35;
+    return sum + 0.65;
+  }, 0);
+}
+
+function graphLabelLines(node: KnowledgeGraphPreviewNode): string[] {
+  const label = String(node.label || "").trim();
+  if (!label) return [""];
+  const maxUnits = node.type === "entity" ? 14 : 18;
+  const lines: string[] = [];
+  let current = "";
+  let currentUnits = 0;
+  for (const char of Array.from(label)) {
+    const charUnits = graphLabelVisualUnits(char);
+    if (current && currentUnits + charUnits > maxUnits) {
+      lines.push(current);
+      current = char.trimStart();
+      currentUnits = graphLabelVisualUnits(current);
+    } else {
+      current += char;
+      currentUnits += charUnits;
+    }
+  }
+  if (current) lines.push(current);
+  return lines.length > 0 ? lines : [label];
+}
+
+function nodeWidth(node: KnowledgeGraphPreviewNode): number {
+  const lines = graphLabelLines(node);
+  const textWidth = Math.max(...lines.map(graphTextVisualWidth), 0);
+  const minWidth = node.type === "entity" ? 150 : 214;
+  return Math.max(minWidth, Math.ceil(textWidth + GRAPH_NODE_ICON_WIDTH + 28));
+}
+
+function nodeHeight(node: KnowledgeGraphPreviewNode): number {
+  const lines = graphLabelLines(node);
+  return Math.max(
+    GRAPH_NODE_MIN_HEIGHT,
+    GRAPH_NODE_VERTICAL_PADDING * 2 + lines.length * GRAPH_NODE_LINE_HEIGHT
+  );
+}
+
+function clampGraphX(x: number, width: number): number {
+  const margin = width / 2 + 24;
+  return Math.max(margin, Math.min(GRAPH_CANVAS_WIDTH - margin, x));
+}
+
+function clampGraphY(y: number, height = GRAPH_NODE_MIN_HEIGHT): number {
+  const margin = height / 2 + 24;
+  return Math.max(margin, Math.min(GRAPH_CANVAS_HEIGHT - margin, y));
+}
+
+function initialGraphNodePosition(
+  node: KnowledgeGraphPreviewNode,
+  index: number,
+  total: number,
+  connectedCount: number
+): GraphNodePosition {
+  const angle = -Math.PI / 2 + (Math.PI * 2 * index) / Math.max(total, 1);
+  const typeRadius = node.type === "entity" ? 150 : 300;
+  const degreeRadius = Math.min(90, connectedCount * 8);
+  const radiusX = typeRadius + degreeRadius + (index % 3) * 18;
+  const radiusY = node.type === "entity" ? 116 + degreeRadius * 0.36 : 215 + degreeRadius * 0.28;
+  return {
+    x: GRAPH_CENTER_X + Math.cos(angle) * radiusX,
+    y: GRAPH_CENTER_Y + Math.sin(angle) * radiusY,
+  };
+}
+
+function buildSafeGraphLayout(
+  nodes: KnowledgeGraphPreviewNode[],
+  edges: KnowledgeGraphPreviewEdge[]
+): GraphCanvasNode[] {
+  if (nodes.length === 0) return [];
+
+  const visibleIds = new Set(nodes.map((node) => node.id));
+  const visibleEdges = edges.filter((edge) => visibleIds.has(edge.source) && visibleIds.has(edge.target));
+  const degreeMap = new Map<string, number>();
+  for (const edge of visibleEdges) {
+    degreeMap.set(edge.source, (degreeMap.get(edge.source) || 0) + 1);
+    degreeMap.set(edge.target, (degreeMap.get(edge.target) || 0) + 1);
+  }
+
+  const sortedNodes = [...nodes].sort((a, b) => {
+    const degreeDiff = (degreeMap.get(b.id) || 0) - (degreeMap.get(a.id) || 0);
+    if (degreeDiff !== 0) return degreeDiff;
+    if (a.type !== b.type) return a.type === "entity" ? -1 : 1;
+    return a.label.localeCompare(b.label);
+  });
+  const positionMap = new Map<string, GraphNodePosition>();
+  sortedNodes.forEach((node, index) => {
+    const position = initialGraphNodePosition(node, index, sortedNodes.length, degreeMap.get(node.id) || 0);
+    positionMap.set(node.id, {
+      x: clampGraphX(position.x, nodeWidth(node)),
+      y: clampGraphY(position.y, nodeHeight(node)),
+    });
+  });
+
+  const nodeMap = new Map(sortedNodes.map((node) => [node.id, node]));
+  for (let iteration = 0; iteration < 72; iteration += 1) {
+    const deltas = new Map<string, GraphNodePosition>();
+    for (const node of sortedNodes) {
+      deltas.set(node.id, { x: 0, y: 0 });
+    }
+
+    for (let i = 0; i < sortedNodes.length; i += 1) {
+      const a = sortedNodes[i];
+      const aPosition = positionMap.get(a.id);
+      if (!aPosition) continue;
+      for (let j = i + 1; j < sortedNodes.length; j += 1) {
+        const b = sortedNodes[j];
+        const bPosition = positionMap.get(b.id);
+        if (!bPosition) continue;
+        const dx = bPosition.x - aPosition.x || 0.01;
+        const dy = bPosition.y - aPosition.y || 0.01;
+        const distance = Math.max(1, Math.hypot(dx, dy));
+        const minDistance = (nodeWidth(a) + nodeWidth(b)) / 2 + GRAPH_NODE_SAFE_GAP;
+        if (distance >= minDistance) continue;
+
+        const push = (minDistance - distance) * 0.028;
+        const pushX = (dx / distance) * push;
+        const pushY = (dy / distance) * push;
+        const deltaA = deltas.get(a.id);
+        const deltaB = deltas.get(b.id);
+        if (deltaA && deltaB) {
+          deltaA.x -= pushX;
+          deltaA.y -= pushY;
+          deltaB.x += pushX;
+          deltaB.y += pushY;
+        }
+      }
+    }
+
+    for (const edge of visibleEdges) {
+      const source = nodeMap.get(edge.source);
+      const target = nodeMap.get(edge.target);
+      const sourcePosition = positionMap.get(edge.source);
+      const targetPosition = positionMap.get(edge.target);
+      if (!source || !target || !sourcePosition || !targetPosition) continue;
+
+      const dx = targetPosition.x - sourcePosition.x || 0.01;
+      const dy = targetPosition.y - sourcePosition.y || 0.01;
+      const distance = Math.max(1, Math.hypot(dx, dy));
+      const desired = source.type === target.type ? 260 : 220;
+      const pull = (distance - desired) * 0.006;
+      const pullX = (dx / distance) * pull;
+      const pullY = (dy / distance) * pull;
+      const sourceDelta = deltas.get(edge.source);
+      const targetDelta = deltas.get(edge.target);
+      if (sourceDelta && targetDelta) {
+        sourceDelta.x += pullX;
+        sourceDelta.y += pullY;
+        targetDelta.x -= pullX;
+        targetDelta.y -= pullY;
+      }
+    }
+
+    for (const node of sortedNodes) {
+      const position = positionMap.get(node.id);
+      const delta = deltas.get(node.id);
+      if (!position || !delta) continue;
+      const centerPull = node.type === "entity" ? 0.012 : 0.004;
+      const nextX = position.x + delta.x + (GRAPH_CENTER_X - position.x) * centerPull;
+      const nextY = position.y + delta.y + (GRAPH_CENTER_Y - position.y) * centerPull;
+      positionMap.set(node.id, {
+        x: clampGraphX(nextX, nodeWidth(node)),
+        y: clampGraphY(nextY, nodeHeight(node)),
+      });
+    }
+  }
+
+  const placedNodes: Array<{ id: string; x: number; y: number; width: number; height: number }> = [];
+  for (const node of sortedNodes) {
+    const desired = positionMap.get(node.id) || { x: GRAPH_CENTER_X, y: GRAPH_CENTER_Y };
+    const width = nodeWidth(node);
+    const height = nodeHeight(node);
+    const candidates: GraphNodePosition[] = [
+      {
+        x: clampGraphX(desired.x, width),
+        y: clampGraphY(desired.y, height),
+      },
+    ];
+
+    for (let ring = 1; ring <= 18; ring += 1) {
+      const angleCount = 10 + ring * 4;
+      const radius = ring * 34;
+      for (let index = 0; index < angleCount; index += 1) {
+        const angle = -Math.PI / 2 + (Math.PI * 2 * index) / angleCount + ring * 0.17;
+        candidates.push({
+          x: clampGraphX(desired.x + Math.cos(angle) * radius, width),
+          y: clampGraphY(desired.y + Math.sin(angle) * radius, height),
+        });
+      }
+    }
+
+    for (
+      let y = height / 2 + 24;
+      y <= GRAPH_CANVAS_HEIGHT - height / 2 - 24;
+      y += height + GRAPH_NODE_SAFE_GAP
+    ) {
+      for (
+        let x = width / 2 + 24;
+        x <= GRAPH_CANVAS_WIDTH - width / 2 - 24;
+        x += width + GRAPH_NODE_SAFE_GAP
+      ) {
+        candidates.push({ x, y });
+      }
+    }
+
+    let bestPosition = candidates[0];
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (const candidate of candidates) {
+      const overlaps = placedNodes.some((placedNode) => {
+        return (
+          Math.abs(candidate.x - placedNode.x) < (width + placedNode.width) / 2 + GRAPH_NODE_SAFE_GAP &&
+          Math.abs(candidate.y - placedNode.y) < (height + placedNode.height) / 2 + GRAPH_NODE_SAFE_GAP
+        );
+      });
+      if (overlaps) continue;
+      const desiredDistance = Math.hypot(candidate.x - desired.x, candidate.y - desired.y);
+      const centerDistance = Math.hypot(candidate.x - GRAPH_CENTER_X, candidate.y - GRAPH_CENTER_Y);
+      const score = desiredDistance + centerDistance * 0.08;
+      if (score < bestScore) {
+        bestScore = score;
+        bestPosition = candidate;
+      }
+    }
+
+    positionMap.set(node.id, bestPosition);
+    placedNodes.push({ id: node.id, x: bestPosition.x, y: bestPosition.y, width, height });
+  }
+
+  return nodes.map((node) => {
+    const position = positionMap.get(node.id) || { x: GRAPH_CENTER_X, y: GRAPH_CENTER_Y };
+    return {
+      ...node,
+      x: position.x,
+      y: position.y,
+      width: nodeWidth(node),
+      height: nodeHeight(node),
+      labelLines: graphLabelLines(node),
+      expanded: node.type === "entity"
+        ? expandedGraphEntityKeys.value.has(node.id)
+        : expandedGraphEventKeys.value.has(node.id),
+      root: node.type === "entity" && graphRootEntityKeys.value.includes(node.id),
+    };
+  });
+}
+
+function graphEdgePath(edge: GraphCanvasEdge): string {
+  const sx = edge.sourceNode.x;
+  const sy = edge.sourceNode.y;
+  const tx = edge.targetNode.x;
+  const ty = edge.targetNode.y;
+  const mx = (sx + tx) / 2;
+  return `M ${sx} ${sy} C ${mx} ${sy}, ${mx} ${ty}, ${tx} ${ty}`;
+}
+
+function resetGraphView() {
+  graphZoom.value = 1;
+  graphNodeKeyword.value = "";
+  graphNodePositions.value = {};
+  expandedGraphEntityKeys.value = new Set();
+  expandedGraphEventKeys.value = new Set();
+  if (graphPreview.value) {
+    initializeGraphExpansion(graphPreview.value);
+  }
+  clearGraphNodeDetail();
+}
+
+function graphPointerToCanvas(event: PointerEvent): GraphNodePosition | null {
+  const svg = graphSvgRef.value;
+  if (!svg) return null;
+  const matrix = svg.getScreenCTM();
+  if (!matrix) return null;
+  const point = svg.createSVGPoint();
+  point.x = event.clientX;
+  point.y = event.clientY;
+  const viewPoint = point.matrixTransform(matrix.inverse());
+  return {
+    x: GRAPH_CENTER_X + (viewPoint.x - GRAPH_CENTER_X) / graphZoom.value,
+    y: GRAPH_CENTER_Y + (viewPoint.y - GRAPH_CENTER_Y) / graphZoom.value,
+  };
+}
+
+function enforceGraphNodeSpacing(draggedNodeId: string) {
+  const nodes = graphCanvasNodes.value;
+  if (!nodes.some((node) => node.id === draggedNodeId)) return;
+
+  const nodeMap = new Map(nodes.map((node) => [node.id, node]));
+  const nextPositions: Record<string, GraphNodePosition> = Object.fromEntries(
+    nodes.map((node) => [node.id, { x: node.x, y: node.y }])
+  );
+
+  for (let iteration = 0; iteration < 48; iteration += 1) {
+    let changed = false;
+    for (let i = 0; i < nodes.length; i += 1) {
+      const a = nodes[i];
+      const aPosition = nextPositions[a.id];
+      if (!aPosition) continue;
+      for (let j = i + 1; j < nodes.length; j += 1) {
+        const b = nodes[j];
+        const bPosition = nextPositions[b.id];
+        if (!bPosition) continue;
+
+        const overlapX = (a.width + b.width) / 2 + GRAPH_NODE_SAFE_GAP - Math.abs(bPosition.x - aPosition.x);
+        const overlapY = (a.height + b.height) / 2 + GRAPH_NODE_SAFE_GAP - Math.abs(bPosition.y - aPosition.y);
+        if (overlapX <= 0 || overlapY <= 0) continue;
+
+        changed = true;
+        const dx = bPosition.x - aPosition.x || (j % 2 === 0 ? 1 : -1);
+        const dy = bPosition.y - aPosition.y || (j % 3 === 0 ? 1 : -1);
+        const moveX = overlapX < overlapY;
+        const direction = moveX ? (dx > 0 ? 1 : -1) : (dy > 0 ? 1 : -1);
+        const push = (moveX ? overlapX : overlapY) / (a.id === draggedNodeId || b.id === draggedNodeId ? 1 : 2) + 1;
+
+        if (a.id !== draggedNodeId) {
+          if (moveX) {
+            aPosition.x = clampGraphX(aPosition.x - direction * push, a.width);
+          } else {
+            aPosition.y = clampGraphY(aPosition.y - direction * push, a.height);
+          }
+        }
+        if (b.id !== draggedNodeId) {
+          if (moveX) {
+            bPosition.x = clampGraphX(bPosition.x + direction * push, b.width);
+          } else {
+            bPosition.y = clampGraphY(bPosition.y + direction * push, b.height);
+          }
+        }
+      }
+    }
+    if (!changed) break;
+  }
+
+  graphNodePositions.value = Object.fromEntries(
+    Object.entries(nextPositions).map(([id, position]) => {
+      const node = nodeMap.get(id);
+      return [
+        id,
+        {
+          x: clampGraphX(position.x, node?.width || 150),
+          y: clampGraphY(position.y, node?.height || GRAPH_NODE_MIN_HEIGHT),
+        },
+      ];
+    })
+  );
+}
+
+function startGraphNodeDrag(event: PointerEvent, node: GraphCanvasNode) {
+  if (event.button !== 0) return;
+  const point = graphPointerToCanvas(event);
+  if (!point) return;
+  graphDragState.value = {
+    id: node.id,
+    pointerId: event.pointerId,
+    offsetX: point.x - node.x,
+    offsetY: point.y - node.y,
+    startX: point.x,
+    startY: point.y,
+    moved: false,
+  };
+  window.addEventListener("pointermove", handleGraphNodeDrag);
+  window.addEventListener("pointerup", stopGraphNodeDrag);
+  window.addEventListener("pointercancel", stopGraphNodeDrag);
+}
+
+function handleGraphNodeDrag(event: PointerEvent) {
+  const dragState = graphDragState.value;
+  if (!dragState || event.pointerId !== dragState.pointerId) return;
+  const point = graphPointerToCanvas(event);
+  if (!point) return;
+
+  const node = graphCanvasNodes.value.find((candidate) => candidate.id === dragState.id);
+  if (!node) return;
+  const movedDistance = Math.hypot(point.x - dragState.startX, point.y - dragState.startY);
+  if (movedDistance > 4) {
+    dragState.moved = true;
+  }
+
+  graphNodePositions.value = {
+    ...graphNodePositions.value,
+    [node.id]: {
+      x: clampGraphX(point.x - dragState.offsetX, node.width),
+      y: clampGraphY(point.y - dragState.offsetY, node.height),
+    },
+  };
+  enforceGraphNodeSpacing(node.id);
+}
+
+function stopGraphNodeDrag(event: PointerEvent) {
+  const dragState = graphDragState.value;
+  if (dragState && event.pointerId === dragState.pointerId && dragState.moved) {
+    suppressNextGraphClick.value = true;
+    window.setTimeout(() => {
+      suppressNextGraphClick.value = false;
+    }, 0);
+  }
+  graphDragState.value = null;
+  window.removeEventListener("pointermove", handleGraphNodeDrag);
+  window.removeEventListener("pointerup", stopGraphNodeDrag);
+  window.removeEventListener("pointercancel", stopGraphNodeDrag);
+}
+
+async function handleGraphNodeClick(node: GraphCanvasNode) {
+  if (suppressNextGraphClick.value) {
+    suppressNextGraphClick.value = false;
+    return;
+  }
+  toggleGraphNodeExpansion(node);
+  await loadGraphNodeDetail(node.type, node.raw_id);
+}
+
+function toggleGraphNodeExpansion(node: GraphCanvasNode) {
+  if (graphNodeKeyword.value.trim()) return;
+  if (node.type === "entity") {
+    const next = new Set(expandedGraphEntityKeys.value);
+    if (next.has(node.id)) {
+      next.delete(node.id);
+      const relatedEventIds = new Set(
+        (graphPreview.value?.edges || [])
+          .filter((edge) => edge.source === node.id)
+          .map((edge) => edge.target)
+      );
+      expandedGraphEventKeys.value = new Set(
+        Array.from(expandedGraphEventKeys.value).filter((eventId) => !relatedEventIds.has(eventId))
+      );
+    } else {
+      next.add(node.id);
+    }
+    expandedGraphEntityKeys.value = next;
+    graphNodePositions.value = {};
+    return;
+  }
+
+  const next = new Set(expandedGraphEventKeys.value);
+  if (next.has(node.id)) {
+    next.delete(node.id);
+  } else {
+    next.add(node.id);
+  }
+  expandedGraphEventKeys.value = next;
+  graphNodePositions.value = {};
+}
+
+async function loadGraphNodeDetail(nodeType: "entity" | "event", nodeId: number) {
+  selectedGraphNodeKey.value = graphNodeKey(nodeType, nodeId);
+  graphNodeDetailLoading.value = true;
+  try {
+    graphNodeDetail.value = await getKnowledgeGraphNodeDetail(kbId.value, nodeType, nodeId);
+  } catch {
+    graphNodeDetail.value = null;
+    selectedGraphNodeKey.value = "";
+    ElMessage.error("节点知识详情加载失败");
+  } finally {
+    graphNodeDetailLoading.value = false;
+  }
+}
+
+async function openGraphNodeFromDetail(nodeType: "entity" | "event", nodeId: number) {
+  const nodeKey = graphNodeKey(nodeType, nodeId);
+  graphNodeKeyword.value = "";
+  if (nodeType === "entity") {
+    expandedGraphEntityKeys.value = new Set(expandedGraphEntityKeys.value).add(nodeKey);
+  } else {
+    expandedGraphEventKeys.value = new Set(expandedGraphEventKeys.value).add(nodeKey);
+  }
+  graphNodePositions.value = {};
+  await loadGraphNodeDetail(nodeType, nodeId);
+}
+
+function clearGraphNodeDetail() {
+  selectedGraphNodeKey.value = "";
+  graphNodeDetail.value = null;
+}
+
+function renderGraphMarkdown(content: string): string {
+  const raw = marked.parse(rewriteChunkImageUrls(content || "")) as string;
+  return DOMPurify.sanitize(raw, {
+    ADD_ATTR: ["target", "rel", "loading"],
+  });
+}
+
+function graphPlainText(content: string): string {
+  const text = (content || "").replace(/[#>*_`|[\]()]/g, " ").replace(/\s+/g, " ").trim();
+  return text.length > 120 ? `${text.slice(0, 120)}...` : text;
+}
+
+function openGraphDetailSource(detail: KnowledgeGraphNodeDetail) {
+  if (detail.type !== "event") return;
+  const doc = store.documents.find((candidate) => candidate.id === detail.document_id);
+  if (doc) {
+    previewFile(doc);
+    return;
+  }
+  window.open(`/api/knowledge/public/documents/${detail.document_id}/original`, "_blank");
 }
 
 async function handleSearch() {
@@ -1344,6 +2434,558 @@ async function refreshChunksAfterParseDone(docId: number) {
   box-sizing: border-box;
   background: #fff;
   overflow: hidden;
+}
+
+.graph-workbench {
+  width: 100%;
+  min-width: 0;
+  padding: 16px;
+  box-sizing: border-box;
+  background: #f8fafc;
+}
+
+.graph-command-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.graph-stat-group,
+.graph-command-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.graph-stat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 14px;
+  border: 1px solid #dbe3ef;
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  color: #6b7280;
+  font-size: 13px;
+}
+
+.graph-stat-chip strong {
+  color: #1f2937;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.graph-stat-wide {
+  min-width: 220px;
+}
+
+.graph-build-log {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px solid #dcdfe6;
+  border-radius: 4px;
+  background: #f8fafc;
+}
+
+.graph-build-log-line {
+  color: #4b5563;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.graph-layout {
+  display: grid;
+  align-items: stretch;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 14px;
+  min-height: 640px;
+}
+
+.graph-canvas-shell {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #dbe3ef;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.graph-canvas-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border-bottom: 1px solid #e5ecf5;
+  background: rgba(255, 255, 255, 0.96);
+}
+
+.graph-node-search {
+  width: 320px;
+}
+
+.graph-canvas-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #64748b;
+  font-size: 13px;
+}
+
+.graph-canvas-actions .el-button {
+  min-width: 34px;
+}
+
+.graph-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 0 12px 10px;
+  border-bottom: 1px solid #edf2f7;
+  background: #fff;
+  color: #64748b;
+  font-size: 12px;
+}
+
+.graph-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.graph-legend i {
+  display: inline-block;
+  width: 16px;
+  height: 10px;
+  border-radius: 4px;
+}
+
+.legend-entity {
+  border: 1px solid #b889f6;
+  background: #f4ebff;
+}
+
+.legend-event {
+  border: 1px solid #8bc2ff;
+  background: #edf6ff;
+}
+
+.legend-edge {
+  position: relative;
+  width: 22px !important;
+  height: 1px !important;
+  border-radius: 0 !important;
+  background: #aeb8c8;
+}
+
+.legend-edge::after {
+  position: absolute;
+  top: -3px;
+  right: -1px;
+  width: 0;
+  height: 0;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 6px solid #aeb8c8;
+  content: "";
+}
+
+.graph-canvas {
+  position: relative;
+  min-height: 660px;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 50% 48%, rgba(219, 234, 254, 0.55), transparent 36%),
+    linear-gradient(180deg, #ffffff 0%, #f8fbff 100%);
+}
+
+.graph-svg {
+  display: block;
+  width: 100%;
+  height: 660px;
+}
+
+.graph-edge path {
+  fill: none;
+  stroke: #9aa8ba;
+  stroke-linecap: round;
+  stroke-width: 1.45;
+  opacity: 0.8;
+}
+
+.graph-node rect {
+  stroke-width: 1.4;
+  filter: drop-shadow(0 8px 14px rgba(15, 23, 42, 0.09));
+  transition: stroke-width 0.16s ease, filter 0.16s ease, transform 0.16s ease;
+}
+
+.graph-node {
+  cursor: grab;
+  outline: none;
+  touch-action: none;
+}
+
+.graph-node:hover rect,
+.graph-node:focus rect {
+  stroke-width: 2.2;
+  filter: drop-shadow(0 12px 20px rgba(15, 23, 42, 0.16));
+}
+
+.graph-node-selected rect {
+  stroke: #f59e0b;
+  stroke-width: 2.4;
+}
+
+.graph-node-expanded rect {
+  stroke: #111827;
+  stroke-width: 2;
+}
+
+.graph-node-root rect {
+  filter: drop-shadow(0 10px 24px rgba(15, 23, 42, 0.14));
+}
+
+.graph-node-dragging {
+  cursor: grabbing;
+}
+
+.graph-node-dragging rect {
+  filter: drop-shadow(0 16px 28px rgba(15, 23, 42, 0.22));
+}
+
+.graph-node text {
+  font-size: 13px;
+  font-weight: 600;
+  dominant-baseline: middle;
+  pointer-events: none;
+}
+
+.graph-node-entity rect {
+  fill: #f7f0ff;
+  stroke: #a978f4;
+}
+
+.graph-node-entity text {
+  fill: #5b21b6;
+}
+
+.graph-node-event rect {
+  fill: #edf7ff;
+  stroke: #72b7f8;
+}
+
+.graph-node-event text {
+  fill: #1d4f91;
+}
+
+.graph-preview-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: #94a3b8;
+  pointer-events: none;
+}
+
+.graph-preview-empty h3 {
+  margin: 0;
+  color: #1f2937;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.graph-preview-empty p {
+  margin: 0;
+  color: #64748b;
+  font-size: 13px;
+}
+
+.graph-minimap {
+  position: absolute;
+  right: 18px;
+  bottom: 18px;
+  width: 180px;
+  height: 118px;
+  overflow: hidden;
+  border: 1px solid #dbe3ef;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 10px 22px rgba(15, 23, 42, 0.08);
+}
+
+.graph-minimap svg {
+  width: 100%;
+  height: 100%;
+}
+
+.graph-minimap line {
+  stroke: #cbd5e1;
+  stroke-width: 3;
+}
+
+.graph-minimap circle {
+  opacity: 0.9;
+}
+
+.mini-entity {
+  fill: #8b5cf6;
+}
+
+.mini-event {
+  fill: #3b82f6;
+}
+
+.graph-side-panel {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  align-self: stretch;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.graph-detail-card {
+  display: flex;
+  box-sizing: border-box;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  gap: 12px;
+  overflow: auto;
+  padding: 14px;
+  border: 1px solid #dbe3ef;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.graph-detail-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.graph-detail-header span {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.graph-detail-header h3 {
+  margin: 4px 0 0;
+  color: #111827;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.graph-detail-empty {
+  display: flex;
+  min-height: 92px;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed #cbd5e1;
+  border-radius: 7px;
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+.graph-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.graph-detail-meta span {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 4px 8px;
+  border: 1px solid #dbe3ef;
+  border-radius: 4px;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-detail-content {
+  margin: 0;
+  color: #374151;
+  font-size: 13px;
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.graph-detail-source {
+  max-height: 142px;
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid #edf2f7;
+  border-radius: 7px;
+  background: #fbfdff;
+}
+
+.graph-detail-events {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.graph-detail-event-button {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px;
+  border: 1px solid #dbeafe;
+  border-radius: 7px;
+  background: #f8fbff;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.graph-detail-event-button:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+}
+
+.graph-detail-event-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+.graph-detail-event-button:disabled:hover {
+  border-color: #dbeafe;
+  background: #f8fbff;
+}
+
+.graph-detail-event-button strong {
+  color: #1f2937;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.graph-detail-event-button span,
+.graph-detail-event-button em,
+.graph-detail-event-button small {
+  overflow: hidden;
+  color: #64748b;
+  font-size: 12px;
+  font-style: normal;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-detail-linked {
+  border-color: #bfdbfe;
+}
+
+.graph-detail-entities {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.graph-detail-entities button {
+  max-width: 180px;
+  overflow: hidden;
+  padding: 5px 9px;
+  border: 1px solid #ddd6fe;
+  border-radius: 4px;
+  background: #f5f3ff;
+  color: #5b21b6;
+  cursor: pointer;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-detail-entities button:hover {
+  border-color: #a78bfa;
+  background: #ede9fe;
+}
+
+.graph-detail-entities button:disabled {
+  cursor: not-allowed;
+  opacity: 0.52;
+}
+
+.graph-detail-entities button:disabled:hover {
+  border-color: #ddd6fe;
+  background: #f5f3ff;
+}
+
+.graph-detail-source-button {
+  align-self: flex-start;
+}
+
+.graph-markdown-content :deep(p) {
+  margin: 0 0 8px;
+}
+
+.graph-markdown-content :deep(p:last-child) {
+  margin-bottom: 0;
+}
+
+.graph-markdown-content :deep(ul),
+.graph-markdown-content :deep(ol) {
+  margin: 6px 0 8px;
+  padding-left: 18px;
+}
+
+.graph-markdown-content :deep(li) {
+  margin: 3px 0;
+}
+
+.graph-markdown-content :deep(code) {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #eef2f7;
+  color: #1f2937;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+}
+
+.graph-markdown-content :deep(pre) {
+  overflow-x: auto;
+  margin: 8px 0;
+  padding: 10px;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #e5e7eb;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.graph-markdown-content :deep(pre code) {
+  padding: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.graph-markdown-content :deep(a) {
+  color: #2563eb;
+  text-decoration: none;
+}
+
+.graph-markdown-content :deep(a:hover) {
+  text-decoration: underline;
 }
 
 .file-list-header {
@@ -1986,6 +3628,35 @@ async function refreshChunksAfterParseDone(docId: number) {
 
   .file-list-actions .el-button {
     width: 100%;
+  }
+
+  .graph-command-bar,
+  .graph-canvas-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .graph-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .graph-stat-chip,
+  .graph-stat-wide,
+  .graph-node-search,
+  .graph-command-actions .el-button {
+    width: 100%;
+  }
+
+  .graph-canvas {
+    min-height: 460px;
+  }
+
+  .graph-svg {
+    height: 460px;
+  }
+
+  .graph-minimap {
+    display: none;
   }
 
   .chunk-markdown-content {

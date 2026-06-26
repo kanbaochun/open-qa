@@ -18,23 +18,22 @@ Open QA 是一个通用知识问答系统，提供普通 LLM 对话和基于知�
 
 ### 2.1 技术栈
 
-| 层面 | 技术 |
-| --- | --- |
-| 后端框架 | FastAPI、异步接口、SSE 流式响应 |
-| 后端 ORM | SQLAlchemy Async |
-| 数据库 | PostgreSQL |
-| 数据迁移 | Alembic |
-| 对象存储 | MinIO |
-| 向量数据库 | Milvus |
-| Embedding | bge-m3 |
-| LLM | DeepSeek-v4-pro，DashScope OpenAI 兼容接口 |
-| Agent | deepagents、langchain-openai、LangGraph stream |
-| 文档解析 | 远程文档解析服务、MarkItDown 兼容路径 |
-| 前端 | Vue 3、Vite、TypeScript |
-| UI | Element Plus |
-| 状态管理 | Pinia |
-| Markdown 渲染 | marked、DOMPurify |
-| 依赖管理 | uv、npm |
+| 层面          | 技术                              |
+|-------------|---------------------------------|
+| 后端框架        | FastAPI、异步接口、SSE 流式响应           |
+| 后端 ORM      | SQLAlchemy Async                |
+| 数据库/向量数据库        | PostgreSQL                      |
+| 数据迁移        | Alembic                         |
+| 对象存储        | MinIO                           |
+| Embedding   | bge-m3                          |
+| LLM         | DeepSeek-v4-pro，DashScope OpenAI 兼容接口 |
+| Agent       | deepagents、langchain-openai、LangGraph stream |
+| 文档解析        | mineU文档解析服务                  |
+| 前端          | Vue 3、Vite、TypeScript           |
+| UI          | Element Plus                    |
+| 状态管理        | Pinia                           |
+| Markdown 渲染 | marked、DOMPurify                |
+| 依赖管理        | uv、npm                          |
 
 ### 2.2 分层结构
 

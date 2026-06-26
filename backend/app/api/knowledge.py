@@ -5,6 +5,7 @@ import asyncio
 import csv
 import html
 import io
+import json
 import uuid
 import re
 from pathlib import Path
@@ -13,6 +14,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from markdown_it import MarkdownIt
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from app.core.security import get_current_user, require_admin
@@ -59,6 +61,13 @@ from app.services.doc_service import (
     is_direct_text_file,
 )
 from app.services.parse_queue import enqueue_document_parse
+from app.services.graph_retrieval_service import (
+    build_knowledge_graph,
+    get_graph_node_detail,
+    get_graph_preview,
+    get_graph_status,
+    graph_search,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +75,17 @@ router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
 
 UPLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+
+class GraphSearchPayload(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    top_k: int = Field(default=5, ge=1, le=20)
+    max_hops: int = Field(default=1, ge=0, le=5)
+    return_trace: bool = False
+
+
+def _sse_event(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
 def get_preview_media_type(filename: str) -> str:
@@ -460,6 +480,82 @@ async def delete_knowledge_base(kb_id: int, user: dict = Depends(require_admin))
     if not deleted:
         raise HTTPException(status_code=404, detail="知识库不存在")
     return {"detail": "deleted"}
+
+
+@router.get("/bases/{kb_id}/graph/status")
+async def get_knowledge_graph_status(kb_id: int, user: dict = Depends(get_current_user)):
+    try:
+        return await get_graph_status(kb_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/bases/{kb_id}/graph/preview")
+async def get_knowledge_graph_preview(
+    kb_id: int,
+    limit: int = Query(default=80, ge=10, le=160),
+    user: dict = Depends(get_current_user),
+):
+    try:
+        return await get_graph_preview(kb_id, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/bases/{kb_id}/graph/nodes/{node_type}/{node_id}")
+async def get_knowledge_graph_node_detail(
+    kb_id: int,
+    node_type: str,
+    node_id: int,
+    user: dict = Depends(get_current_user),
+):
+    try:
+        return await get_graph_node_detail(kb_id, node_type=node_type, node_id=node_id)
+    except ValueError as exc:
+        status_code = 400 if "不支持" in str(exc) else 404
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+
+
+@router.post("/bases/{kb_id}/graph/build")
+async def build_knowledge_graph_endpoint(kb_id: int, user: dict = Depends(require_admin)):
+    async def event_stream():
+        try:
+            async for event in build_knowledge_graph(kb_id):
+                event_type = str(event.get("type") or "status")
+                yield _sse_event(event_type, event)
+        except ValueError as exc:
+            yield _sse_event("error", {"message": str(exc)})
+        except Exception as exc:
+            logger.exception("Knowledge graph build failed")
+            yield _sse_event("error", {"message": str(exc)})
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/bases/{kb_id}/graph/search")
+async def search_knowledge_graph(
+    kb_id: int,
+    body: GraphSearchPayload,
+    user: dict = Depends(get_current_user),
+):
+    try:
+        return await graph_search(
+            kb_id,
+            body.query,
+            top_k=body.top_k,
+            max_hops=body.max_hops,
+            return_trace=body.return_trace,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.put("/bases/{kb_id}/chunk-config", response_model=KnowledgeBaseResponse)

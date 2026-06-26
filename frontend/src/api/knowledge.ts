@@ -85,6 +85,122 @@ export interface ChunkListResponse {
   total: number;
 }
 
+export interface KnowledgeGraphStatus {
+  knowledge_base_id: number;
+  entity_count: number;
+  event_count: number;
+  edge_count: number;
+  latest_updated_at?: string | null;
+  enabled: boolean;
+  schema_ready?: boolean;
+}
+
+export interface KnowledgeGraphPreviewNode {
+  id: string;
+  raw_id: number;
+  type: "entity" | "event";
+  label: string;
+  subtype?: string;
+  summary?: string;
+  document_id?: number;
+  chunk_id?: number;
+  count: number;
+}
+
+export interface KnowledgeGraphPreviewEdge {
+  id: string;
+  source: string;
+  target: string;
+  label: string;
+}
+
+export interface KnowledgeGraphPreview {
+  nodes: KnowledgeGraphPreviewNode[];
+  edges: KnowledgeGraphPreviewEdge[];
+  status: KnowledgeGraphStatus;
+}
+
+export interface KnowledgeGraphEventRef {
+  id: number;
+  title: string;
+  summary: string;
+  document_id: number;
+  chunk_id: number;
+  file_name?: string;
+  relation?: string;
+}
+
+export interface KnowledgeGraphEntityRef {
+  id: number;
+  name: string;
+  type: string;
+  description?: string;
+  relation?: string;
+}
+
+export type KnowledgeGraphNodeDetail =
+  | {
+      schema_ready?: boolean;
+      type: "entity";
+      id: number;
+      name: string;
+      entity_type: string;
+      description: string;
+      event_count: number;
+      events: KnowledgeGraphEventRef[];
+    }
+  | {
+      schema_ready?: boolean;
+      type: "event";
+      id: number;
+      title: string;
+      summary: string;
+      content: string;
+      document_id: number;
+      chunk_id: number;
+      file_name?: string;
+      entities: KnowledgeGraphEntityRef[];
+    };
+
+export interface KnowledgeGraphEntityHit {
+  id: number;
+  name: string;
+  type: string;
+}
+
+export interface KnowledgeGraphEventHit {
+  id: number;
+  title: string;
+  summary: string;
+}
+
+export interface KnowledgeGraphSearchResult {
+  fileId: string;
+  fileName: string;
+  chunkId: string;
+  sourceType: string;
+  sourceUrl: string;
+  confidence: string;
+  knowledgeBaseId: string;
+  chunk: string;
+  score: number;
+  event: KnowledgeGraphEventHit;
+  entities: KnowledgeGraphEntityHit[];
+}
+
+export interface KnowledgeGraphSearchResponse {
+  results: KnowledgeGraphSearchResult[];
+  trace?: Record<string, any> | null;
+}
+
+export interface KnowledgeGraphBuildEvent {
+  type: string;
+  message?: string;
+  processed?: number;
+  total?: number;
+  status?: KnowledgeGraphStatus;
+}
+
 // ── 知识库 CRUD ────────────────────────────────────────
 
 export async function createKnowledgeBase(
@@ -280,6 +396,119 @@ export async function getDocumentChunks(
     `/knowledge/documents/${docId}/chunks`
   );
   return res.data;
+}
+
+// ── 图谱检索 ────────────────────────────────────────────
+
+export async function getKnowledgeGraphStatus(
+  kbId: number
+): Promise<KnowledgeGraphStatus> {
+  const res = await client.get<KnowledgeGraphStatus>(
+    `/knowledge/bases/${kbId}/graph/status`
+  );
+  return res.data;
+}
+
+export async function getKnowledgeGraphPreview(
+  kbId: number,
+  limit = 80
+): Promise<KnowledgeGraphPreview> {
+  const res = await client.get<KnowledgeGraphPreview>(
+    `/knowledge/bases/${kbId}/graph/preview`,
+    { params: { limit } }
+  );
+  return res.data;
+}
+
+export async function getKnowledgeGraphNodeDetail(
+  kbId: number,
+  nodeType: "entity" | "event",
+  nodeId: number
+): Promise<KnowledgeGraphNodeDetail> {
+  const res = await client.get<KnowledgeGraphNodeDetail>(
+    `/knowledge/bases/${kbId}/graph/nodes/${nodeType}/${nodeId}`
+  );
+  return res.data;
+}
+
+export async function searchKnowledgeGraph(
+  kbId: number,
+  payload: {
+    query: string;
+    top_k: number;
+    max_hops: number;
+    return_trace: boolean;
+  }
+): Promise<KnowledgeGraphSearchResponse> {
+  const res = await client.post<KnowledgeGraphSearchResponse>(
+    `/knowledge/bases/${kbId}/graph/search`,
+    payload
+  );
+  return res.data;
+}
+
+export async function buildKnowledgeGraph(
+  kbId: number,
+  callbacks: {
+    onEvent: (event: KnowledgeGraphBuildEvent) => void;
+    onError: (error: Error) => void;
+    onDone: () => void;
+  }
+): Promise<void> {
+  const token = localStorage.getItem("token");
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const response = await fetch(`/api/knowledge/bases/${kbId}/graph/build`, {
+    method: "POST",
+    headers,
+  });
+  if (!response.ok || !response.body) {
+    callbacks.onError(new Error("图谱构建请求失败"));
+    return;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  function processPart(part: string) {
+    if (!part.trim()) return;
+    let eventType = "";
+    const dataLines: string[] = [];
+    for (const line of part.split("\n")) {
+      if (line.startsWith("event: ")) {
+        eventType = line.slice(7).trim();
+      } else if (line.startsWith("data: ")) {
+        dataLines.push(line.slice(6));
+      }
+    }
+    const raw = dataLines.join("\n");
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw) as KnowledgeGraphBuildEvent;
+      parsed.type = parsed.type || eventType || "status";
+      if (eventType === "error" || parsed.type === "error") {
+        callbacks.onError(new Error(parsed.message || "图谱构建失败"));
+        return;
+      }
+      callbacks.onEvent(parsed);
+      if (eventType === "done" || parsed.type === "done") {
+        callbacks.onDone();
+      }
+    } catch {
+      // ignore malformed chunks
+    }
+  }
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split("\n\n");
+    buffer = parts.pop() || "";
+    parts.forEach(processPart);
+  }
+  if (buffer.trim()) processPart(buffer);
 }
 
 // ── 下载 / 预览 ────────────────────────────────────────

@@ -16,6 +16,7 @@ from app.services.doc_service import (
     search_chunks_by_bm25,
     search_chunks_by_embedding,
 )
+from app.services.graph_retrieval_service import graph_search as search_knowledge_graph
 from app.services.llm_wiki_service import LLM_WIKI_DIR, ensure_llm_wiki_dirs
 from app.services.skill_service import AGENT_SKILLS_VIRTUAL_ROOT, build_enabled_agent_skill_files, search_enabled_skills
 
@@ -304,6 +305,42 @@ def create_agent(
             for item in items
         ]
 
+    def graph_search(query: str, topK: int = 5, maxHops: int = 1):
+        """
+        功能：
+        基于知识图谱的多跳检索。从知识库图谱实体命中出发，召回相关事项 event，并沿 event-entity 关系扩展候选事项，最后回取原文切片。
+
+        适用场景：
+        当用户问题涉及多个实体之间的关系、流程链路、跨章节关联、原因/影响/依赖等多跳问题时，优先或补充调用本工具。
+
+        参数:
+            query (str): 用户输入的问题
+            topK (int, optional): 返回片段数量，默认值为 5
+            maxHops (int, optional): 图谱扩展跳数，默认值为 1
+
+        返回:
+            list[dict]: 与 bm25_search/vector_search 兼容的检索结果，额外包含 event、entities、trace 字段。
+        """
+        if not settings.GRAPH_RETRIEVAL_ENABLED:
+            return [{"error": "图谱检索未启用"}]
+        if not scoped_knowledge_base_ids:
+            return []
+        items: list[dict] = []
+        for kb_id in scoped_knowledge_base_ids:
+            result = run_tool_query(
+                search_knowledge_graph(
+                    kb_id,
+                    query,
+                    top_k=normalize_top_k(topK),
+                    max_hops=maxHops,
+                    return_trace=True,
+                )
+            )
+            for item in result.get("results", []):
+                item["trace"] = result.get("trace")
+                items.append(item)
+        return sorted(items, key=lambda row: float(row.get("score", 0)), reverse=True)[:normalize_top_k(topK)]
+
     model = ChatOpenAI(
         model=model_name or settings.LLM_MODEL,
         api_key=settings.LLM_API_KEY,
@@ -322,9 +359,13 @@ def create_agent(
         ensure_llm_wiki_dirs()
     sync_agent_skill_files(agent_skill_files, selected_work_dir)
 
+    tools = [bm25_search, vector_search, find_chunk_by_id, search_uploaded_skills]
+    if settings.GRAPH_RETRIEVAL_ENABLED:
+        tools.append(graph_search)
+
     agent = create_deep_agent(
         model=model,
-        tools=[bm25_search, vector_search, find_chunk_by_id, search_uploaded_skills],
+        tools=tools,
         system_prompt=system_prompt or AGENT_SYSTEM_PROMPT,
         backend=LocalShellBackend(root_dir=selected_work_dir, virtual_mode=True, inherit_env=True),
         skills=[(AGENT_SKILLS_VIRTUAL_ROOT, "Uploaded")] if agent_skill_files else None,

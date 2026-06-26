@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     DOCUMENT_CONVERT_TIMEOUT_SECONDS: float = 120.0
     DOCUMENT_PARSE_WORKER_CONCURRENCY: int = 2
     DOCUMENT_CHUNK_WORKER_CONCURRENCY: int = 10
+    DOCUMENT_PARSE_ENGINE: str = "markitdown"
+    DOCUMENT_PARSE_MARKITDOWN_ENABLE_PLUGINS: bool = True
+    DOCUMENT_PARSE_MARKITDOWN_ENABLE_THINKING: bool = False
 
     # LLM 文档切分配置
     LLM_CHUNK_MAX_CHAR: int = 20000
@@ -62,6 +65,12 @@ class Settings(BaseSettings):
     LLM_CHUNK_TOP_K: int = 20
     LLM_CHUNK_ENABLE_THINKING: bool = False
     LLM_CHUNK_CONCURRENCY: int = 10
+
+    # 图谱检索配置
+    GRAPH_RETRIEVAL_ENABLED: bool = False
+    GRAPH_RETRIEVAL_TOP_K: int = 5
+    GRAPH_RETRIEVAL_MAX_HOPS: int = 1
+    GRAPH_RETRIEVAL_EVENT_TOP_K: int = 30
 
     # 数据库配置
     DB_URL: str = "postgresql+asyncpg://openqa:openqa123@10.200.3.128:5432/openqa"
