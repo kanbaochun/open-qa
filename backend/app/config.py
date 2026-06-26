@@ -8,29 +8,33 @@ class Settings(BaseSettings):
         extra="ignore",
     )
     # 大模型配置
-    LLM_API_KEY: str = "sk-43619cead74546ea9b46b314cfe03ca2"
-    LLM_BASE_URL: str = "http://llm.a800.prod-ai.cai-inc.com/v1"
-    LLM_MODEL: str = "Qwen3.6-27B"
+    LLM_API_KEY: str = "sk-6c597b5ce8d6467d93f602629a0df845"
+    LLM_BASE_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    LLM_MODEL: str = "qwen3.6-flash"
     LLM_MAX_RETRIES: int = 3
-    LLM_TIMEOUT_SECONDS: float = 20.0
-    LLM_REWRITE_TIMEOUT_SECONDS: float = 15.0
-    LLM_STREAM_IDLE_TIMEOUT_SECONDS: float = 45.0
+    LLM_TIMEOUT_SECONDS: float = 30.0
+    LLM_REWRITE_TIMEOUT_SECONDS: float = 30.0
+    LLM_STREAM_IDLE_TIMEOUT_SECONDS: float = 60.0
 
     # 向量模型配置
-    EMBEDDING_URL: str = "http://models.prod.cai-inc.com/bge-m3/v1/embeddings"
-    EMBEDDING_MODEL: str = "bge-m3"
+    # EMBEDDING_URL: str = "http://models.test.cai-inc.com/bge-m3/v1/embeddings"
+    EMBEDDING_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings"
+    EMBEDDING_API_KEY: str = "sk-6c597b5ce8d6467d93f602629a0df845"
+    EMBEDDING_BASE_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    EMBEDDING_MODEL: str = "text-embedding-v4"
+    EMBEDDING_DIM: int = 1024
     EMBEDDING_TIMEOUT_SECONDS: float = 30.0
     EMBEDDING_MAX_CHARS: int = 8000
 
     # MinIO 配置
-    MINIO_ENDPOINT: str = "web-sucai-smart-minio.test.cai-inc.com"
+    MINIO_ENDPOINT: str = "172.30.122.120:9000"
     MINIO_ACCESS_KEY: str = "admin"
     MINIO_SECRET_KEY: str = "gm0Hp7RMfhxQKiYaiUFkNXd"
     MINIO_BUCKET: str = "open-qa"
     MINIO_FILE_PREFIX: str = "files"
     MINIO_IMAGE_PREFIX: str = "images"
     MINIO_SECURE: bool = False
-    MINIO_PUBLIC_BASE_URL: str = "http://web-sucai-smart-minio.test.cai-inc.com"
+    MINIO_PUBLIC_BASE_URL: str = "http://172.30.122.120:9000"
 
     # 文档解析服务配置
     DOCUMENT_PARSE_URL: str = "http://mineu.a800.prod-ai.cai-inc.com/file_parse"
@@ -73,7 +77,7 @@ class Settings(BaseSettings):
     GRAPH_RETRIEVAL_EVENT_TOP_K: int = 30
 
     # 数据库配置
-    DB_URL: str = "postgresql+asyncpg://openqa:openqa123@10.200.3.128:5432/openqa"
+    DB_URL: str = "postgresql+asyncpg://openqa:openqa123@172.30.122.120:5432/openqa"
 
 
 settings = Settings()

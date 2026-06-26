@@ -1,4 +1,4 @@
-import requests
+from openai import APIConnectionError, APIError, APITimeoutError, OpenAI
 
 from app.config import settings
 
@@ -8,7 +8,7 @@ class EmbeddingError(RuntimeError):
 
 
 def get_embedding_dim() -> int:
-    return 1024
+    return settings.EMBEDDING_DIM
 
 
 def truncate_embedding_text(text: str) -> str:
@@ -18,23 +18,41 @@ def truncate_embedding_text(text: str) -> str:
     return text[:max_chars]
 
 
+def get_embedding_base_url() -> str:
+    if settings.EMBEDDING_BASE_URL.strip():
+        return settings.EMBEDDING_BASE_URL.strip()
+    if settings.LLM_BASE_URL.strip():
+        return settings.LLM_BASE_URL.strip()
+    embedding_url = settings.EMBEDDING_URL.strip()
+    if embedding_url.endswith("/embeddings"):
+        return embedding_url.removesuffix("/embeddings")
+    return embedding_url
+
+
+def get_embedding_api_key() -> str:
+    return settings.EMBEDDING_API_KEY.strip() or settings.LLM_API_KEY
+
+
 def get_embeddings(texts: list[str]) -> list[list[float]]:
     if not texts:
         return []
     embedding_texts = [truncate_embedding_text(text) for text in texts]
 
     try:
-        response = requests.post(
-            settings.EMBEDDING_URL,
-            json={"input": embedding_texts, "model": settings.EMBEDDING_MODEL},
+        client = OpenAI(
+            api_key=get_embedding_api_key(),
+            base_url=get_embedding_base_url(),
             timeout=settings.EMBEDDING_TIMEOUT_SECONDS,
         )
-        response.raise_for_status()
-        data = response.json()
-    except requests.RequestException as exc:
+        response = client.embeddings.create(
+            model=settings.EMBEDDING_MODEL,
+            input=embedding_texts,
+        )
+        data = response.model_dump()
+    except (APIConnectionError, APITimeoutError) as exc:
         raise EmbeddingError("向量化服务不可用，请稍后重试") from exc
-    except ValueError as exc:
-        raise EmbeddingError("向量化服务返回了无效 JSON") from exc
+    except APIError as exc:
+        raise EmbeddingError("向量化服务调用失败") from exc
 
     items = data.get("data")
     if not isinstance(items, list):
