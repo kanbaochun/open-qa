@@ -1,6 +1,6 @@
 <template>
-  <div class="quality-page">
-    <header class="page-header">
+  <div class="quality-page" :class="{ embedded: props.embedded }">
+    <header v-if="!props.embedded" class="page-header">
       <div>
         <h1>质量数据</h1>
         <p>记录 C 端用户对机器人回答的点赞、点踩反馈。</p>
@@ -24,7 +24,12 @@
       <el-button type="primary" @click="loadFeedbacks">查询</el-button>
     </section>
 
-    <el-table v-loading="loading" :data="feedbacks" height="calc(100vh - 250px)" border>
+    <el-table
+      v-loading="loading"
+      :data="feedbacks"
+      :height="props.embedded ? 'calc(100vh - 330px)' : 'calc(100vh - 250px)'"
+      border
+    >
       <el-table-column prop="updated_at" label="反馈时间" width="170">
         <template #default="{ row }">{{ formatDate(row.updated_at || row.created_at) }}</template>
       </el-table-column>
@@ -90,6 +95,9 @@ import { Refresh, Search } from "@element-plus/icons-vue";
 import * as qualityApi from "@/api/quality";
 import type { QualityFeedbackItem } from "@/api/quality";
 
+const props = withDefaults(defineProps<{ embedded?: boolean }>(), {
+  embedded: false,
+});
 const loading = ref(false);
 const keyword = ref("");
 const feedbackType = ref("");
@@ -152,6 +160,13 @@ function formatDate(value: string) {
   padding: 28px;
   background: #f6f8fb;
   color: #1f2937;
+}
+
+.quality-page.embedded {
+  height: auto;
+  overflow: visible;
+  padding: 0;
+  background: transparent;
 }
 
 .page-header,

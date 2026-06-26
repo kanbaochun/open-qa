@@ -213,7 +213,7 @@
             </section>
           </el-tab-pane>
 
-          <el-tab-pane label="常见问题" name="faqs">
+          <el-tab-pane v-if="showFaqKnowledgeTab" label="常见问题" name="faqs">
             <section class="faq-list-banner">
               <div class="file-list-header">
                 <div class="file-list-title">
@@ -333,7 +333,7 @@
             </section>
           </el-tab-pane>
 
-          <el-tab-pane label="图谱检索" name="graph">
+          <el-tab-pane v-if="showGraphKnowledgeTab" label="图谱检索" name="graph">
             <section class="graph-workbench">
               <div class="graph-command-bar">
                 <div class="graph-stat-group">
@@ -991,6 +991,8 @@ const currentKb = computed(() =>
 const searchKeyword = ref("");
 const faqSearchKeyword = ref("");
 const activeKnowledgeTab = ref("files");
+const showFaqKnowledgeTab = false;
+const showGraphKnowledgeTab = false;
 const graphStatus = ref<KnowledgeGraphStatus | null>(null);
 const graphPreview = ref<KnowledgeGraphPreview | null>(null);
 const graphPreviewLoading = ref(false);

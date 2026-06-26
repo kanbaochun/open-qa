@@ -92,43 +92,15 @@
 
     <div v-if="authStore.isAdmin" class="sidebar-divider" />
 
-    <!-- Service Records Navigation -->
-    <div v-if="authStore.isAdmin" class="section">
-      <div
-        class="nav-item"
-        :class="{ active: route.path === '/service-records' }"
-        @click="router.push('/service-records')"
-      >
-        <el-icon class="item-icon"><Tickets /></el-icon>
-        <span>服务记录</span>
-      </div>
-    </div>
-
-    <div v-if="authStore.isAdmin" class="sidebar-divider" />
-
     <!-- Data Management Navigation -->
     <div v-if="authStore.isAdmin" class="section">
       <div
         class="nav-item"
-        :class="{ active: route.path === '/data' }"
+        :class="{ active: route.path === '/data' || route.path === '/service-records' || route.path === '/quality-data' }"
         @click="router.push('/data')"
       >
         <el-icon class="item-icon"><TrendCharts /></el-icon>
         <span>数据管理</span>
-      </div>
-    </div>
-
-    <div v-if="authStore.isAdmin" class="sidebar-divider" />
-
-    <!-- Quality Data Navigation -->
-    <div v-if="authStore.isAdmin" class="section">
-      <div
-        class="nav-item"
-        :class="{ active: route.path === '/quality-data' }"
-        @click="router.push('/quality-data')"
-      >
-        <el-icon class="item-icon"><Star /></el-icon>
-        <span>质量数据</span>
       </div>
     </div>
 
@@ -266,9 +238,7 @@ import {
   Fold,
   FolderOpened,
   Management,
-  Star,
   SwitchButton,
-  Tickets,
   TrendCharts,
   UserFilled,
   Warning,

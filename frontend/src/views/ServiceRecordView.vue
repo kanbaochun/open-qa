@@ -1,6 +1,6 @@
 <template>
-  <div class="service-record-page">
-    <header class="page-header">
+  <div class="service-record-page" :class="{ embedded: props.embedded }">
+    <header v-if="!props.embedded" class="page-header">
       <div>
         <h1>服务记录</h1>
         <p>查看前台用户咨询时产生的服务记录。</p>
@@ -27,7 +27,12 @@
       <el-button type="primary" @click="loadRecords">查询</el-button>
     </section>
 
-    <el-table v-loading="loading" :data="records" height="calc(100vh - 250px)" border>
+    <el-table
+      v-loading="loading"
+      :data="records"
+      :height="props.embedded ? 'calc(100vh - 330px)' : 'calc(100vh - 250px)'"
+      border
+    >
       <el-table-column prop="created_at" label="咨询时间" width="170">
         <template #default="{ row }">{{ formatDate(row.created_at) }}</template>
       </el-table-column>
@@ -97,6 +102,9 @@ import DOMPurify from "dompurify";
 import * as serviceRecordApi from "@/api/serviceRecords";
 import type { ServiceRecordItem } from "@/api/serviceRecords";
 
+const props = withDefaults(defineProps<{ embedded?: boolean }>(), {
+  embedded: false,
+});
 const marked = new Marked();
 const loading = ref(false);
 const clearing = ref(false);
@@ -194,6 +202,13 @@ function formatDate(value: string) {
   padding: 28px;
   background: #f6f8fb;
   color: #1f2937;
+}
+
+.service-record-page.embedded {
+  height: auto;
+  overflow: visible;
+  padding: 0;
+  background: transparent;
 }
 
 .page-header,

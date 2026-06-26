@@ -49,15 +49,11 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: "/quality-data",
-    name: "quality-data",
-    component: () => import("@/views/QualityDataView.vue"),
-    meta: { requiresAdmin: true },
+    redirect: { path: "/data", query: { tab: "quality-data" } },
   },
   {
     path: "/service-records",
-    name: "service-records",
-    component: () => import("@/views/ServiceRecordView.vue"),
-    meta: { requiresAdmin: true },
+    redirect: { path: "/data", query: { tab: "service-records" } },
   },
   {
     path: "/annotations/auto",
