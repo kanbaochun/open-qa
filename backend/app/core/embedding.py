@@ -33,27 +33,11 @@ def get_embedding_api_key() -> str:
     return settings.EMBEDDING_API_KEY.strip() or settings.LLM_API_KEY
 
 
-def get_embeddings(texts: list[str]) -> list[list[float]]:
-    if not texts:
-        return []
-    embedding_texts = [truncate_embedding_text(text) for text in texts]
+def get_embedding_batch_size() -> int:
+    return max(1, min(settings.EMBEDDING_BATCH_SIZE, 20))
 
-    try:
-        client = OpenAI(
-            api_key=get_embedding_api_key(),
-            base_url=get_embedding_base_url(),
-            timeout=settings.EMBEDDING_TIMEOUT_SECONDS,
-        )
-        response = client.embeddings.create(
-            model=settings.EMBEDDING_MODEL,
-            input=embedding_texts,
-        )
-        data = response.model_dump()
-    except (APIConnectionError, APITimeoutError) as exc:
-        raise EmbeddingError("向量化服务不可用，请稍后重试") from exc
-    except APIError as exc:
-        raise EmbeddingError("向量化服务调用失败") from exc
 
+def _parse_embedding_response(data: dict, expected_count: int) -> list[list[float]]:
     items = data.get("data")
     if not isinstance(items, list):
         raise EmbeddingError("向量化服务响应缺少 data 字段")
@@ -63,13 +47,43 @@ def get_embeddings(texts: list[str]) -> list[list[float]]:
 
     sorted_items = sorted(items, key=lambda x: x.get("index", 0))
     embeddings = [item.get("embedding") for item in sorted_items]
-    if len(embeddings) != len(texts) or any(not isinstance(item, list) for item in embeddings):
+    if len(embeddings) != expected_count or any(not isinstance(item, list) for item in embeddings):
         raise EmbeddingError("向量化服务返回的向量数量或格式不正确")
 
     expected_dim = get_embedding_dim()
     if any(len(item) != expected_dim for item in embeddings):
         raise EmbeddingError("向量化服务返回的向量维度不正确")
 
+    return embeddings
+
+
+def get_embeddings(texts: list[str]) -> list[list[float]]:
+    if not texts:
+        return []
+    embedding_texts = [truncate_embedding_text(text) for text in texts]
+    batch_size = get_embedding_batch_size()
+    embeddings: list[list[float]] = []
+
+    try:
+        client = OpenAI(
+            api_key=get_embedding_api_key(),
+            base_url=get_embedding_base_url(),
+            timeout=settings.EMBEDDING_TIMEOUT_SECONDS,
+        )
+        for start in range(0, len(embedding_texts), batch_size):
+            batch = embedding_texts[start : start + batch_size]
+            response = client.embeddings.create(
+                model=settings.EMBEDDING_MODEL,
+                input=batch,
+            )
+            embeddings.extend(_parse_embedding_response(response.model_dump(), len(batch)))
+    except (APIConnectionError, APITimeoutError) as exc:
+        raise EmbeddingError("向量化服务不可用，请稍后重试") from exc
+    except APIError as exc:
+        raise EmbeddingError("向量化服务调用失败") from exc
+
+    if len(embeddings) != len(texts):
+        raise EmbeddingError("向量化服务返回的向量数量不正确")
     return embeddings
 
 
