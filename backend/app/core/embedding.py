@@ -1,6 +1,11 @@
+import logging
+
 from openai import APIConnectionError, APIError, APITimeoutError, OpenAI
 
 from app.config import settings
+
+logger = logging.getLogger(__name__)
+MAX_EMBEDDING_BATCH_SIZE = 10
 
 
 class EmbeddingError(RuntimeError):
@@ -34,7 +39,7 @@ def get_embedding_api_key() -> str:
 
 
 def get_embedding_batch_size() -> int:
-    return max(1, min(settings.EMBEDDING_BATCH_SIZE, 20))
+    return max(1, min(settings.EMBEDDING_BATCH_SIZE, MAX_EMBEDDING_BATCH_SIZE))
 
 
 def _parse_embedding_response(data: dict, expected_count: int) -> list[list[float]]:
@@ -62,6 +67,12 @@ def get_embeddings(texts: list[str]) -> list[list[float]]:
         return []
     embedding_texts = [truncate_embedding_text(text) for text in texts]
     batch_size = get_embedding_batch_size()
+    if len(embedding_texts) > batch_size:
+        logger.info(
+            "Embedding %d texts in batches of %d",
+            len(embedding_texts),
+            batch_size,
+        )
     embeddings: list[list[float]] = []
 
     try:

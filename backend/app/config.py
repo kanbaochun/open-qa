@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     EMBEDDING_DIM: int = 1024
     EMBEDDING_TIMEOUT_SECONDS: float = 30.0
     EMBEDDING_MAX_CHARS: int = 8000
-    EMBEDDING_BATCH_SIZE: int = 20
+    EMBEDDING_BATCH_SIZE: int = 10
 
     # MinIO 配置
     MINIO_ENDPOINT: str = "openqa-minio:9000"
