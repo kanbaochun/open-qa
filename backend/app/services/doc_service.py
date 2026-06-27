@@ -4,6 +4,7 @@ import asyncio
 import base64
 import csv
 from dataclasses import dataclass
+from datetime import date, datetime
 from html.parser import HTMLParser
 from io import BytesIO, StringIO
 import logging
@@ -1096,6 +1097,58 @@ def _normalize_segment_ranges(segments: list[dict], total_lines: int) -> list[di
     return normalized
 
 
+SPREADSHEET_SUMMARY_PROMPT = """你是一个知识库切片摘要助手。请根据用户提供的一条表格记录，生成一个简洁摘要。
+
+要求：
+- 摘要必须概括这条记录的核心问题、主题或对象。
+- 50字以内。
+- 不要输出编号、解释、Markdown或引号。
+- 如果记录包含“问题”字段，优先围绕问题生成摘要。
+"""
+
+
+async def query_llm_for_chunk_summary(content: str) -> str:
+    response = await create_chat_completion_with_retry(
+        model=settings.LLM_MODEL,
+        messages=[
+            {"role": "system", "content": SPREADSHEET_SUMMARY_PROMPT},
+            {"role": "user", "content": content[:4000]},
+        ],
+        temperature=settings.LLM_CHUNK_TEMPERATURE,
+        stream=False,
+        extra_body={
+            "top_k": settings.LLM_CHUNK_TOP_K,
+            "chat_template_kwargs": {
+                "enable_thinking": settings.LLM_CHUNK_ENABLE_THINKING,
+            },
+        },
+    )
+    return (response.choices[0].message.content or "").strip()
+
+
+async def populate_spreadsheet_chunk_summaries(items: list[ChunkItem]) -> list[ChunkItem]:
+    if not items:
+        return items
+
+    concurrency = min(
+        _coerce_positive_int(settings.LLM_CHUNK_CONCURRENCY, MAX_LLM_CHUNK_CONCURRENCY),
+        MAX_LLM_CHUNK_CONCURRENCY,
+    )
+    semaphore = asyncio.Semaphore(concurrency)
+    llm_chunk_semaphore = get_llm_chunk_semaphore()
+
+    async def summarize(item: ChunkItem) -> ChunkItem:
+        async with semaphore, llm_chunk_semaphore:
+            try:
+                summary = await query_llm_for_chunk_summary(item.content)
+            except Exception:
+                logger.exception("Failed to generate spreadsheet chunk summary")
+                summary = ""
+        return ChunkItem(summary=summary or item.summary or "表格记录", content=item.content)
+
+    return list(await asyncio.gather(*(summarize(item) for item in items)))
+
+
 async def _chunk_markdown_by_llm(text: str, config: dict) -> list[str]:
     return [item.content for item in await _chunk_markdown_items_by_llm(text, config)]
 
@@ -1207,8 +1260,12 @@ async def build_document_chunk_items(
 def _format_spreadsheet_cell(value: object) -> str:
     if value is None:
         return ""
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(value, date):
+        return value.strftime("%Y-%m-%d")
     text = str(value).strip()
-    return re.sub(r"\s+", " ", text)
+    return text
 
 
 def _normalize_spreadsheet_headers(row: list[object]) -> list[str]:
@@ -1227,19 +1284,22 @@ def _trim_spreadsheet_row(row: list[object]) -> list[object]:
     return trimmed
 
 
-def _spreadsheet_row_to_chunk_content(headers: list[str], row: list[object], sheet_name: str | None = None) -> str:
-    lines: list[str] = []
+def _spreadsheet_row_to_dict(headers: list[str], row: list[object], sheet_name: str | None = None) -> dict[str, str]:
+    item: dict[str, str] = {}
     width = max(len(headers), len(row))
     for index in range(width):
         header = headers[index] if index < len(headers) else f"第{index + 1}列"
         value = _format_spreadsheet_cell(row[index]) if index < len(row) else ""
-        if not header and not value:
+        if not header:
             continue
-        if value:
-            lines.append(f"{header}：{value}")
-    if sheet_name and lines:
-        lines.insert(0, f"工作表：{sheet_name}")
-    return "\n".join(lines).strip()
+        item[header] = value
+    if sheet_name:
+        item = {"工作表": sheet_name, **item}
+    return item
+
+
+def _spreadsheet_record_to_chunk_content(record: dict[str, str]) -> str:
+    return json.dumps(record, ensure_ascii=False, indent=2)
 
 
 def _spreadsheet_summary(filename: str, row_number: int, sheet_name: str | None = None) -> str:
@@ -1260,7 +1320,8 @@ def _build_csv_chunk_items(content: bytes, filename: str) -> list[ChunkItem]:
         return []
     if len(rows) == 1:
         headers = [f"第{index + 1}列" for index in range(len(rows[0]))]
-        chunk_content = _spreadsheet_row_to_chunk_content(headers, rows[0])
+        record = _spreadsheet_row_to_dict(headers, rows[0])
+        chunk_content = _spreadsheet_record_to_chunk_content(record)
         return [
             ChunkItem(
                 summary=_spreadsheet_summary(filename, 1),
@@ -1271,12 +1332,12 @@ def _build_csv_chunk_items(content: bytes, filename: str) -> list[ChunkItem]:
     headers = _normalize_spreadsheet_headers(rows[0])
     items: list[ChunkItem] = []
     for row_number, row in enumerate(rows[1:], start=2):
-        chunk_content = _spreadsheet_row_to_chunk_content(headers, _trim_spreadsheet_row(row))
-        if chunk_content:
+        record = _spreadsheet_row_to_dict(headers, _trim_spreadsheet_row(row))
+        if any(record.values()):
             items.append(
                 ChunkItem(
                     summary=_spreadsheet_summary(filename, row_number),
-                    content=chunk_content,
+                    content=_spreadsheet_record_to_chunk_content(record),
                 )
             )
     return items
@@ -1304,12 +1365,12 @@ def _build_xlsx_chunk_items_from_workbook(workbook, filename: str) -> list[Chunk
         if len(rows_with_numbers) == 1:
             row_number, row = rows_with_numbers[0]
             headers = [f"第{index + 1}列" for index in range(len(row))]
-            chunk_content = _spreadsheet_row_to_chunk_content(headers, row, sheet_name)
-            if chunk_content:
+            record = _spreadsheet_row_to_dict(headers, row, sheet_name)
+            if any(record.values()):
                 items.append(
                     ChunkItem(
                         summary=_spreadsheet_summary(filename, row_number, sheet_name),
-                        content=chunk_content,
+                        content=_spreadsheet_record_to_chunk_content(record),
                     )
                 )
             continue
@@ -1317,12 +1378,12 @@ def _build_xlsx_chunk_items_from_workbook(workbook, filename: str) -> list[Chunk
         _, header_row = rows_with_numbers[0]
         headers = _normalize_spreadsheet_headers(header_row)
         for row_number, row in rows_with_numbers[1:]:
-            chunk_content = _spreadsheet_row_to_chunk_content(
+            record = _spreadsheet_row_to_dict(
                 headers,
                 row,
                 sheet_name,
             )
-            if chunk_content:
+            if any(record.values()):
                 items.append(
                     ChunkItem(
                         summary=_spreadsheet_summary(
@@ -1330,7 +1391,7 @@ def _build_xlsx_chunk_items_from_workbook(workbook, filename: str) -> list[Chunk
                             row_number,
                             sheet_name,
                         ),
-                        content=chunk_content,
+                        content=_spreadsheet_record_to_chunk_content(record),
                     )
                 )
 
@@ -1351,13 +1412,13 @@ def _workbook_contains_formula(workbook) -> bool:
 def _build_xlsx_chunk_items(content: bytes, filename: str) -> list[ChunkItem]:
     from openpyxl import load_workbook
 
-    workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
+    workbook = load_workbook(BytesIO(content), read_only=False, data_only=True)
     try:
         items = _build_xlsx_chunk_items_from_workbook(workbook, filename)
     finally:
         workbook.close()
 
-    formula_workbook = load_workbook(BytesIO(content), read_only=True, data_only=False)
+    formula_workbook = load_workbook(BytesIO(content), read_only=False, data_only=False)
     try:
         has_formula = _workbook_contains_formula(formula_workbook)
         formula_items = _build_xlsx_chunk_items_from_workbook(formula_workbook, filename) if has_formula else []
@@ -1576,6 +1637,7 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
 
         if is_spreadsheet_file(filename):
             chunk_items = await asyncio.to_thread(build_spreadsheet_chunk_items, content, filename)
+            chunk_items = await populate_spreadsheet_chunk_summaries(chunk_items)
         else:
             chunk_items = await build_document_chunk_items(
                 text,
@@ -1718,6 +1780,7 @@ async def ingest_document_to_kb(
         # Chunk text
         if is_spreadsheet_file(file.filename):
             chunk_items = await asyncio.to_thread(build_spreadsheet_chunk_items, content, file.filename)
+            chunk_items = await populate_spreadsheet_chunk_summaries(chunk_items)
         else:
             chunk_items = await build_document_chunk_items(
                 text,
