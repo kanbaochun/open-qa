@@ -51,7 +51,7 @@ docker exec -it openqa-backend bash
 cd /path/to/open-qa/backend
 uv run alembic upgrade head
 
-# 方式二
+# 方式二（测试可行）
 cd /path/to/open-qa/backend
 alembic upgrade head
 
