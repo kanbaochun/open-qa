@@ -2,9 +2,10 @@
 
 import asyncio
 import base64
+import csv
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from io import BytesIO
+from io import BytesIO, StringIO
 import logging
 import json
 import mimetypes
@@ -51,6 +52,8 @@ ALLOWED_EXTENSIONS = {
     ".md",
     ".txt",
     ".markdown",
+    ".xlsx",
+    ".csv",
     ".png",
     ".jpg",
     ".jpeg",
@@ -61,6 +64,7 @@ ALLOWED_EXTENSIONS = {
     ".tiff",
 }
 TEXT_DIRECT_EXTENSIONS = {".md", ".markdown", ".txt"}
+SPREADSHEET_EXTENSIONS = {".xlsx", ".csv"}
 ACTIVE_PARSE_STATUSES = {"queued", "parsing", "chunking"}
 OFFICE_EXTENSIONS_REQUIRING_PDF_CONVERSION = {".doc", ".ppt"}
 DEFAULT_DOCUMENT_CHUNK_STRATEGY = "markdown_llm"
@@ -158,6 +162,10 @@ def validate_file(filename: str) -> None:
 
 def is_direct_text_file(filename: str) -> bool:
     return Path(filename).suffix.lower() in TEXT_DIRECT_EXTENSIONS
+
+
+def is_spreadsheet_file(filename: str) -> bool:
+    return Path(filename).suffix.lower() in SPREADSHEET_EXTENSIONS
 
 
 def decode_text_content(content: bytes) -> str:
@@ -1196,6 +1204,108 @@ async def build_document_chunk_items(
     return items
 
 
+def _format_spreadsheet_cell(value: object) -> str:
+    if value is None:
+        return ""
+    text = str(value).strip()
+    return re.sub(r"\s+", " ", text)
+
+
+def _normalize_spreadsheet_headers(row: list[object]) -> list[str]:
+    headers = [_format_spreadsheet_cell(value) for value in row]
+    return [header or f"第{index + 1}列" for index, header in enumerate(headers)]
+
+
+def _spreadsheet_row_to_chunk_content(headers: list[str], row: list[object], sheet_name: str | None = None) -> str:
+    lines: list[str] = []
+    width = max(len(headers), len(row))
+    for index in range(width):
+        header = headers[index] if index < len(headers) else f"第{index + 1}列"
+        value = _format_spreadsheet_cell(row[index]) if index < len(row) else ""
+        if not header and not value:
+            continue
+        if value:
+            lines.append(f"{header}：{value}")
+    if sheet_name and lines:
+        lines.insert(0, f"工作表：{sheet_name}")
+    return "\n".join(lines).strip()
+
+
+def _spreadsheet_summary(filename: str, row_number: int, sheet_name: str | None = None) -> str:
+    display_filename = Path(filename).stem
+    if sheet_name:
+        return f"{display_filename} {sheet_name} 第{row_number}行"
+    return f"{display_filename} 第{row_number}行"
+
+
+def _build_csv_chunk_items(content: bytes, filename: str) -> list[ChunkItem]:
+    text = decode_text_content(content)
+    rows = list(csv.reader(StringIO(text)))
+    if not rows:
+        return []
+
+    headers = _normalize_spreadsheet_headers(rows[0])
+    items: list[ChunkItem] = []
+    for row_number, row in enumerate(rows[1:], start=2):
+        chunk_content = _spreadsheet_row_to_chunk_content(headers, row)
+        if chunk_content:
+            items.append(
+                ChunkItem(
+                    summary=_spreadsheet_summary(filename, row_number),
+                    content=chunk_content,
+                )
+            )
+    return items
+
+
+def _build_xlsx_chunk_items(content: bytes, filename: str) -> list[ChunkItem]:
+    from openpyxl import load_workbook
+
+    workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
+    items: list[ChunkItem] = []
+    visible_sheets = [sheet for sheet in workbook.worksheets if sheet.sheet_state == "visible"]
+    include_sheet_name = len(visible_sheets) > 1
+
+    try:
+        for sheet in visible_sheets:
+            rows = sheet.iter_rows(values_only=True)
+            header_row = next(rows, None)
+            if header_row is None:
+                continue
+
+            headers = _normalize_spreadsheet_headers(list(header_row))
+            for row_number, row in enumerate(rows, start=2):
+                chunk_content = _spreadsheet_row_to_chunk_content(
+                    headers,
+                    list(row),
+                    sheet.title if include_sheet_name else None,
+                )
+                if chunk_content:
+                    items.append(
+                        ChunkItem(
+                            summary=_spreadsheet_summary(
+                                filename,
+                                row_number,
+                                sheet.title if include_sheet_name else None,
+                            ),
+                            content=chunk_content,
+                        )
+                    )
+    finally:
+        workbook.close()
+
+    return items
+
+
+def build_spreadsheet_chunk_items(content: bytes, filename: str) -> list[ChunkItem]:
+    ext = Path(filename).suffix.lower()
+    if ext == ".csv":
+        return _build_csv_chunk_items(content, filename)
+    if ext == ".xlsx":
+        return _build_xlsx_chunk_items(content, filename)
+    raise ValueError(f"不支持的表格文件类型: {ext}")
+
+
 def _chunk_fixed_length(text: str, config: dict) -> list[str]:
     chunk_size = config.get("chunk_size", 500)
     overlap = config.get("chunk_overlap", 50)
@@ -1379,8 +1489,8 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
                     doc.status = "parsing"
                     await session.commit()
 
-            text = await parse_document_content(content, filename)
-        if not text.strip():
+            text = "" if is_spreadsheet_file(filename) else await parse_document_content(content, filename)
+        if not is_spreadsheet_file(filename) and not text.strip():
             raise ValueError("文档解析为空")
 
         async with async_session() as session:
@@ -1389,11 +1499,14 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
                 doc.status = "chunking"
                 await session.commit()
 
-        chunk_items = await build_document_chunk_items(
-            text,
-            strategy=chunk_strategy,
-            config=chunk_config,
-        )
+        if is_spreadsheet_file(filename):
+            chunk_items = await asyncio.to_thread(build_spreadsheet_chunk_items, content, filename)
+        else:
+            chunk_items = await build_document_chunk_items(
+                text,
+                strategy=chunk_strategy,
+                config=chunk_config,
+            )
         if not chunk_items:
             raise ValueError("文档切片为空")
 
@@ -1512,9 +1625,9 @@ async def ingest_document_to_kb(
                     doc.status = "parsing"
                     await session.commit()
 
-            text = await parse_document_content(content, file.filename)
+            text = "" if is_spreadsheet_file(file.filename) else await parse_document_content(content, file.filename)
 
-        if not text.strip():
+        if not is_spreadsheet_file(file.filename) and not text.strip():
             async with async_session() as session:
                 doc = await session.get(Document, doc_id)
                 doc.status = "failed"
@@ -1528,11 +1641,14 @@ async def ingest_document_to_kb(
                 await session.commit()
 
         # Chunk text
-        chunk_items = await build_document_chunk_items(
-            text,
-            strategy=chunk_strategy,
-            config=chunk_config,
-        )
+        if is_spreadsheet_file(file.filename):
+            chunk_items = await asyncio.to_thread(build_spreadsheet_chunk_items, content, file.filename)
+        else:
+            chunk_items = await build_document_chunk_items(
+                text,
+                strategy=chunk_strategy,
+                config=chunk_config,
+            )
 
         if not chunk_items:
             async with async_session() as session:

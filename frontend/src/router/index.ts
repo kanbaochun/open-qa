@@ -122,8 +122,8 @@ router.afterEach(() => {
   document.title = "智能问答后台管理";
   const favicon = document.querySelector<HTMLLinkElement>("link[rel~='icon']");
   if (favicon) {
-    favicon.href = "/favicon.svg";
-    favicon.type = "image/svg+xml";
+    favicon.href = "/favicon.ico";
+    favicon.type = "image/x-icon";
   }
 });
 

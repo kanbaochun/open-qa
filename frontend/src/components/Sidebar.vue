@@ -104,10 +104,10 @@
       </div>
     </div>
 
-    <div v-if="authStore.isAdmin" class="sidebar-divider" />
+    <div v-if="authStore.isAdmin && showAdvancedAdminNav" class="sidebar-divider" />
 
     <!-- Skills Navigation -->
-    <div v-if="authStore.isAdmin" class="section">
+    <div v-if="authStore.isAdmin && showAdvancedAdminNav" class="section">
       <div
         class="nav-item"
         :class="{ active: route.path === '/skills' }"
@@ -118,10 +118,10 @@
       </div>
     </div>
 
-    <div v-if="authStore.isAdmin" class="sidebar-divider" />
+    <div v-if="authStore.isAdmin && showAdvancedAdminNav" class="sidebar-divider" />
 
     <!-- LLM Wiki Navigation -->
-    <div v-if="authStore.isAdmin" class="section">
+    <div v-if="authStore.isAdmin && showAdvancedAdminNav" class="section">
       <div
         class="nav-item"
         :class="{ active: route.path === '/llm-wiki' }"
@@ -132,10 +132,10 @@
       </div>
     </div>
 
-    <div v-if="authStore.isAdmin" class="sidebar-divider" />
+    <div v-if="authStore.isAdmin && showAdvancedAdminNav" class="sidebar-divider" />
 
     <!-- Sensitive Words Navigation -->
-    <div v-if="authStore.isAdmin" class="section">
+    <div v-if="authStore.isAdmin && showAdvancedAdminNav" class="section">
       <div
         class="nav-item"
         :class="{ active: route.path === '/sensitive-words' }"
@@ -146,10 +146,10 @@
       </div>
     </div>
 
-    <div v-if="authStore.isAdmin" class="sidebar-divider" />
+    <div v-if="authStore.isAdmin && showAdvancedAdminNav" class="sidebar-divider" />
 
     <!-- Annotation Management Navigation -->
-    <div v-if="authStore.isAdmin" class="section">
+    <div v-if="authStore.isAdmin && showAdvancedAdminNav" class="section">
       <div class="section-title annotation-title">
         <el-icon class="item-icon"><CollectionTag /></el-icon>
         <span>标注管理</span>
@@ -172,7 +172,7 @@
       </div>
     </div>
 
-    <div v-if="authStore.isAdmin" class="sidebar-divider" />
+    <div v-if="authStore.isAdmin && showAdvancedAdminNav" class="sidebar-divider" />
 
     <!-- User Profile Bottom -->
     <div class="sidebar-footer">
@@ -259,6 +259,7 @@ const newChatDialogVisible = ref(false);
 const newChatRobotId = ref("");
 const robots = ref<ConsultPageConfig[]>([]);
 const robotsLoading = ref(false);
+const showAdvancedAdminNav = false;
 const enabledRobots = computed(() => robots.value.filter((robot) => robot.enabled));
 
 onMounted(() => {
@@ -356,21 +357,11 @@ function handleLogout() {
   height: 100%;
   color: var(--sidebar-text);
   user-select: none;
-  background:
-    linear-gradient(180deg, rgba(13, 27, 48, 0.96), rgba(5, 14, 27, 0.98)),
-    radial-gradient(circle at 18% 6%, rgba(34, 211, 238, 0.22), transparent 30%);
+  background: #ffffff;
 }
 
 .sidebar-container::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background-image:
-    linear-gradient(rgba(148, 163, 184, 0.07) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(148, 163, 184, 0.07) 1px, transparent 1px);
-  background-size: 24px 24px;
-  mask-image: linear-gradient(180deg, #000 0%, transparent 72%);
+  display: none;
 }
 
 /* Brand */
@@ -387,10 +378,10 @@ function handleLogout() {
   place-items: center;
   width: 38px;
   height: 38px;
-  border: 1px solid rgba(34, 211, 238, 0.28);
+  border: 1px solid #e5e7eb;
   border-radius: 12px;
-  background: rgba(15, 23, 42, 0.56);
-  box-shadow: 0 0 24px rgba(34, 211, 238, 0.18);
+  background: #f8fafc;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.06);
 }
 .brand-copy {
   flex: 1;
@@ -401,14 +392,14 @@ function handleLogout() {
 }
 .brand-name {
   overflow: hidden;
-  color: #f8fbff;
+  color: #111827;
   font-size: 15px;
   font-weight: 760;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .brand-subtitle {
-  color: #84f7e6;
+  color: #64748b;
   font-size: 11px;
   letter-spacing: 0.6px;
   text-transform: uppercase;
@@ -446,7 +437,7 @@ function handleLogout() {
 /* Divider */
 .sidebar-divider {
   height: 1px;
-  background: linear-gradient(90deg, transparent, rgba(148, 163, 184, 0.24), transparent);
+  background: #eef2f7;
   margin: 4px 12px;
 }
 
@@ -482,7 +473,7 @@ function handleLogout() {
   align-items: center;
   gap: 8px;
   padding: 8px 20px;
-  color: #9fb1ca;
+  color: #64748b;
   font-size: 13px;
 }
 .nav-item {
@@ -491,7 +482,7 @@ function handleLogout() {
   border-radius: 8px;
   font-size: 13px;
   gap: 8px;
-  color: #d6e2f3;
+  color: #334155;
   border: 1px solid transparent;
   transition: background 0.15s, border-color 0.15s, color 0.15s, transform 0.15s;
 }
@@ -501,16 +492,14 @@ function handleLogout() {
 }
 .nav-item:hover {
   background: var(--sidebar-hover);
-  border-color: rgba(34, 211, 238, 0.18);
-  color: #f8fbff;
+  border-color: #dbeafe;
+  color: #0f172a;
 }
 .nav-item.active {
-  background:
-    linear-gradient(90deg, rgba(34, 211, 238, 0.16), rgba(59, 130, 246, 0.12)),
-    rgba(15, 23, 42, 0.36);
-  border-color: rgba(34, 211, 238, 0.32);
-  color: #7dd3fc;
-  box-shadow: inset 3px 0 0 #22d3ee;
+  background: var(--sidebar-active);
+  border-color: #bfdbfe;
+  color: #1d4ed8;
+  box-shadow: inset 3px 0 0 #3b82f6;
 }
 .item-icon {
   font-size: 16px;
@@ -540,7 +529,7 @@ function handleLogout() {
 }
 .conversation-list::-webkit-scrollbar-thumb {
   border-radius: 999px;
-  background: rgba(125, 211, 252, 0.28);
+  background: #cbd5e1;
 }
 .history-item {
   display: flex;
@@ -550,15 +539,15 @@ function handleLogout() {
   cursor: pointer;
   font-size: 13px;
   gap: 6px;
-  color: #d6e2f3;
+  color: #334155;
   transition: background 0.15s, color 0.15s;
 }
 .history-item:hover {
   background: var(--sidebar-hover);
 }
 .history-item.active {
-  background: rgba(59, 130, 246, 0.16);
-  color: #7dd3fc;
+  background: var(--sidebar-active);
+  color: #1d4ed8;
 }
 .history-icon {
   font-size: 14px;
@@ -600,8 +589,8 @@ function handleLogout() {
   justify-content: space-between;
   margin-top: auto;
   padding: 10px 16px;
-  border-top: 1px solid rgba(148, 163, 184, 0.18);
-  background: rgba(3, 10, 22, 0.34);
+  border-top: 1px solid #eef2f7;
+  background: #ffffff;
   flex-shrink: 0;
 }
 .user-info {
