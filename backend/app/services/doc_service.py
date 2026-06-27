@@ -1216,6 +1216,17 @@ def _normalize_spreadsheet_headers(row: list[object]) -> list[str]:
     return [header or f"第{index + 1}列" for index, header in enumerate(headers)]
 
 
+def _is_empty_spreadsheet_row(row: list[object]) -> bool:
+    return not any(_format_spreadsheet_cell(value) for value in row)
+
+
+def _trim_spreadsheet_row(row: list[object]) -> list[object]:
+    trimmed = list(row)
+    while trimmed and not _format_spreadsheet_cell(trimmed[-1]):
+        trimmed.pop()
+    return trimmed
+
+
 def _spreadsheet_row_to_chunk_content(headers: list[str], row: list[object], sheet_name: str | None = None) -> str:
     lines: list[str] = []
     width = max(len(headers), len(row))
@@ -1240,14 +1251,27 @@ def _spreadsheet_summary(filename: str, row_number: int, sheet_name: str | None 
 
 def _build_csv_chunk_items(content: bytes, filename: str) -> list[ChunkItem]:
     text = decode_text_content(content)
-    rows = list(csv.reader(StringIO(text)))
+    rows = [
+        _trim_spreadsheet_row(row)
+        for row in csv.reader(StringIO(text))
+    ]
+    rows = [row for row in rows if not _is_empty_spreadsheet_row(row)]
     if not rows:
         return []
+    if len(rows) == 1:
+        headers = [f"第{index + 1}列" for index in range(len(rows[0]))]
+        chunk_content = _spreadsheet_row_to_chunk_content(headers, rows[0])
+        return [
+            ChunkItem(
+                summary=_spreadsheet_summary(filename, 1),
+                content=chunk_content,
+            )
+        ] if chunk_content else []
 
     headers = _normalize_spreadsheet_headers(rows[0])
     items: list[ChunkItem] = []
     for row_number, row in enumerate(rows[1:], start=2):
-        chunk_content = _spreadsheet_row_to_chunk_content(headers, row)
+        chunk_content = _spreadsheet_row_to_chunk_content(headers, _trim_spreadsheet_row(row))
         if chunk_content:
             items.append(
                 ChunkItem(
@@ -1258,43 +1282,94 @@ def _build_csv_chunk_items(content: bytes, filename: str) -> list[ChunkItem]:
     return items
 
 
-def _build_xlsx_chunk_items(content: bytes, filename: str) -> list[ChunkItem]:
-    from openpyxl import load_workbook
-
-    workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
+def _build_xlsx_chunk_items_from_workbook(workbook, filename: str) -> list[ChunkItem]:
     items: list[ChunkItem] = []
     visible_sheets = [sheet for sheet in workbook.worksheets if sheet.sheet_state == "visible"]
     include_sheet_name = len(visible_sheets) > 1
 
-    try:
-        for sheet in visible_sheets:
-            rows = sheet.iter_rows(values_only=True)
-            header_row = next(rows, None)
-            if header_row is None:
-                continue
+    for sheet in visible_sheets:
+        rows_with_numbers = [
+            (row_number, _trim_spreadsheet_row(list(row)))
+            for row_number, row in enumerate(sheet.iter_rows(values_only=True), start=1)
+        ]
+        rows_with_numbers = [
+            (row_number, row)
+            for row_number, row in rows_with_numbers
+            if not _is_empty_spreadsheet_row(row)
+        ]
+        if not rows_with_numbers:
+            continue
 
-            headers = _normalize_spreadsheet_headers(list(header_row))
-            for row_number, row in enumerate(rows, start=2):
-                chunk_content = _spreadsheet_row_to_chunk_content(
-                    headers,
-                    list(row),
-                    sheet.title if include_sheet_name else None,
-                )
-                if chunk_content:
-                    items.append(
-                        ChunkItem(
-                            summary=_spreadsheet_summary(
-                                filename,
-                                row_number,
-                                sheet.title if include_sheet_name else None,
-                            ),
-                            content=chunk_content,
-                        )
+        sheet_name = sheet.title if include_sheet_name else None
+        if len(rows_with_numbers) == 1:
+            row_number, row = rows_with_numbers[0]
+            headers = [f"第{index + 1}列" for index in range(len(row))]
+            chunk_content = _spreadsheet_row_to_chunk_content(headers, row, sheet_name)
+            if chunk_content:
+                items.append(
+                    ChunkItem(
+                        summary=_spreadsheet_summary(filename, row_number, sheet_name),
+                        content=chunk_content,
                     )
+                )
+            continue
+
+        _, header_row = rows_with_numbers[0]
+        headers = _normalize_spreadsheet_headers(header_row)
+        for row_number, row in rows_with_numbers[1:]:
+            chunk_content = _spreadsheet_row_to_chunk_content(
+                headers,
+                row,
+                sheet_name,
+            )
+            if chunk_content:
+                items.append(
+                    ChunkItem(
+                        summary=_spreadsheet_summary(
+                            filename,
+                            row_number,
+                            sheet_name,
+                        ),
+                        content=chunk_content,
+                    )
+                )
+
+    return items
+
+
+def _workbook_contains_formula(workbook) -> bool:
+    for sheet in workbook.worksheets:
+        if sheet.sheet_state != "visible":
+            continue
+        for row in sheet.iter_rows():
+            for cell in row:
+                if isinstance(cell.value, str) and cell.value.startswith("="):
+                    return True
+    return False
+
+
+def _build_xlsx_chunk_items(content: bytes, filename: str) -> list[ChunkItem]:
+    from openpyxl import load_workbook
+
+    workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
+    try:
+        items = _build_xlsx_chunk_items_from_workbook(workbook, filename)
     finally:
         workbook.close()
 
-    return items
+    formula_workbook = load_workbook(BytesIO(content), read_only=True, data_only=False)
+    try:
+        has_formula = _workbook_contains_formula(formula_workbook)
+        formula_items = _build_xlsx_chunk_items_from_workbook(formula_workbook, filename) if has_formula else []
+    finally:
+        formula_workbook.close()
+
+    if formula_items:
+        return formula_items
+    if items:
+        return items
+
+    return []
 
 
 def build_spreadsheet_chunk_items(content: bytes, filename: str) -> list[ChunkItem]:
