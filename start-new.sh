@@ -67,6 +67,13 @@ docker exec -it openqa-frontend bash
 # 前端启动命令
 npm run dev -- --host 0.0.0.0 --port 5173
 
+
+# 检查问题curl
+curl -i -X POST 'http://10.200.3.128:8080/api/auth/login' \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"zcy123456"}'
+
+
 # 需要注意的配置项
 
 ##  大模型配置
