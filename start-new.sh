@@ -2,15 +2,49 @@
 # 创建网络
 docker network create openqa-net
 
-# 后端容器
-docker run -itd --network openqa-net --name openqa-backend -v /tmp:/tmp -p 8000:8000 docker-image.cai-inc.com/base/tools/open-qa:backend-20260626165244394 bash
+# 创建卷
+docker volume create openqa_pgdata
+docker volume create openqa_miniodata
 
-# 前端容器
-docker run -itd --network openqa-net --name openqa-frontend -v /tmp:/tmp -p 8011:8011 docker-image.cai-inc.com/base/tools/open-qa:front-20260626164904188 bash
+# 数据库容器
+docker run -d \
+  --name openqa-postgres \
+  --network openqa-net \
+  -e POSTGRES_USER=openqa \
+  -e POSTGRES_PASSWORD=openqa123 \
+  -e POSTGRES_DB=openqa \
+  -p 5432:5432 \
+  -v openqa_pgdata:/var/lib/postgresql/data \
+  docker-image.cai-inc.com/base/tools/pgvector:pg17-20260626135221238
+
+ # 存储容器
+docker run -d \
+  --name openqa-minio \
+  --network openqa-net \
+  -e MINIO_ROOT_USER=admin \
+  -e MINIO_ROOT_PASSWORD=gm0Hp7RMfhxQKiYaiUFkNXd \
+  -p 9000:9000 \
+  -p 9001:9001 \
+  -v openqa_miniodata:/data \
+  docker-image.cai-inc.com/base/minio/minio:RELEASE.2025-07-23T15-54-02Z-20260626134827606 \
+  server /data --console-address ":9001"
+
+# 初始化存储
+docker run --rm \
+  --network openqa-net \
+  --entrypoint /bin/sh \
+  docker-image.cai-inc.com/base/minio/minio:RELEASE.2025-07-23T15-54-02Z-20260626134827606 \
+  -c 'mc alias set local http://openqa-minio:9000 admin gm0Hp7RMfhxQKiYaiUFkNXd && mc mb --ignore-existing local/open-qa && mc anonymous set download local/open-qa'
+
+# 后端容器
+docker run -itd --network openqa-net --name openqa-backend -v /tmp:/tmp -p 8080:8080 docker-image.cai-inc.com/base/tools/open-qa:backend-20260626165244394 bash
 
 # 联通网络
 # docker network connect openqa-net openqa-backend
 # docker network connect openqa-net openqa-frontend
+
+# 进入容器
+docker exec -it openqa-backend bash
 
 # 数据库迁移
 # 方式一
@@ -21,13 +55,17 @@ uv run alembic upgrade head
 cd /path/to/open-qa/backend
 alembic upgrade head
 
-
 # 后端启动命令
-uv run --no-project --python "$(which python3)" uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+uv run --no-project --python "$(which python3)" uvicorn app.main:app --reload --host 0.0.0.0 --port 8080
 
+# 前端容器
+docker run -itd --network openqa-net --name openqa-frontend -v /tmp:/tmp -p 5173:5173 docker-image.cai-inc.com/base/tools/open-qa:front-20260626164904188 bash
+
+# 进入容器
+docker exec -it openqa-frontend bash
 
 # 前端启动命令
-npm run dev -- --host 0.0.0.0 --port 8011
+npm run dev -- --host 0.0.0.0 --port 5173
 
 # 需要注意的配置项
 
@@ -49,14 +87,15 @@ EMBEDDING_MAX_CHARS: int = 8000
 DB_URL: str = "postgresql+asyncpg://openqa:openqa123@172.30.122.120:5432/openqa"
 
 # MinIO 配置
-MINIO_ENDPOINT: str = "172.30.122.120:9000"
+MINIO_ENDPOINT: str = "openqa-minio:9000"
 MINIO_ACCESS_KEY: str = "admin"
 MINIO_SECRET_KEY: str = "gm0Hp7RMfhxQKiYaiUFkNXd"
 MINIO_BUCKET: str = "open-qa"
 MINIO_FILE_PREFIX: str = "files"
 MINIO_IMAGE_PREFIX: str = "images"
 MINIO_SECURE: bool = False
-MINIO_PUBLIC_BASE_URL: str = "http://172.30.122.120:9000"
+# 公网访问
+MINIO_PUBLIC_BASE_URL: str = "http://你的机器IP:9000"
 
 
 

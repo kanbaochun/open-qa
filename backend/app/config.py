@@ -27,14 +27,14 @@ class Settings(BaseSettings):
     EMBEDDING_MAX_CHARS: int = 8000
 
     # MinIO 配置
-    MINIO_ENDPOINT: str = "172.30.122.120:9000"
+    MINIO_ENDPOINT: str = "openqa-minio:9000"
     MINIO_ACCESS_KEY: str = "admin"
     MINIO_SECRET_KEY: str = "gm0Hp7RMfhxQKiYaiUFkNXd"
     MINIO_BUCKET: str = "open-qa"
     MINIO_FILE_PREFIX: str = "files"
     MINIO_IMAGE_PREFIX: str = "images"
     MINIO_SECURE: bool = False
-    MINIO_PUBLIC_BASE_URL: str = "http://172.30.122.120:9000"
+    MINIO_PUBLIC_BASE_URL: str = "http://10.200.3.128:9000"
 
     # 文档解析服务配置
     DOCUMENT_PARSE_URL: str = "http://mineu.a800.prod-ai.cai-inc.com/file_parse"
@@ -77,7 +77,7 @@ class Settings(BaseSettings):
     GRAPH_RETRIEVAL_EVENT_TOP_K: int = 30
 
     # 数据库配置
-    DB_URL: str = "postgresql+asyncpg://openqa:openqa123@172.30.122.120:5432/openqa"
+    DB_URL: str = "postgresql+asyncpg://openqa:openqa123@openqa-postgres:5432/openqa"
 
 
 settings = Settings()
