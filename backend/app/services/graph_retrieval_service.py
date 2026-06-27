@@ -589,9 +589,9 @@ async def build_knowledge_graph(kb_id: int) -> AsyncIterator[dict[str, Any]]:
             "processed": processed,
             "total": total,
         }
-        extracted = await extract_event_from_chunk(chunk.content)
+        extracted = await extract_event_from_chunk(chunk.search_chunk)
         title_embedding, content_embedding = await asyncio.to_thread(
-            lambda: get_embeddings([extracted.title, extracted.summary or chunk.content[:1000]])
+            lambda: get_embeddings([extracted.title, extracted.summary or chunk.search_chunk[:1000]])
         )
         entity_texts = [entity.name for entity in extracted.entities]
         entity_embeddings = await asyncio.to_thread(get_embeddings, entity_texts) if entity_texts else []
@@ -603,7 +603,7 @@ async def build_knowledge_graph(kb_id: int) -> AsyncIterator[dict[str, Any]]:
                 document_chunk_id=chunk.id,
                 title=extracted.title,
                 summary=extracted.summary,
-                content=chunk.content,
+                content=chunk.chunk_content,
                 rank=chunk.chunk_index,
                 title_embedding=title_embedding,
                 content_embedding=content_embedding,

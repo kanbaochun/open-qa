@@ -696,13 +696,13 @@
               <div class="chunk-collapse-title">
                 <div class="chunk-title-meta">
                   <strong>#{{ chunk.chunk_index + 1 }}</strong>
-                  <span>{{ chunk.content.length }} 字符</span>
+                  <span>{{ chunk.chunk_content.length }} 字符</span>
                 </div>
                 <el-button
                   size="small"
                   text
                   :icon="CopyDocument"
-                  @click.stop="copyChunk(chunk.content)"
+                  @click.stop="copyChunk(chunk.chunk_content)"
                 >
                   复制
                 </el-button>
@@ -710,7 +710,7 @@
             </template>
             <div
               class="chunk-markdown-content"
-              v-html="renderChunkContent(chunk.content)"
+              v-html="renderChunkContent(chunk.chunk_content)"
             />
           </el-collapse-item>
         </el-collapse>

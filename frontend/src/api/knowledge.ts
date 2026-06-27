@@ -76,8 +76,12 @@ export interface FaqKnowledgeImportResponse {
 export interface ChunkItem {
   id: number;
   document_id: number;
+  filename: string;
   chunk_index: number;
-  content: string;
+  total_chunks: number;
+  summary: string;
+  chunk_content: string;
+  search_chunk: string;
   created_at: string;
 }
 

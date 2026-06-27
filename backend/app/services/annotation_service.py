@@ -259,7 +259,7 @@ def _format_evidence(evidence: list[dict[str, Any]]) -> str:
     blocks: list[str] = []
     remaining = AUTO_JUDGE_MAX_EVIDENCE_CHARS
     for index, item in enumerate(evidence, start=1):
-        content = str(item.get("content") or "").strip()
+        content = str(item.get("search_chunk") or item.get("chunk_content") or "").strip()
         if not content:
             continue
         header = (

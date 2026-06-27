@@ -1160,21 +1160,20 @@ async def _chunk_markdown_items_by_llm(text: str, config: dict) -> list[ChunkIte
     return _segments_to_chunk_items(lines, all_segments)
 
 
-def format_document_chunk(filename: str, item: ChunkItem) -> str:
+def format_search_chunk(filename: str, summary: str, chunk_content: str) -> str:
     display_filename = Path(filename).stem
     return (
         f"【文件名】\n{display_filename}\n\n"
-        f"【切片摘要】\n{item.summary or '文档片段'}\n\n"
-        f"【切片正文】\n{item.content}"
+        f"【切片摘要】\n{summary or '文档片段'}\n\n"
+        f"【切片正文】\n{chunk_content}"
     )
 
 
-async def build_formatted_chunks(
+async def build_document_chunk_items(
     text: str,
-    filename: str,
     strategy: str = "fixed_length",
     config: dict | None = None,
-) -> list[str]:
+) -> list[ChunkItem]:
     config = normalize_chunk_config(strategy, config)
     items: list[ChunkItem]
 
@@ -1194,7 +1193,7 @@ async def build_formatted_chunks(
             for chunk in chunk_text(text, strategy=strategy, config=config)
         ]
 
-    return [format_document_chunk(filename, item) for item in items]
+    return items
 
 
 def _chunk_fixed_length(text: str, config: dict) -> list[str]:
@@ -1390,29 +1389,37 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
                 doc.status = "chunking"
                 await session.commit()
 
-        chunks = await build_formatted_chunks(
+        chunk_items = await build_document_chunk_items(
             text,
-            filename,
             strategy=chunk_strategy,
             config=chunk_config,
         )
-        if not chunks:
+        if not chunk_items:
             raise ValueError("文档切片为空")
 
-        embeddings = await asyncio.to_thread(get_embeddings, chunks)
-        if len(embeddings) != len(chunks):
+        search_chunks = [
+            format_search_chunk(filename, item.summary, item.content)
+            for item in chunk_items
+        ]
+        embeddings = await asyncio.to_thread(get_embeddings, search_chunks)
+        if len(embeddings) != len(chunk_items):
             raise ValueError("切片向量化结果数量与切片数量不一致")
 
         async with async_session() as session:
             await session.execute(
                 sa_delete(DocumentChunk).where(DocumentChunk.document_id == doc_id)
             )
-            for idx, (chunk_content, embedding) in enumerate(zip(chunks, embeddings)):
+            total_chunks = len(chunk_items)
+            for idx, (item, search_chunk, embedding) in enumerate(zip(chunk_items, search_chunks, embeddings)):
                 session.add(
                     DocumentChunk(
                         document_id=doc_id,
+                        filename=filename,
                         chunk_index=idx,
-                        content=chunk_content,
+                        total_chunks=total_chunks,
+                        summary=item.summary or "文档片段",
+                        chunk_content=item.content,
+                        search_chunk=search_chunk,
                         embedding=embedding,
                     )
                 )
@@ -1421,7 +1428,7 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
         async with async_session() as session:
             doc = await session.get(Document, doc_id)
             doc.status = "completed"
-            doc.chunk_count = len(chunks)
+            doc.chunk_count = len(chunk_items)
             await session.commit()
             await session.refresh(doc)
             return DocumentResponse.model_validate(doc)
@@ -1521,31 +1528,39 @@ async def ingest_document_to_kb(
                 await session.commit()
 
         # Chunk text
-        chunks = await build_formatted_chunks(
+        chunk_items = await build_document_chunk_items(
             text,
-            file.filename,
             strategy=chunk_strategy,
             config=chunk_config,
         )
 
-        if not chunks:
+        if not chunk_items:
             async with async_session() as session:
                 doc = await session.get(Document, doc_id)
                 doc.status = "failed"
                 await session.commit()
             raise ValueError("文档切片为空")
 
-        embeddings = await asyncio.to_thread(get_embeddings, chunks)
-        if len(embeddings) != len(chunks):
+        search_chunks = [
+            format_search_chunk(file.filename, item.summary, item.content)
+            for item in chunk_items
+        ]
+        embeddings = await asyncio.to_thread(get_embeddings, search_chunks)
+        if len(embeddings) != len(chunk_items):
             raise ValueError("切片向量化结果数量与切片数量不一致")
 
         # Save chunks and embeddings to pgvector
         async with async_session() as session:
-            for idx, (chunk_content, embedding) in enumerate(zip(chunks, embeddings)):
+            total_chunks = len(chunk_items)
+            for idx, (item, search_chunk, embedding) in enumerate(zip(chunk_items, search_chunks, embeddings)):
                 chunk = DocumentChunk(
                     document_id=doc_id,
+                    filename=file.filename,
                     chunk_index=idx,
-                    content=chunk_content,
+                    total_chunks=total_chunks,
+                    summary=item.summary or "文档片段",
+                    chunk_content=item.content,
+                    search_chunk=search_chunk,
                     embedding=embedding,
                 )
                 session.add(chunk)
@@ -1555,7 +1570,7 @@ async def ingest_document_to_kb(
         async with async_session() as session:
             doc = await session.get(Document, doc_id)
             doc.status = "completed"
-            doc.chunk_count = len(chunks)
+            doc.chunk_count = len(chunk_items)
             await session.commit()
             await session.refresh(doc)
 
@@ -1778,49 +1793,34 @@ async def delete_kb_faq(kb_id: int, faq_id: int) -> bool:
 async def search_chunks_by_bm25(kb_id: int, query: str, top_k: int = 5) -> list[dict]:
     async with async_session() as session:
         doc_result = await session.execute(
-            select(DocumentChunk, Document.filename)
+            select(DocumentChunk)
             .join(Document, Document.id == DocumentChunk.document_id)
             .where(Document.knowledge_base_id == kb_id)
             .where(Document.status == "completed")
             .order_by(DocumentChunk.document_id, DocumentChunk.chunk_index)
         )
-        doc_rows = doc_result.all()
-        faq_result = await session.execute(
-            select(KnowledgeFaqChunk, KnowledgeFaq.title)
-            .join(KnowledgeFaq, KnowledgeFaq.id == KnowledgeFaqChunk.faq_id)
-            .where(KnowledgeFaq.knowledge_base_id == kb_id)
-            .order_by(KnowledgeFaqChunk.faq_id)
-        )
-        faq_rows = faq_result.all()
+        doc_rows = doc_result.scalars().all()
 
     rows = [
         {
             "id": chunk.id,
             "document_id": chunk.document_id,
-            "filename": filename,
+            "filename": chunk.filename,
             "chunk_index": chunk.chunk_index,
-            "content": chunk.content,
+            "total_chunks": chunk.total_chunks,
+            "summary": chunk.summary,
+            "chunk_content": chunk.chunk_content,
+            "search_chunk": chunk.search_chunk,
             "source_type": "document",
             "source_url": f"/api/knowledge/public/documents/{chunk.document_id}/original",
         }
-        for chunk, filename in doc_rows
-    ] + [
-        {
-            "id": chunk.id,
-            "document_id": chunk.faq_id,
-            "filename": f"常见问题：{title}",
-            "chunk_index": 0,
-            "content": chunk.content,
-            "source_type": "faq",
-            "source_url": f"/api/knowledge/public/faqs/{chunk.faq_id}",
-        }
-        for chunk, title in faq_rows
+        for chunk in doc_rows
     ]
 
     if not rows:
         return []
 
-    corpus_tokens = [tokenize_for_bm25(item["content"]) for item in rows]
+    corpus_tokens = [tokenize_for_bm25(item["search_chunk"]) for item in rows]
     if not any(corpus_tokens):
         return []
     query_tokens = tokenize_for_bm25(query)
@@ -1854,7 +1854,6 @@ async def search_chunks_by_embedding(
         doc_result = await session.execute(
             select(
                 DocumentChunk,
-                Document.filename,
                 doc_distance.label("distance"),
             )
             .join(Document, Document.id == DocumentChunk.document_id)
@@ -1865,45 +1864,22 @@ async def search_chunks_by_embedding(
             .limit(top_k)
         )
         doc_rows = doc_result.all()
-        faq_distance = KnowledgeFaqChunk.embedding.cosine_distance(query_embedding)
-        faq_result = await session.execute(
-            select(
-                KnowledgeFaqChunk,
-                KnowledgeFaq.title,
-                faq_distance.label("distance"),
-            )
-            .join(KnowledgeFaq, KnowledgeFaq.id == KnowledgeFaqChunk.faq_id)
-            .where(KnowledgeFaq.knowledge_base_id == kb_id)
-            .where(KnowledgeFaqChunk.embedding.is_not(None))
-            .order_by(faq_distance)
-            .limit(top_k)
-        )
-        faq_rows = faq_result.all()
 
     results = [
         {
             "id": chunk.id,
             "document_id": chunk.document_id,
-            "filename": filename,
+            "filename": chunk.filename,
             "chunk_index": chunk.chunk_index,
-            "content": chunk.content,
+            "total_chunks": chunk.total_chunks,
+            "summary": chunk.summary,
+            "chunk_content": chunk.chunk_content,
+            "search_chunk": chunk.search_chunk,
             "score": 1.0 - float(distance),
             "source_type": "document",
             "source_url": f"/api/knowledge/public/documents/{chunk.document_id}/original",
         }
-        for chunk, filename, distance in doc_rows
-    ] + [
-        {
-            "id": chunk.id,
-            "document_id": chunk.faq_id,
-            "filename": f"常见问题：{title}",
-            "chunk_index": 0,
-            "content": chunk.content,
-            "score": 1.0 - float(distance),
-            "source_type": "faq",
-            "source_url": f"/api/knowledge/public/faqs/{chunk.faq_id}",
-        }
-        for chunk, title, distance in faq_rows
+        for chunk, distance in doc_rows
     ]
     return sorted(results, key=lambda item: item["score"], reverse=True)[:top_k]
 
@@ -1958,7 +1934,7 @@ async def get_chunk_search_items_by_document_and_indices(
 
     async with async_session() as session:
         result = await session.execute(
-            select(DocumentChunk, Document.filename)
+            select(DocumentChunk)
             .join(Document, Document.id == DocumentChunk.document_id)
             .where(Document.knowledge_base_id == kb_id)
             .where(Document.status == "completed")
@@ -1966,18 +1942,23 @@ async def get_chunk_search_items_by_document_and_indices(
             .where(DocumentChunk.chunk_index.in_(unique_indices))
             .order_by(DocumentChunk.chunk_index.asc())
         )
-        rows = result.all()
+        rows = result.scalars().all()
 
     return [
         {
             "id": chunk.id,
             "document_id": chunk.document_id,
-            "filename": filename,
+            "filename": chunk.filename,
             "chunk_index": chunk.chunk_index,
-            "content": chunk.content,
+            "total_chunks": chunk.total_chunks,
+            "summary": chunk.summary,
+            "chunk_content": chunk.chunk_content,
+            "search_chunk": chunk.search_chunk,
             "score": 1.0,
+            "source_type": "document",
+            "source_url": f"/api/knowledge/public/documents/{chunk.document_id}/original",
         }
-        for chunk, filename in rows
+        for chunk in rows
     ]
 
 
@@ -2000,7 +1981,7 @@ def collect_document_minio_object_names(
     if doc.minio_object_name:
         object_names.add(doc.minio_object_name)
     for chunk in chunks:
-        object_names.update(extract_minio_object_names_from_markdown(chunk.content))
+        object_names.update(extract_minio_object_names_from_markdown(chunk.chunk_content))
     return object_names
 
 async def delete_document(doc_id: int, kb_id: int | None = None) -> bool:

@@ -113,8 +113,12 @@ class ChunkResponse(BaseModel):
 
     id: int
     document_id: int
+    filename: str
     chunk_index: int
-    content: str
+    total_chunks: int
+    summary: str
+    chunk_content: str
+    search_chunk: str
     created_at: datetime
 
 
@@ -133,7 +137,9 @@ class ChunkSearchItem(BaseModel):
     document_id: int
     filename: str
     chunk_index: int
-    content: str
+    total_chunks: int
+    summary: str
+    chunk_content: str
     score: float
     source_type: str = "document"
     source_url: str = ""

@@ -118,18 +118,12 @@ def create_agent(
     def to_tool_results(items: list[dict]) -> list[dict]:
         return [
             {
-                "fileId": (
-                    f"faq:{item['document_id']}"
-                    if item.get("source_type") == "faq"
-                    else str(item["document_id"])
-                ),
-                "fileName": item["filename"],
-                "chunkId": str(item["chunk_index"]),
-                "sourceType": item.get("source_type", "document"),
-                "sourceUrl": item.get("source_url", ""),
-                "confidence": "high",
-                "knowledgeBaseId": str(item.get("knowledge_base_id", "")),
-                "chunk": item["content"],
+                "document_id": item["document_id"],
+                "chunk_index": item["chunk_index"],
+                "total_chunks": item["total_chunks"],
+                "filename": item["filename"],
+                "summary": item["summary"],
+                "chunk_content": item["chunk_content"],
             }
             for item in items
         ]
@@ -153,13 +147,16 @@ def create_agent(
             全文检索，从知识库中召回与查询语句最相关的文本片段
 
         请求参数:
-            query (str): 用户输入的查询问题/检索关键词
+            query (str): 用户的问题/检索关键词
             topK (int, optional): 返回最相关的文本片段数量，默认值为 5
         返回参数:
-            fileId (str): 文档唯一标识ID
-            fileName (str): 文档原始文件名
-            chunkId (str): 文本分块唯一ID
-            chunk (str): 知识库中的文本片段内容（包含标题、表格、规则说明等完整文本）
+            list[dict]: 文档切片列表，每个元素包含：
+                document_id (int): 文档唯一标识ID
+                chunk_index (int): 文本分块序号
+                total_chunks (int): 文档总切片数
+                filename (str): 文档原始文件名
+                summary (str): 切片摘要/总结
+                chunk_content (str): 切片正文
         """
         if not scoped_knowledge_base_ids:
             return []
@@ -174,14 +171,17 @@ def create_agent(
             基于语义相似度的向量检索，从知识库中召回与查询问题最相关的文本片段
 
         请求参数:
-            query (str): 用户输入的查询问题
+            query (str): 用户的问题/用户的意图
             topK (int, optional): 返回最相关的文本片段数量，默认值为 5
 
         返回参数:
-            fileId (str): 文档唯一标识ID
-            fileName (str): 文档原始文件名
-            chunkId (str): 文本分块唯一ID
-            chunk (str): 知识库中的文本片段内容（包含标题、表格、规则说明等完整文本）
+            list[dict]: 文档切片列表，每个元素包含：
+                document_id (int): 文档唯一标识ID
+                chunk_index (int): 文本分块序号
+                total_chunks (int): 文档总切片数
+                filename (str): 文档原始文件名
+                summary (str): 切片摘要/总结
+                chunk_content (str): 切片正文
         """
         if not scoped_knowledge_base_ids:
             return []
@@ -190,7 +190,7 @@ def create_agent(
         )
         return to_tool_results(items)
 
-    def find_chunk_by_id(fileId: str, chunkId: list[str], topK: int = 5):
+    def find_chunk_by_id(document_id: str, chunk_index: list[str], topK: int = 5):
         """
         函数功能：
         基于fileId和chunkId精准的搜索文档。
@@ -199,24 +199,27 @@ def create_agent(
         chunkId是有顺序的，chunkId-1是上一个文本分块，int(chunkId)+1是下一个文档分块，当发现vector_search或bm25_search搜索结果中上下文有缺失可以使用精准搜索。
 
         请求参数:
-            fileId (str): 文件id
-            chunkId (list[str]): 文本分块id
+            document_id (str): 文件id
+            chunk_index (list[str]): 文本分块id
             topK (int, optional): 返回最相关的文本片段数量，默认值为 5
         返回参数:
-            fileId (str): 文档唯一标识ID
-            fileName (str): 文档原始文件名
-            chunkId (str): 文本分块唯一ID
-            chunk (str): 知识库中的文本片段内容（包含标题、表格、规则说明等完整文本）
+            list[dict]: 文档切片列表，每个元素包含：
+                document_id (int): 文档唯一标识ID
+                chunk_index (int): 文本分块序号
+                total_chunks (int): 文档总切片数
+                filename (str): 文档原始文件名
+                summary (str): 切片摘要/总结
+                chunk_content (str): 切片正文
         """
         if not scoped_knowledge_base_ids:
             return []
 
         try:
-            document_id = int(fileId)
+            document_id = int(document_id)
         except (TypeError, ValueError):
             return [{"error": "fileId 必须是数字"}]
 
-        raw_chunk_ids = chunkId if isinstance(chunkId, list) else [chunkId]
+        raw_chunk_ids = chunk_index if isinstance(chunk_index, list) else [chunk_index]
         chunk_indices = []
         for item in raw_chunk_ids[:normalize_top_k(topK)]:
             try:
@@ -242,11 +245,11 @@ def create_agent(
 
     def search_uploaded_skills(query: str, topK: int = 5):
         """
-        功能：
+        函数功能：
         检索后台维护的可调用技能。技能通常包含平台操作流程、固定话术、业务规则、接口说明或特定任务的执行步骤。
         当用户问题涉及某个已维护技能时，应先调用本工具获取技能内容，再结合技能内容回答。
 
-        参数:
+        请求参数:
             query (str): 用户问题或需要匹配的技能关键词
             topK (int, optional): 返回技能数量，默认值为 5
 
@@ -270,18 +273,18 @@ def create_agent(
 
     def graph_search(query: str, topK: int = 5, maxHops: int = 1):
         """
-        功能：
+        函数功能：
         基于知识图谱的多跳检索。从知识库图谱实体命中出发，召回相关事项 event，并沿 event-entity 关系扩展候选事项，最后回取原文切片。
 
         适用场景：
         当用户问题涉及多个实体之间的关系、流程链路、跨章节关联、原因/影响/依赖等多跳问题时，优先或补充调用本工具。
 
-        参数:
+        请求参数:
             query (str): 用户输入的问题
             topK (int, optional): 返回片段数量，默认值为 5
             maxHops (int, optional): 图谱扩展跳数，默认值为 1
 
-        返回:
+        返回参数:
             list[dict]: 与 bm25_search/vector_search 兼容的检索结果，额外包含 event、entities、trace 字段。
         """
         if not settings.GRAPH_RETRIEVAL_ENABLED:
