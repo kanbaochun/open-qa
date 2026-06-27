@@ -37,7 +37,7 @@
               :show-file-list="false"
               :auto-upload="true"
               :http-request="handleQueuedUpload"
-              accept=".pdf,.doc,.docx,.ppt,.pptx,.md,.txt,.markdown,.png,.jpg,.jpeg,.gif,.bmp,.webp,.tif,.tiff"
+              accept=".pdf,.doc,.docx,.ppt,.pptx,.md,.txt,.markdown,.xlsx,.csv,.png,.jpg,.jpeg,.gif,.bmp,.webp,.tif,.tiff"
             >
               <el-button type="primary" :icon="Plus" :loading="store.uploading">
                 {{ uploadButtonText }}

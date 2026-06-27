@@ -4,14 +4,14 @@
       drag
       :auto-upload="false"
       :on-change="handleFile"
-      accept=".pdf,.doc,.docx,.ppt,.pptx,.md,.txt,.markdown,.png,.jpg,.jpeg,.gif,.bmp,.webp,.tif,.tiff"
+      accept=".pdf,.doc,.docx,.ppt,.pptx,.md,.txt,.markdown,.xlsx,.csv,.png,.jpg,.jpeg,.gif,.bmp,.webp,.tif,.tiff"
       multiple
       :show-file-list="false"
     >
       <el-icon class="upload-icon"><UploadFilled /></el-icon>
       <div class="upload-text">
         <p>点击或拖拽文件到此处</p>
-        <p class="upload-tip">支持 PDF、Word、PPT、Markdown、TXT、图片（最大 50MB）</p>
+        <p class="upload-tip">支持 PDF、Word、PPT、Markdown、TXT、XLSX、CSV、图片（最大 50MB）</p>
       </div>
     </el-upload>
 
@@ -46,6 +46,9 @@ const ALLOWED_TYPES = [
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "application/vnd.ms-powerpoint",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "text/csv",
+  "application/csv",
   "text/markdown",
   "text/plain",
   "image/png",
@@ -60,8 +63,8 @@ async function handleFile(file: UploadFile) {
   const rawFile = file.raw;
   if (!rawFile) return;
 
-  if (!ALLOWED_TYPES.includes(rawFile.type) && !rawFile.name.match(/\.(pdf|doc|docx|ppt|pptx|md|txt|markdown|png|jpg|jpeg|gif|bmp|webp|tif|tiff)$/i)) {
-    ElMessage.error("不支持的文件类型。允许：PDF、DOC、DOCX、PPT、PPTX、MD、TXT、图片");
+  if (!ALLOWED_TYPES.includes(rawFile.type) && !rawFile.name.match(/\.(pdf|doc|docx|ppt|pptx|md|txt|markdown|xlsx|csv|png|jpg|jpeg|gif|bmp|webp|tif|tiff)$/i)) {
+    ElMessage.error("不支持的文件类型。允许：PDF、DOC、DOCX、PPT、PPTX、MD、TXT、XLSX、CSV、图片");
     return;
   }
 
