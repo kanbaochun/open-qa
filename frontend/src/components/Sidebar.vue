@@ -23,53 +23,23 @@
       <el-button class="collapse-btn" :icon="Fold" text size="small" @click="appStore.toggleSidebar" />
     </div>
 
-    <div class="history-section">
-      <div class="section-header">
-        <span class="section-title">会话记录</span>
-      </div>
-      <div class="conversation-list">
-        <div
-          v-for="conv in chatStore.conversations"
-          :key="conv.id"
-          class="history-item"
-          :class="{ active: conv.id === chatStore.currentConversationId }"
-          @click="handleSelectConversation(conv.id)"
-        >
-          <el-icon class="history-icon"><ChatLineSquare /></el-icon>
-          <span class="history-title">{{ conv.title || "新对话" }}</span>
-          <span class="history-time">{{ formatConvTime(conv.updated_at) }}</span>
-          <el-button
-            class="history-delete"
-            :icon="Delete"
-            text
-            size="small"
-            @click.stop="handleDeleteConversation(conv.id)"
-          />
-        </div>
-        <div v-if="chatStore.conversations.length === 0" class="history-empty">
-          暂无会话记录
-        </div>
-      </div>
-    </div>
+    <div class="sidebar-divider" />
 
-    <div v-if="authStore.isAdmin" class="sidebar-divider" />
-
-    <!-- Knowledge Base Navigation -->
-    <div v-if="authStore.isAdmin" class="section">
+    <div class="section">
       <div
         class="nav-item"
-        :class="{ active: route.path.startsWith('/knowledge') }"
-        @click="router.push('/knowledge')"
+        :class="{ active: route.path === '/home' }"
+        @click="router.push('/home')"
       >
-        <el-icon class="item-icon"><FolderOpened /></el-icon>
-        <span>知识库管理</span>
+        <el-icon class="item-icon"><House /></el-icon>
+        <span>首页</span>
       </div>
     </div>
 
-    <div v-if="authStore.isAdmin" class="sidebar-divider" />
+    <div v-if="can('robot:config')" class="sidebar-divider" />
 
     <!-- Robot Management Navigation -->
-    <div v-if="authStore.isAdmin" class="section">
+    <div v-if="can('robot:config')" class="section">
       <div
         class="nav-item"
         :class="{ active: route.path === '/robots' || route.path === '/consult-page' }"
@@ -80,10 +50,24 @@
       </div>
     </div>
 
-    <div v-if="authStore.isAdmin" class="sidebar-divider" />
+    <div v-if="can('knowledge:list')" class="sidebar-divider" />
+
+    <!-- Knowledge Base Navigation -->
+    <div v-if="can('knowledge:list')" class="section">
+      <div
+        class="nav-item"
+        :class="{ active: route.path.startsWith('/knowledge') }"
+        @click="router.push('/knowledge')"
+      >
+        <el-icon class="item-icon"><FolderOpened /></el-icon>
+        <span>知识库管理</span>
+      </div>
+    </div>
+
+    <div v-if="can('data:view')" class="sidebar-divider" />
 
     <!-- Data Management Navigation -->
-    <div v-if="authStore.isAdmin" class="section">
+    <div v-if="can('data:view')" class="section">
       <div
         class="nav-item"
         :class="{ active: route.path === '/data' || route.path === '/service-records' || route.path === '/quality-data' }"
@@ -94,10 +78,10 @@
       </div>
     </div>
 
-    <div v-if="authStore.isAdmin && showAdvancedAdminNav" class="sidebar-divider" />
+    <div v-if="can('skill:list')" class="sidebar-divider" />
 
     <!-- Skills Navigation -->
-    <div v-if="authStore.isAdmin && showAdvancedAdminNav" class="section">
+    <div v-if="can('skill:list')" class="section">
       <div
         class="nav-item"
         :class="{ active: route.path === '/skills' }"
@@ -108,24 +92,10 @@
       </div>
     </div>
 
-    <div v-if="authStore.isAdmin && showAdvancedAdminNav" class="sidebar-divider" />
-
-    <!-- LLM Wiki Navigation -->
-    <div v-if="authStore.isAdmin && showAdvancedAdminNav" class="section">
-      <div
-        class="nav-item"
-        :class="{ active: route.path === '/llm-wiki' }"
-        @click="router.push('/llm-wiki')"
-      >
-        <el-icon class="item-icon"><FolderOpened /></el-icon>
-        <span>LLM Wiki 管理</span>
-      </div>
-    </div>
-
-    <div v-if="authStore.isAdmin && showAdvancedAdminNav" class="sidebar-divider" />
+    <div v-if="can('sensitive-word:list')" class="sidebar-divider" />
 
     <!-- Sensitive Words Navigation -->
-    <div v-if="authStore.isAdmin && showAdvancedAdminNav" class="section">
+    <div v-if="can('sensitive-word:list')" class="section">
       <div
         class="nav-item"
         :class="{ active: route.path === '/sensitive-words' }"
@@ -136,15 +106,22 @@
       </div>
     </div>
 
-    <div v-if="authStore.isAdmin && showAdvancedAdminNav" class="sidebar-divider" />
+    <div v-if="canAny(['annotation:auto', 'annotation:manual'])" class="sidebar-divider" />
 
     <!-- Annotation Management Navigation -->
-    <div v-if="authStore.isAdmin && showAdvancedAdminNav" class="section">
-      <div class="section-title annotation-title">
+    <div v-if="canAny(['annotation:auto', 'annotation:manual'])" class="section">
+      <div
+        class="nav-item"
+        :class="{ active: route.path === '/annotations/auto' || route.path === '/annotations/manual' }"
+        @click="annotationMenuOpen = !annotationMenuOpen"
+      >
         <el-icon class="item-icon"><CollectionTag /></el-icon>
         <span>标注管理</span>
+        <el-icon class="expand-icon" :class="{ open: annotationMenuOpen }"><ArrowRight /></el-icon>
       </div>
+      <div v-show="annotationMenuOpen" class="sub-nav-group">
       <div
+        v-if="can('annotation:auto')"
         class="nav-item sub-item"
         :class="{ active: route.path === '/annotations/auto' }"
         @click="router.push('/annotations/auto')"
@@ -153,6 +130,7 @@
         <span>自动标注</span>
       </div>
       <div
+        v-if="can('annotation:manual')"
         class="nav-item sub-item"
         :class="{ active: route.path === '/annotations/manual' }"
         @click="router.push('/annotations/manual')"
@@ -160,9 +138,44 @@
         <el-icon class="item-icon"><EditPen /></el-icon>
         <span>手工标注</span>
       </div>
+      </div>
     </div>
 
-    <div v-if="authStore.isAdmin && showAdvancedAdminNav" class="sidebar-divider" />
+    <div v-if="canAny(['annotation:auto', 'annotation:manual'])" class="sidebar-divider" />
+
+    <div class="sidebar-spacer" />
+
+    <div v-if="canAny(['account:list', 'role:list'])" class="section bottom-section">
+      <div
+        class="nav-item"
+        :class="{ active: route.path === '/accounts' || route.path === '/permissions' }"
+        @click="permissionMenuOpen = !permissionMenuOpen"
+      >
+        <el-icon class="item-icon"><Lock /></el-icon>
+        <span>权限管理</span>
+        <el-icon class="expand-icon" :class="{ open: permissionMenuOpen }"><ArrowRight /></el-icon>
+      </div>
+      <div v-show="permissionMenuOpen" class="sub-nav-group">
+        <div
+          v-if="can('account:list')"
+          class="nav-item sub-item"
+          :class="{ active: route.path === '/accounts' }"
+          @click="router.push('/accounts')"
+        >
+          <el-icon class="item-icon"><User /></el-icon>
+          <span>账号管理</span>
+        </div>
+        <div
+          v-if="can('role:list')"
+          class="nav-item sub-item"
+          :class="{ active: route.path === '/permissions' }"
+          @click="router.push('/permissions')"
+        >
+          <el-icon class="item-icon"><Lock /></el-icon>
+          <span>菜单权限</span>
+        </div>
+      </div>
+    </div>
 
     <!-- User Profile Bottom -->
     <div class="sidebar-footer">
@@ -182,81 +195,61 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted } from "vue";
+import { ref, watch } from "vue";
 import { useRouter, useRoute } from "vue-router";
 import {
-  ChatLineSquare,
+  ArrowRight,
   CircleCheck,
   CollectionTag,
   DataAnalysis,
-  Delete,
   EditPen,
   Fold,
   FolderOpened,
+  House,
+  Lock,
   Management,
   SwitchButton,
   TrendCharts,
+  User,
   UserFilled,
   Warning,
 } from "@element-plus/icons-vue";
 
 import { useAppStore } from "@/stores/app";
-import { useChatStore } from "@/stores/chat";
 import { useAuthStore } from "@/stores/auth";
-import { ElMessageBox } from "element-plus";
 
 const router = useRouter();
 const route = useRoute();
 const appStore = useAppStore();
-const chatStore = useChatStore();
 const authStore = useAuthStore();
-const showAdvancedAdminNav = false;
+const permissionMenuOpen = ref(false);
+const annotationMenuOpen = ref(false);
 
-onMounted(() => {
-  chatStore.loadConversations();
-});
+watch(
+  () => route.path,
+  (path) => {
+    if (path === "/accounts" || path === "/permissions") {
+      permissionMenuOpen.value = true;
+    }
+    if (path === "/annotations/auto" || path === "/annotations/manual") {
+      annotationMenuOpen.value = true;
+    }
+  },
+  { immediate: true },
+);
 
-function formatConvTime(dateStr: string) {
-  if (!dateStr) return "";
-  const d = new Date(dateStr);
-  const now = new Date();
-  const diff = now.getTime() - d.getTime();
-  if (diff < 86400000) {
-    return d.toLocaleTimeString("zh-CN", {
-      timeZone: "Asia/Shanghai",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  }
-  return d.toLocaleDateString("zh-CN", {
-    timeZone: "Asia/Shanghai",
-    month: "short",
-    day: "numeric",
-  });
+function can(permission: string) {
+  return authStore.hasPermission(permission);
+}
+
+function canAny(permissions: string[]) {
+  return permissions.some((permission) => can(permission));
 }
 
 function handleSkillsClick() {
   appStore.setMode("chat");
   if (route.path !== "/skills") {
     router.push("/skills");
-  }
-}
-
-function handleSelectConversation(id: number) {
-  chatStore.selectConversation(id);
-  if (route.path !== "/chat") {
-    router.push("/chat");
-  }
-}
-
-async function handleDeleteConversation(id: number) {
-  try {
-    await ElMessageBox.confirm("删除该对话记录？", "确认", {
-      type: "warning",
-    });
-    chatStore.removeConversation(id);
-  } catch {
-    // cancelled
   }
 }
 
@@ -365,6 +358,15 @@ function handleLogout() {
   z-index: 1;
   padding: 4px 0;
 }
+
+.sidebar-spacer {
+  flex: 1 1 auto;
+  min-height: 12px;
+}
+
+.bottom-section {
+  flex-shrink: 0;
+}
 .section-header,
 .nav-item {
   display: flex;
@@ -407,6 +409,21 @@ function handleLogout() {
 .nav-item.sub-item {
   margin-left: 18px;
   padding-left: 14px;
+}
+
+.sub-nav-group {
+  margin-top: 2px;
+}
+
+.expand-icon {
+  margin-left: auto;
+  color: #94a3b8;
+  font-size: 13px;
+  transition: transform 0.16s ease;
+}
+
+.expand-icon.open {
+  transform: rotate(90deg);
 }
 .nav-item:hover {
   background: var(--sidebar-hover);

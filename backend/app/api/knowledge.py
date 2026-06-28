@@ -17,7 +17,7 @@ from markdown_it import MarkdownIt
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from app.core.security import get_current_user, require_admin
+from app.core.security import get_current_user, require_permission
 from app.core.minio_storage import download_object_bytes, object_name_from_public_url
 from app.models.base import async_session
 from app.models.knowledge import Document, DocumentChunk, KnowledgeBase, KnowledgeFaq
@@ -332,7 +332,7 @@ async def preview_minio_image(
 
 @router.post("/bases", response_model=KnowledgeBaseResponse)
 async def create_knowledge_base(
-    body: KnowledgeBaseCreate, user: dict = Depends(require_admin)
+    body: KnowledgeBaseCreate, user: dict = Depends(require_permission("knowledge:list"))
 ):
     async with async_session() as session:
         # Check for duplicate name
@@ -431,7 +431,7 @@ async def get_knowledge_base(kb_id: int, user: dict = Depends(get_current_user))
 async def update_knowledge_base(
     kb_id: int,
     body: KnowledgeBaseUpdate,
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("knowledge:list")),
 ):
     new_name = body.name.strip()
     if not new_name:
@@ -475,7 +475,7 @@ async def update_knowledge_base(
 
 
 @router.delete("/bases/{kb_id}")
-async def delete_knowledge_base(kb_id: int, user: dict = Depends(require_admin)):
+async def delete_knowledge_base(kb_id: int, user: dict = Depends(require_permission("knowledge:list"))):
     deleted = await delete_knowledge_base_documents(kb_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="知识库不存在")
@@ -517,7 +517,7 @@ async def get_knowledge_graph_node_detail(
 
 
 @router.post("/bases/{kb_id}/graph/build")
-async def build_knowledge_graph_endpoint(kb_id: int, user: dict = Depends(require_admin)):
+async def build_knowledge_graph_endpoint(kb_id: int, user: dict = Depends(require_permission("knowledge:list"))):
     async def event_stream():
         try:
             async for event in build_knowledge_graph(kb_id):
@@ -562,7 +562,7 @@ async def search_knowledge_graph(
 async def update_chunk_config(
     kb_id: int,
     body: ChunkConfigUpdate,
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("knowledge:list")),
 ):
     async with async_session() as session:
         kb = await session.get(KnowledgeBase, kb_id)
@@ -599,7 +599,7 @@ async def update_chunk_config(
 async def upload_document(
     kb_id: int,
     file: UploadFile = File(...),
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("knowledge:list")),
 ):
     async with async_session() as session:
         kb = await session.get(KnowledgeBase, kb_id)
@@ -680,7 +680,7 @@ async def get_kb_faqs(
 async def create_faq_knowledge(
     kb_id: int,
     body: FaqKnowledgePayload,
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("knowledge:list")),
 ):
     try:
         return await create_kb_faq(
@@ -702,7 +702,7 @@ async def update_faq_knowledge(
     kb_id: int,
     faq_id: int,
     body: FaqKnowledgePayload,
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("knowledge:list")),
 ):
     try:
         faq = await update_kb_faq(
@@ -723,7 +723,7 @@ async def update_faq_knowledge(
 async def delete_faq_knowledge(
     kb_id: int,
     faq_id: int,
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("knowledge:list")),
 ):
     deleted = await delete_kb_faq(kb_id, faq_id)
     if not deleted:
@@ -734,7 +734,7 @@ async def delete_faq_knowledge(
 @router.get("/bases/{kb_id}/faqs/import-template")
 async def download_faq_import_template(
     kb_id: int,
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("knowledge:list")),
 ):
     async with async_session() as session:
         kb = await session.get(KnowledgeBase, kb_id)
@@ -762,7 +762,7 @@ async def download_faq_import_template(
 async def import_faq_knowledge(
     kb_id: int,
     file: UploadFile = File(...),
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("knowledge:list")),
 ):
     filename = file.filename or ""
     if not filename.lower().endswith(".csv"):
@@ -826,7 +826,7 @@ async def import_faq_knowledge(
 async def parse_kb_document(
     kb_id: int,
     doc_id: int,
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("knowledge:list")),
 ):
     try:
         doc = await start_document_parse(doc_id, kb_id)
@@ -851,7 +851,7 @@ async def parse_kb_document(
 async def parse_kb_documents_batch(
     kb_id: int,
     body: DocumentBatchParseRequest,
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("knowledge:list")),
 ):
     async with async_session() as session:
         kb = await session.get(KnowledgeBase, kb_id)
@@ -892,7 +892,7 @@ async def update_document_config(
     kb_id: int,
     doc_id: int,
     body: ChunkConfigUpdate,
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("knowledge:list")),
 ):
     doc = await update_document_chunk_config(
         doc_id,
@@ -907,7 +907,7 @@ async def update_document_config(
 
 @router.delete("/bases/{kb_id}/documents/{doc_id}")
 async def delete_kb_document(
-    kb_id: int, doc_id: int, user: dict = Depends(require_admin)
+    kb_id: int, doc_id: int, user: dict = Depends(require_permission("knowledge:list"))
 ):
     try:
         deleted = await delete_document(doc_id, kb_id)

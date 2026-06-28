@@ -62,8 +62,8 @@
           </div>
           <div class="robot-card-stats">
             <span>{{ robot.knowledgeBaseIds.length }} 个知识库</span>
-            <span>{{ robot.questions.length }} 个常见问题</span>
-            <span>{{ robot.tools.length }} 个工具</span>
+            <span>{{ robot.questionsEnabled === false ? "问题已关闭" : `${robot.questions.length} 个常见问题` }}</span>
+            <span>{{ robot.toolsEnabled === false ? "工具已关闭" : `${robot.tools.length} 个工具` }}</span>
           </div>
           <div class="robot-card-footer">
             <div class="robot-tags">
@@ -282,7 +282,10 @@
                     <h3>常见问题</h3>
                     <p>这些问题会显示在咨询页欢迎区域，适合放高频入口和测试问题。</p>
                   </div>
-                  <el-button :icon="Plus" @click="addQuestion">新增问题</el-button>
+                  <div class="inline-actions">
+                    <el-switch v-model="activeRobot.questionsEnabled" active-text="启用" inactive-text="关闭" />
+                    <el-button :icon="Plus" @click="addQuestion">新增问题</el-button>
+                  </div>
                 </div>
                 <div class="list-editor config-section">
                   <div v-for="(_, index) in activeRobot.questions" :key="index" class="question-edit-row">
@@ -300,9 +303,12 @@
                 <div class="tab-intro action-intro">
                   <div>
                     <h3>常用工具</h3>
-                    <p>工具会展示为快捷入口，点击后自动发送预设问题。</p>
+                    <p>工具会展示为快捷入口，点击后可发送预设问题或跳转指定链接。</p>
                   </div>
-                  <el-button :icon="Plus" @click="addTool">新增工具</el-button>
+                  <div class="inline-actions">
+                    <el-switch v-model="activeRobot.toolsEnabled" active-text="启用" inactive-text="关闭" />
+                    <el-button :icon="Plus" @click="addTool">新增工具</el-button>
+                  </div>
                 </div>
                 <div class="tool-editor">
                   <article v-for="(tool, index) in activeRobot.tools" :key="index" class="tool-edit-card">
@@ -326,23 +332,41 @@
                           <el-option label="黄色" value="yellow" />
                         </el-select>
                       </el-form-item>
-                      <el-form-item label="文字图标">
-                        <el-input v-model="tool.icon" maxlength="2" />
+                      <el-form-item label="动作类型">
+                        <el-select v-model="tool.actionType">
+                          <el-option label="发送消息" value="message" />
+                          <el-option label="跳转链接" value="link" />
+                        </el-select>
                       </el-form-item>
                     </div>
-                    <el-form-item label="工具图标">
+                    <el-form-item label="默认图标">
+                      <el-select v-model="tool.iconName">
+                        <el-option
+                          v-for="option in defaultToolIconOptions"
+                          :key="option.value"
+                          :label="option.label"
+                          :value="option.value"
+                        />
+                      </el-select>
+                    </el-form-item>
+                    <el-form-item label="自定义图标">
                       <div class="upload-row">
                         <div class="image-preview tool-icon-preview">
                           <img v-if="tool.iconUrl" :src="tool.iconUrl" :alt="tool.title" />
-                          <span v-else>{{ tool.icon || tool.title.slice(0, 1) }}</span>
+                          <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                            <path :d="getToolIconPath(tool.iconName)" />
+                          </svg>
                         </div>
                         <input :id="`tool-icon-input-${index}`" type="file" accept="image/*" hidden @change="(event) => handleToolIconChange(index, event)" />
                         <el-button :loading="uploadingTarget === `tool-${index}`" @click="openToolIconPicker(index)">上传图标</el-button>
                         <el-button v-if="tool.iconUrl" text @click="tool.iconUrl = ''">清除</el-button>
                       </div>
                     </el-form-item>
-                    <el-form-item label="点击后发送的问题">
+                    <el-form-item v-if="tool.actionType !== 'link'" label="点击后发送的问题">
                       <el-input v-model="tool.prompt" maxlength="80" placeholder="用户点击该工具后自动发送的问题" />
+                    </el-form-item>
+                    <el-form-item v-else label="跳转链接地址">
+                      <el-input v-model="tool.linkUrl" maxlength="300" placeholder="例如：https://example.com/help" />
                     </el-form-item>
                   </article>
                   <div v-if="!activeRobot.tools.length" class="inline-empty">暂无常用工具</div>
@@ -469,6 +493,128 @@
               </div>
             </el-tab-pane>
 
+            <el-tab-pane label="机器人测试" name="test">
+              <div class="tab-page robot-test-page">
+                <div class="tab-intro action-intro">
+                  <div>
+                    <h3>机器人测试</h3>
+                    <p>使用当前机器人绑定的知识库和机器人身份进行后台测试。</p>
+                  </div>
+                  <el-button type="primary" :icon="Plus" @click="startRobotTestConversation">新建测试会话</el-button>
+                </div>
+
+                <section class="config-section robot-test-shell">
+                  <aside class="robot-test-history">
+                    <div class="test-history-head">
+                      <strong>当前机器人会话</strong>
+                      <span>{{ robotConversations.length }} 条</span>
+                    </div>
+                    <button
+                      v-for="conv in robotConversations"
+                      :key="conv.id"
+                      class="test-history-item"
+                      :class="{ active: conv.id === chatStore.currentConversationId }"
+                      type="button"
+                      @click="selectRobotConversation(conv.id)"
+                    >
+                      <span>{{ conv.title || "新对话" }}</span>
+                      <small>{{ formatConvTime(conv.updated_at) }}</small>
+                    </button>
+                    <div v-if="robotConversations.length === 0" class="inline-empty">暂无测试会话</div>
+                  </aside>
+
+                  <main class="robot-test-chat">
+                    <div class="robot-test-chat-head">
+                      <div>
+                        <strong>{{ activeRobot.name || activeRobot.brand.name || "未命名机器人" }}</strong>
+                        <span>{{ selectedKnowledgeBaseNames.length ? selectedKnowledgeBaseNames.join("、") : "未绑定知识库" }}</span>
+                      </div>
+                      <el-tag :type="activeRobot.enabled ? 'success' : 'info'" effect="plain">
+                        {{ activeRobot.enabled ? "已启用" : "已停用" }}
+                      </el-tag>
+                    </div>
+
+                    <div class="robot-test-messages">
+                      <template v-if="isCurrentRobotConversation">
+                        <ChatMessage
+                          v-for="message in chatStore.messages"
+                          :key="message.id"
+                          :message="message"
+                          :thinking="chatStore.messageThinkings.get(message.id)"
+                          :tool-calls="chatStore.messageToolCalls.get(message.id)"
+                        />
+                        <ChatMessage
+                          v-if="chatStore.isStreaming || chatStore.streamingContent"
+                          :message="streamingMessage"
+                          :streaming="true"
+                          :thinking="chatStore.streamingThinking"
+                          :tool-calls="chatStore.toolCalls"
+                        />
+                      </template>
+                      <div v-else class="robot-test-empty">
+                        <el-icon :size="40"><Management /></el-icon>
+                        <h3>开始测试当前机器人</h3>
+                        <p>新建测试会话后，可直接验证知识库、提示词和敏感词配置效果。</p>
+                        <el-button type="primary" :icon="Plus" @click="startRobotTestConversation">新建测试会话</el-button>
+                      </div>
+                    </div>
+
+                    <el-alert
+                      v-if="chatStore.streamError"
+                      class="robot-test-error"
+                      type="error"
+                      show-icon
+                      :closable="false"
+                      :title="chatStore.streamError"
+                    />
+                    <ChatInput
+                      :disabled="chatStore.isStreaming"
+                      :knowledge-base-names="selectedKnowledgeBaseNames"
+                      @send="sendRobotTestMessage"
+                    />
+                  </main>
+                </section>
+              </div>
+            </el-tab-pane>
+
+            <el-tab-pane label="会话记录" name="history">
+              <div class="tab-page">
+                <div class="tab-intro action-intro">
+                  <div>
+                    <h3>会话记录</h3>
+                    <p>仅展示当前机器人产生的后台测试会话记录。</p>
+                  </div>
+                  <el-button :icon="Plus" @click="startRobotTestConversation">新建测试会话</el-button>
+                </div>
+                <section class="config-section">
+                  <el-table :data="robotConversations" class="robot-history-table" empty-text="暂无会话记录">
+                    <el-table-column prop="title" label="会话标题" min-width="220">
+                      <template #default="{ row }">
+                        <div class="history-title-cell">
+                          <strong>{{ row.title || "新对话" }}</strong>
+                          <span>{{ row.messages.length }} 条消息</span>
+                        </div>
+                      </template>
+                    </el-table-column>
+                    <el-table-column label="知识库" min-width="200">
+                      <template #default="{ row }">
+                        <span>{{ getConversationKnowledgeNames(row.knowledge_base_ids) }}</span>
+                      </template>
+                    </el-table-column>
+                    <el-table-column label="更新时间" width="180">
+                      <template #default="{ row }">{{ formatConvTime(row.updated_at) }}</template>
+                    </el-table-column>
+                    <el-table-column label="操作" width="180" fixed="right">
+                      <template #default="{ row }">
+                        <el-button link type="primary" @click="continueRobotConversation(row.id)">继续测试</el-button>
+                        <el-button link type="danger" @click="deleteRobotConversation(row.id)">删除</el-button>
+                      </template>
+                    </el-table-column>
+                  </el-table>
+                </section>
+              </div>
+            </el-tab-pane>
+
             <el-tab-pane label="预览" name="preview">
               <div class="preview-stack">
                 <section class="preview-brand">
@@ -492,19 +638,26 @@
                 </section>
                 <section class="preview-card">
                   <h3>常见问题</h3>
-                  <ol>
+                  <ol v-if="activeRobot.questionsEnabled !== false">
                     <li v-for="item in activeRobot.questions.slice(0, 5)" :key="item">{{ item }}</li>
                   </ol>
+                  <div v-else class="inline-empty">已关闭常见问题</div>
                 </section>
                 <section class="preview-card">
                   <h3>常用工具</h3>
-                  <div class="preview-tools">
+                  <div v-if="activeRobot.toolsEnabled !== false" class="preview-tools">
                     <span v-for="tool in activeRobot.tools.slice(0, 9)" :key="tool.title" :class="tool.tone">
                       <img v-if="tool.iconUrl" :src="tool.iconUrl" :alt="tool.title" />
-                      <b v-else>{{ tool.icon || tool.title.slice(0, 1) }}</b>
+                      <b v-else>
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path :d="getToolIconPath(tool.iconName)" />
+                        </svg>
+                      </b>
                       {{ tool.title }}
+                      <em>{{ tool.actionType === "link" ? "跳转" : "消息" }}</em>
                     </span>
                   </div>
+                  <div v-else class="inline-empty">已关闭常用工具</div>
                 </section>
               </div>
             </el-tab-pane>
@@ -521,14 +674,21 @@ import { storeToRefs } from "pinia";
 import { Delete, Loading, Management, Plus, Search } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { useKnowledgeStore } from "@/stores/knowledge";
+import { useChatStore } from "@/stores/chat";
+import ChatInput from "@/components/ChatInput.vue";
+import ChatMessage from "@/components/ChatMessage.vue";
+import type { Message } from "@/api/chat";
 import {
   defaultPromptConfig,
   defaultRobotConfigCollection,
   defaultConsultPageConfig,
+  defaultToolIconName,
+  defaultToolIconOptions,
   getRobotConfigCollection,
   updateRobotConfigCollection,
   uploadConsultAsset,
   type ConsultPageConfig,
+  type ConsultToolConfig,
   type RobotConfigCollection,
 } from "@/api/consultPage";
 import { getSensitiveWordSets, type SensitiveWordSetItem } from "@/api/sensitiveWords";
@@ -549,6 +709,7 @@ const DEFAULT_ROBOT_LOGO_URL = "/robot-default.png";
 const sensitiveWordSets = ref<SensitiveWordSetItem[]>([]);
 const form = reactive<RobotConfigCollection>(cloneConfig(defaultRobotConfigCollection));
 const knowledgeStore = useKnowledgeStore();
+const chatStore = useChatStore();
 const { knowledgeBases, kbLoading } = storeToRefs(knowledgeStore);
 
 const activeRobot = computed(() => {
@@ -572,7 +733,34 @@ const filteredRobots = computed(() => {
   });
 });
 
+const robotConversations = computed(() => {
+  const robotId = activeRobot.value?.id;
+  if (!robotId) return [];
+  return chatStore.conversations
+    .filter((conv) => conv.robot_id === robotId)
+    .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
+});
+
+const isCurrentRobotConversation = computed(() => {
+  return Boolean(
+    activeRobot.value?.id &&
+    chatStore.selectedRobot?.id === activeRobot.value.id &&
+    chatStore.currentConversationId,
+  );
+});
+
+const streamingMessage = computed<Message>(() => ({
+  id: -1,
+  conversation_id: chatStore.currentConversationId || 0,
+  role: "assistant",
+  content: chatStore.streamingContent || "正在思考...",
+  thinking: chatStore.streamingThinking || null,
+  tool_calls: chatStore.toolCalls.length ? chatStore.toolCalls : null,
+  created_at: new Date().toISOString(),
+}));
+
 onMounted(() => {
+  chatStore.loadConversations();
   loadConfig();
   loadSensitiveWordSets();
   knowledgeStore.loadKnowledgeBases().catch(() => {
@@ -591,8 +779,10 @@ function normalizeRobot(robot: Partial<ConsultPageConfig>): ConsultPageConfig {
     ...robot,
     brand: { ...base.brand, ...(robot.brand || {}) },
     welcome: { ...base.welcome, ...(robot.welcome || {}) },
+    questionsEnabled: robot.questionsEnabled !== false,
+    toolsEnabled: robot.toolsEnabled !== false,
     questions: Array.isArray(robot.questions) ? [...robot.questions] : [...base.questions],
-    tools: Array.isArray(robot.tools) ? robot.tools.map((item) => ({ ...item })) : base.tools.map((item) => ({ ...item })),
+    tools: Array.isArray(robot.tools) ? robot.tools.map(normalizeTool) : base.tools.map(normalizeTool),
     modes: Array.isArray(robot.modes) ? robot.modes.map((item) => ({ ...item })) : base.modes.map((item) => ({ ...item })),
     sensitiveWord: {
       ...base.sensitiveWord,
@@ -602,6 +792,22 @@ function normalizeRobot(robot: Partial<ConsultPageConfig>): ConsultPageConfig {
     prompts: { ...base.prompts, ...(robot.prompts || {}) },
     knowledgeBaseIds: Array.isArray(robot.knowledgeBaseIds) ? [...robot.knowledgeBaseIds] : [],
   };
+}
+
+function normalizeTool(tool: ConsultPageConfig["tools"][number]): ConsultToolConfig {
+  return {
+    ...tool,
+    actionType: tool.actionType === "link" ? "link" : "message",
+    iconName: defaultToolIconOptions.some((item) => item.value === tool.iconName) ? tool.iconName : defaultToolIconName,
+    prompt: tool.prompt || tool.title || "",
+    linkUrl: tool.linkUrl || "",
+  };
+}
+
+function getToolIconPath(iconName?: string) {
+  return defaultToolIconOptions.find((item) => item.value === iconName)?.path
+    || defaultToolIconOptions.find((item) => item.value === defaultToolIconName)?.path
+    || defaultToolIconOptions[0].path;
 }
 
 function assignConfig(config: RobotConfigCollection, preferredRobotId = "") {
@@ -685,6 +891,68 @@ function backToList() {
   currentView.value = "list";
 }
 
+function startRobotTestConversation() {
+  if (!activeRobot.value) return;
+  chatStore.startNewConversation(activeRobot.value);
+  activeTab.value = "test";
+}
+
+function selectRobotConversation(id: number) {
+  chatStore.selectConversation(id);
+}
+
+function continueRobotConversation(id: number) {
+  selectRobotConversation(id);
+  activeTab.value = "test";
+}
+
+async function deleteRobotConversation(id: number) {
+  try {
+    await ElMessageBox.confirm("删除该机器人测试会话？", "确认删除", {
+      type: "warning",
+      confirmButtonText: "删除",
+      cancelButtonText: "取消",
+    });
+    chatStore.removeConversation(id);
+  } catch {
+    // cancelled
+  }
+}
+
+function sendRobotTestMessage(content: string) {
+  if (!activeRobot.value) return;
+  if (!isCurrentRobotConversation.value) {
+    chatStore.startNewConversation(activeRobot.value);
+  }
+  chatStore.sendMessage(content);
+}
+
+function formatConvTime(dateStr: string) {
+  if (!dateStr) return "-";
+  const d = new Date(dateStr);
+  const now = new Date();
+  const diff = now.getTime() - d.getTime();
+  if (diff < 86400000) {
+    return d.toLocaleTimeString("zh-CN", {
+      timeZone: "Asia/Shanghai",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+  return d.toLocaleDateString("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    month: "short",
+    day: "numeric",
+  });
+}
+
+function getConversationKnowledgeNames(ids: number[]) {
+  if (!ids.length) return "未绑定知识库";
+  const selected = new Set(ids);
+  const names = knowledgeBases.value.filter((kb) => selected.has(kb.id)).map((kb) => kb.name);
+  return names.length ? names.join("、") : `${ids.length} 个知识库`;
+}
+
 function setDefaultRobot() {
   if (!activeRobot.value) return;
   form.defaultRobotId = activeRobot.value.id;
@@ -717,9 +985,11 @@ function removeQuestion(index: number) {
 function addTool() {
   activeRobot.value?.tools.push({
     title: "新工具",
-    icon: "新",
+    iconName: defaultToolIconName,
     iconUrl: "",
+    actionType: "message",
     prompt: "请输入点击后发送的问题",
+    linkUrl: "",
     tone: "blue",
   });
 }
@@ -1157,6 +1427,12 @@ function consultUrl(robotId: string) {
   align-items: center;
 }
 
+.inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
 .config-section {
   padding: 20px;
   border: 1px solid #eef2f7;
@@ -1273,6 +1549,186 @@ function consultUrl(robotId: string) {
   font-size: 12px;
 }
 
+.robot-test-page {
+  min-height: 620px;
+}
+
+.robot-test-shell {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 16px;
+  padding: 16px;
+}
+
+.robot-test-history {
+  min-height: 540px;
+  max-height: 640px;
+  overflow-y: auto;
+  padding: 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.test-history-head,
+.robot-test-chat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.test-history-head {
+  margin-bottom: 10px;
+  color: #0f172a;
+  font-size: 13px;
+}
+
+.test-history-head span {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.test-history-item {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-bottom: 6px;
+  padding: 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #334155;
+  text-align: left;
+  cursor: pointer;
+}
+
+.test-history-item:hover,
+.test-history-item.active {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.test-history-item span {
+  width: 100%;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.test-history-item small {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.robot-test-chat {
+  display: flex;
+  min-width: 0;
+  min-height: 540px;
+  max-height: 720px;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: linear-gradient(180deg, #f8fbff 0%, #ffffff 46%);
+}
+
+.robot-test-chat-head {
+  flex-shrink: 0;
+  padding: 14px 16px;
+  border-bottom: 1px solid #e2e8f0;
+  background: rgba(255, 255, 255, 0.88);
+}
+
+.robot-test-chat-head div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.robot-test-chat-head strong {
+  color: #0f172a;
+  font-size: 15px;
+}
+
+.robot-test-chat-head span {
+  overflow: hidden;
+  color: #64748b;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.robot-test-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 8px 8px;
+}
+
+.robot-test-empty {
+  display: grid;
+  min-height: 360px;
+  place-items: center;
+  align-content: center;
+  gap: 10px;
+  color: #94a3b8;
+  text-align: center;
+}
+
+.robot-test-empty h3 {
+  margin: 0;
+  color: #0f172a;
+  font-size: 18px;
+}
+
+.robot-test-empty p {
+  max-width: 360px;
+  margin: 0;
+  color: #64748b;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.robot-test-error {
+  flex-shrink: 0;
+  margin: 0 16px 10px;
+}
+
+.robot-test-chat :deep(.chat-input-wrapper) {
+  padding: 0 16px 16px;
+}
+
+.robot-test-chat :deep(.chat-input-container) {
+  max-width: none;
+}
+
+.robot-history-table {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+}
+
+.history-title-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.history-title-cell strong {
+  color: #0f172a;
+}
+
+.history-title-cell span {
+  color: #64748b;
+  font-size: 12px;
+}
+
 .image-preview {
   display: grid;
   place-items: center;
@@ -1308,6 +1764,21 @@ function consultUrl(robotId: string) {
   height: 46px;
   color: #475569;
   font-weight: 800;
+}
+
+.tool-icon-preview svg,
+.preview-tools svg {
+  width: 20px;
+  height: 20px;
+}
+
+.tool-icon-preview path,
+.preview-tools path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .question-edit-row {
@@ -1479,6 +1950,13 @@ function consultUrl(robotId: string) {
 .preview-tools b {
   display: grid;
   place-items: center;
+}
+
+.preview-tools em {
+  margin-left: auto;
+  color: #64748b;
+  font-size: 11px;
+  font-style: normal;
 }
 
 .preview-tools .green { background: #e9f9e7; }

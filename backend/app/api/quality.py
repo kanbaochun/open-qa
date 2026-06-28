@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from app.core.security import require_admin
+from app.core.security import require_permission
 from app.services.quality_service import list_quality_feedbacks, upsert_quality_feedback
 
 router = APIRouter(prefix="/api/quality", tags=["quality"])
@@ -23,7 +23,7 @@ async def get_quality_feedbacks(
     robot_id: str = Query(default=""),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("data:quality:view")),
 ):
     return await list_quality_feedbacks(
         keyword=keyword,

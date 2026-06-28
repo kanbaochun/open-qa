@@ -19,7 +19,7 @@
         开启新对话
       </button>
 
-      <section class="side-section hot-section">
+      <section v-if="questionsEnabled && sidebarQuestions.length" class="side-section hot-section">
         <div class="side-section-title">
           <span><el-icon><Search /></el-icon>热门问题</span>
           <button type="button" @click="rotateQuestions">换一批</button>
@@ -91,7 +91,7 @@
             </div>
 
             <div class="home-cards">
-              <section class="content-card question-card">
+              <section v-if="questionsEnabled && mainQuestions.length" class="content-card question-card">
                 <div class="card-title">
                   <strong>常见问题</strong>
                   <button type="button" @click="rotateQuestions">换一批</button>
@@ -108,7 +108,7 @@
                 </button>
               </section>
 
-              <section class="content-card tools-card">
+              <section v-if="toolsEnabled && visibleTools.length" class="content-card tools-card">
                 <div class="card-title"><strong>常用工具</strong></div>
                 <div class="tool-grid">
                   <button
@@ -117,11 +117,13 @@
                     class="tool-card"
                     :class="tool.tone"
                     type="button"
-                    @click="sendQuestion(tool.prompt)"
+                    @click="handleToolClick(tool)"
                   >
                     <span class="tool-icon">
                       <img v-if="tool.iconUrl" :src="tool.iconUrl" :alt="tool.title" />
-                      <template v-else>{{ tool.icon }}</template>
+                      <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                        <path :d="getToolIconPath(tool.iconName)" />
+                      </svg>
                     </span>
                     <span>{{ tool.title }}</span>
                   </button>
@@ -275,8 +277,11 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { streamPublicChat, type ChatHistoryMessage } from "@/api/chat";
 import {
   defaultConsultPageConfig,
+  defaultToolIconName,
+  defaultToolIconOptions,
   getConsultPageConfig,
   type ConsultPageConfig,
+  type ConsultToolConfig,
 } from "@/api/consultPage";
 import { getKnowledgeImagePreviewUrl } from "@/api/knowledge";
 import { submitQualityFeedback, type QualityFeedbackType } from "@/api/quality";
@@ -371,9 +376,13 @@ const questions = computed(() => {
   return Array.isArray(pageConfig.value.questions) ? pageConfig.value.questions : defaultConsultPageConfig.questions;
 });
 
+const questionsEnabled = computed(() => pageConfig.value.questionsEnabled !== false);
+
 const visibleTools = computed(() => {
   return Array.isArray(pageConfig.value.tools) ? pageConfig.value.tools : defaultConsultPageConfig.tools;
 });
+
+const toolsEnabled = computed(() => pageConfig.value.toolsEnabled !== false);
 
 const assistantDisplayName = computed(() => {
   return pageConfig.value.brand.assistantName || pageConfig.value.brand.name || defaultConsultPageConfig.brand.assistantName;
@@ -687,6 +696,32 @@ function stopVoiceInput() {
 async function sendQuestion(question: string) {
   inputValue.value = question;
   await handleSend();
+}
+
+async function handleToolClick(tool: ConsultToolConfig) {
+  if (tool.actionType === "link") {
+    const url = normalizeToolUrl(tool.linkUrl || "");
+    if (!url) {
+      ElMessage.warning("该工具未配置跳转链接");
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  await sendQuestion(tool.prompt || tool.title);
+}
+
+function normalizeToolUrl(url: string) {
+  const value = url.trim();
+  if (!value) return "";
+  if (/^(https?:)?\/\//i.test(value)) return value;
+  return `https://${value}`;
+}
+
+function getToolIconPath(iconName?: string) {
+  return defaultToolIconOptions.find((item) => item.value === iconName)?.path
+    || defaultToolIconOptions.find((item) => item.value === defaultToolIconName)?.path
+    || defaultToolIconOptions[0].path;
 }
 
 function buildHistory(): ChatHistoryMessage[] {

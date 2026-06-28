@@ -1,18 +1,17 @@
 import logging
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.analytics import router as analytics_router
 from app.api.annotations import router as annotations_router
-from app.api.auth import router as auth_router
+from app.api.admin import router as admin_router
+from app.api.auth import account_router, router as auth_router
 from app.api.chat import router as chat_router
 from app.api.consult_page import router as consult_page_router
 from app.api.knowledge import router as knowledge_router
-from app.api.llm_wiki import router as llm_wiki_router
 from app.api.quality import router as quality_router
 from app.api.service_records import router as service_records_router
 from app.api.skills import router as skills_router
@@ -23,7 +22,7 @@ from app.services.parse_queue import (
     start_parse_worker,
     stop_parse_worker,
 )
-from app.services.annotation_service import run_auto_annotation
+from app.services.annotation_service import run_scheduled_auto_annotation_if_due
 
 logger = logging.getLogger(__name__)
 annotation_task: asyncio.Task | None = None
@@ -31,15 +30,11 @@ annotation_task: asyncio.Task | None = None
 
 async def _annotation_scheduler():
     while True:
-        now = datetime.now()
-        next_run = now.replace(hour=2, minute=0, second=0, microsecond=0)
-        if next_run <= now:
-            next_run += timedelta(days=1)
-        await asyncio.sleep((next_run - now).total_seconds())
+        await asyncio.sleep(60)
         try:
-            await run_auto_annotation()
+            await run_scheduled_auto_annotation_if_due()
         except Exception:
-            logger.exception("Daily auto annotation failed")
+            logger.exception("Scheduled auto annotation failed")
 
 
 @asynccontextmanager
@@ -82,8 +77,9 @@ app.add_middleware(
 app.include_router(chat_router)
 app.include_router(annotations_router)
 app.include_router(knowledge_router)
-app.include_router(llm_wiki_router)
 app.include_router(auth_router)
+app.include_router(account_router)
+app.include_router(admin_router)
 app.include_router(analytics_router)
 app.include_router(consult_page_router)
 app.include_router(skills_router)

@@ -86,7 +86,7 @@ async function handleLogin() {
   try {
     await authStore.login(form.username, form.password);
     ElMessage.success("登录成功");
-    const redirect = typeof route.query.redirect === "string" ? route.query.redirect : "/chat";
+    const redirect = typeof route.query.redirect === "string" ? route.query.redirect : "/home";
     await router.replace(redirect);
   } catch {
     // The axios interceptor displays the backend error detail.

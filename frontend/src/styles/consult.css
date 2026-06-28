@@ -640,6 +640,19 @@ textarea {
   object-fit: contain;
 }
 
+.tool-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.tool-icon path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .tool-card.orange .tool-icon { background: #f29a46; }
 .tool-card.green .tool-icon { background: #6ccf59; }
 .tool-card.purple .tool-icon { background: #a286e9; }

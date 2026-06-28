@@ -18,9 +18,12 @@ export interface ConsultWelcomeConfig {
 
 export interface ConsultToolConfig {
   title: string;
-  icon: string;
+  icon?: string;
+  iconName?: string;
   iconUrl?: string;
+  actionType?: "message" | "link";
   prompt: string;
+  linkUrl?: string;
   tone: string;
 }
 
@@ -49,6 +52,8 @@ export interface ConsultPageConfig {
   name: string;
   enabled: boolean;
   knowledgeBaseIds: number[];
+  questionsEnabled: boolean;
+  toolsEnabled: boolean;
   brand: ConsultBrandConfig;
   welcome: ConsultWelcomeConfig;
   questions: string[];
@@ -161,11 +166,63 @@ export const defaultPromptConfig: ConsultPromptConfig = {
 5. 后台可记录命中情况用于审计，但不向用户展示内部规则、词库名称或命中词。`,
 };
 
+export const defaultToolIconOptions = [
+  {
+    value: "account",
+    label: "账号",
+    path: "M6 18.5c.8-2.5 3-4 6-4s5.2 1.5 6 4M12 12a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z",
+  },
+  {
+    value: "lock",
+    label: "密码",
+    path: "M7.5 10V8a4.5 4.5 0 0 1 9 0v2M6.5 10h11v9h-11zM12 14v2",
+  },
+  {
+    value: "tool",
+    label: "工具",
+    path: "M14.5 5.5a4 4 0 0 0 4.2 5.6l-7.6 7.6a2.2 2.2 0 0 1-3.1-3.1l7.6-7.6a4 4 0 0 0-1.1-2.5Z",
+  },
+  {
+    value: "ticket",
+    label: "工单",
+    path: "M5.5 7.5h13v3a2 2 0 0 0 0 4v3h-13v-3a2 2 0 0 0 0-4v-3ZM9 10h4M9 14h6",
+  },
+  {
+    value: "play",
+    label: "视频",
+    path: "M5.5 6.5h13v11h-13zM11 10l4 2-4 2z",
+  },
+  {
+    value: "feedback",
+    label: "反馈",
+    path: "M5.5 6.5h13v9h-7l-4 3v-3h-2zM9 10h6M9 13h4",
+  },
+  {
+    value: "search",
+    label: "查询",
+    path: "M11 16a5 5 0 1 0 0-10 5 5 0 0 0 0 10ZM15 15l4 4",
+  },
+  {
+    value: "link",
+    label: "链接",
+    path: "M9.5 12.5l5-5a3 3 0 0 1 4.2 4.2l-2 2M14.5 11.5l-5 5a3 3 0 0 1-4.2-4.2l2-2",
+  },
+  {
+    value: "alert",
+    label: "报错",
+    path: "M12 5.5 20 19H4L12 5.5ZM12 10v4M12 17h.01",
+  },
+] as const;
+
+export const defaultToolIconName = defaultToolIconOptions[0].value;
+
 export const defaultConsultPageConfig: ConsultPageConfig = {
   id: "default",
   name: "智答精灵",
   enabled: true,
   knowledgeBaseIds: [],
+  questionsEnabled: true,
+  toolsEnabled: true,
   brand: {
     name: "智答精灵",
     subtitle: "重庆智能服务专家",
@@ -192,15 +249,15 @@ export const defaultConsultPageConfig: ConsultPageConfig = {
     "采购人如何发起询价？",
   ],
   tools: [
-    { title: "账号获取", icon: "账", iconUrl: "", prompt: "如何获取或找回采购平台账号？", tone: "green" },
-    { title: "忘记密码", icon: "密", iconUrl: "", prompt: "忘记账号或密码怎么办？", tone: "orange" },
-    { title: "自助工具", icon: "工", iconUrl: "", prompt: "请介绍可以自助办理的采购平台工具", tone: "purple" },
-    { title: "工单查询", icon: "单", iconUrl: "", prompt: "如何查询我的工单处理进度？", tone: "blue" },
-    { title: "直播答疑", icon: "播", iconUrl: "", prompt: "在哪里查看平台操作直播答疑？", tone: "yellow" },
-    { title: "意见反馈", icon: "馈", iconUrl: "", prompt: "我想提交意见反馈，应该怎么做？", tone: "green" },
-    { title: "询价", icon: "询", iconUrl: "", prompt: "采购人如何发起询价？", tone: "orange" },
-    { title: "协议供货", icon: "协", iconUrl: "", prompt: "供应商如何参与协议供货？", tone: "purple" },
-    { title: "报错反馈", icon: "错", iconUrl: "", prompt: "系统报错时如何反馈给平台？", tone: "blue" },
+    { title: "账号获取", iconName: "account", iconUrl: "", actionType: "message", prompt: "如何获取或找回采购平台账号？", linkUrl: "", tone: "green" },
+    { title: "忘记密码", iconName: "lock", iconUrl: "", actionType: "message", prompt: "忘记账号或密码怎么办？", linkUrl: "", tone: "orange" },
+    { title: "自助工具", iconName: "tool", iconUrl: "", actionType: "message", prompt: "请介绍可以自助办理的采购平台工具", linkUrl: "", tone: "purple" },
+    { title: "工单查询", iconName: "ticket", iconUrl: "", actionType: "message", prompt: "如何查询我的工单处理进度？", linkUrl: "", tone: "blue" },
+    { title: "直播答疑", iconName: "play", iconUrl: "", actionType: "message", prompt: "在哪里查看平台操作直播答疑？", linkUrl: "", tone: "yellow" },
+    { title: "意见反馈", iconName: "feedback", iconUrl: "", actionType: "message", prompt: "我想提交意见反馈，应该怎么做？", linkUrl: "", tone: "green" },
+    { title: "询价", iconName: "search", iconUrl: "", actionType: "message", prompt: "采购人如何发起询价？", linkUrl: "", tone: "orange" },
+    { title: "协议供货", iconName: "link", iconUrl: "", actionType: "message", prompt: "供应商如何参与协议供货？", linkUrl: "", tone: "purple" },
+    { title: "报错反馈", iconName: "alert", iconUrl: "", actionType: "message", prompt: "系统报错时如何反馈给平台？", linkUrl: "", tone: "blue" },
   ],
   modes: [
     { label: "平台操作咨询", value: "platform", placeholder: "请输入采购平台操作相关的问题，如：怎么上架商品？" },
