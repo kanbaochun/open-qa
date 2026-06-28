@@ -1,266 +1,281 @@
-# Open QA 整体代码 Review
+# Open QA 代码 Review
 
-评审时间：2026-06-15  
-评审范围：`backend/app`、`frontend/src`、依赖与构建配置、仓库目录结构  
-重点问题：代码架构是否合理、有哪些需要改动的地方
+评审时间：2026-06-28
+评审范围：`backend/app`、`frontend/src`、`README.md`、`docker-compose.yml`、`backend/pyproject.toml`
 
 ## 结论概览
 
-当前项目已经具备清晰的前后端分层雏形：后端按 `api / services / core / models / schemas` 拆分，前端按 `views / components / stores / api` 拆分，能支撑「机器人配置 + 知识库上传解析 + RAG/Agent 流式问答 + 管理后台」的主要流程。前端生产构建可以通过。
+当前代码已经从最初的通用 RAG 原型扩展为一套“后台配置 + 多机器人咨询 + 知识库解析 + pgvector 检索 + 图谱检索预留 + 质检/标注/敏感词/服务记录”的业务系统。主流程能看出清晰分层，前后端模块也基本按 `api / services / core / models / schemas` 和 `views / stores / api / components` 组织。
 
-但代码目前更像快速迭代后的可运行原型，距离可长期维护、多人协作和生产部署还有明显差距。主要风险集中在：配置与密钥硬编码、认证体系过于简化、后端服务层职责膨胀、异步服务中混用同步 IO、任务队列仅适合单进程、Agent/技能工作目录存在并发污染风险、测试体系缺失、仓库纳入了大量构建产物/缓存/运行数据。
+但仓库里仍有几类需要优先处理的问题：敏感配置硬编码、认证 token secret 固定、README 与现状不一致、文档解析队列仅适合单进程、解析并发配置取错字段、Agent 共享工作目录有并发污染风险、后端大服务文件职责过宽、前端会话仍主要落 localStorage、自动任务/解析任务缺少分布式锁和可观测性。
 
-建议优先按“安全与配置 → 后端架构拆分 → 异步与任务队列 → 前端状态持久化 → 测试与工程化”顺序治理。
+建议优先级：先处理安全和配置，其次修复队列/并发类真实 bug，再做服务拆分和测试补齐。
 
-## 架构合理性评价
+## 主要发现
 
-### 做得比较合理的地方
-
-1. **整体分层方向正确**
-   - 后端入口集中在 `backend/app/main.py`，路由分散到 `app/api/*`，业务逻辑多放在 `app/services/*`，底层能力放在 `app/core/*`，数据模型放在 `app/models/*`。
-   - 前端 API 封装、Pinia store、页面组件有基本边界，`frontend/src/api/client.ts` 统一处理 axios 错误，`frontend/src/router/index.ts` 统一处理路由鉴权。
-
-2. **核心能力拆分有基本模块化意识**
-   - LLM、Embedding、MinIO、Agent、文档解析队列分别有独立模块，便于后续替换具体供应商。
-   - 知识库模型使用 PostgreSQL + pgvector 的方式统一存储结构化元数据和向量，避免另接一套向量库带来的运维复杂度。
-
-3. **流式响应抽象较完整**
-   - 后端通过 SSE 输出 `token / thinking / tool_result / done / error` 等事件，前端 `frontend/src/api/chat.ts` 有统一解析器，交互体验和可扩展性较好。
-
-### 主要不合理点
-
-1. **后端服务层过大，职责混杂**
-   - `backend/app/services/doc_service.py` 同时负责文件校验、远程解析、Office 转 PDF、Markdown 图片处理、切片策略、LLM 切片、Embedding、DB 写入、FAQ、BM25/向量检索、删除清理等，单文件接近 2000 行。这个模块已经成为“知识库领域上帝对象”，后续改动容易互相影响。
-   - `backend/app/api/knowledge.py` 也包含大量 HTML 渲染、CSV 导入、下载/预览、安全清洗、CRUD 路由逻辑，路由层偏厚。
-
-2. **配置、密钥、账号与运行环境耦合严重**
-   - `backend/app/config.py` 中存在 LLM API Key、MinIO Access/Secret、DB 连接串等真实或类真实默认值；`backend/app/core/security.py` 中内置账号密码和固定签名密钥。
-   - 这会导致环境迁移困难，也有泄露风险。默认值应只保留无害本地占位值，敏感配置必须从环境变量/密钥管理系统读取。
-
-3. **异步框架中仍大量使用同步 IO**
-   - Embedding 使用 `requests.post`，虽然部分调用通过 `asyncio.to_thread` 包装，但模块能力本身是同步的，不利于统一超时、连接池、取消传播和压测调优。
-   - MinIO SDK、LibreOffice 转换、文件读写、Embedding、LLM 切片等不同阻塞点分散在服务层，建议统一定义异步适配层或任务执行层。
-
-4. **任务队列仅适用于单进程开发环境**
-   - `backend/app/services/parse_queue.py` 使用进程内 `asyncio.Queue` 和内存 `_queued_doc_ids`。如果 uvicorn/gunicorn 多 worker 或多实例部署，同一文档可能重复解析，进程退出时队列状态也会丢失。
-   - 文件中注释已经说明这一点，但当前配置和代码没有防止误用于生产。
-
-5. **Agent 工作目录和技能同步存在并发风险**
-   - `backend/app/core/agent.py` 在每次创建 Agent 时会删除并重建共享工作目录下的技能目录（`shutil.rmtree(skill_root)`），多个用户并发请求时可能互相删除对方正在使用的文件。
-   - LLM Wiki 触发逻辑通过关键词判断，业务路由和 Agent 工具边界不够明确，容易出现普通问答误进入 wiki 工作目录的情况。
-
-6. **前端状态持久化不适合真实业务规模**
-   - `frontend/src/stores/chat.ts` 将完整对话历史和工具调用结果放在 localStorage。数据稍大就可能超过浏览器容量限制，也无法跨设备、无法服务端审计、无法按用户隔离。
-   - 后端已有 `Conversation / Message` 模型，但当前前端主要使用本地会话，前后端数据模型没有真正打通。
-
-7. **工程化边界不清晰**
-   - 仓库中包含 `frontend/dist`、`frontend/node_modules` 占位、`__pycache__`、`.DS_Store`、`tsbuildinfo`、`backend/data` 运行数据等产物/缓存/本地数据。建议通过 `.gitignore` 清理，减少代码 review 噪声和仓库体积。
-
-## 需要优先改动的问题
-
-### P0：移除硬编码密钥、账号与固定 Token Secret
+### P0：敏感配置和密钥进入代码与示例配置
 
 涉及文件：
-- `backend/app/config.py:11-67`
-- `backend/app/core/security.py:17-23`
 
-问题：代码中内置了 LLM Key、MinIO Secret、DB URL、管理员/公众账号密码、Token 签名密钥。即使只是测试环境，也不应进入代码仓库。固定 `TOKEN_SECRET` 还会导致所有环境生成的 token 可互通，无法有效轮换。
+- `backend/app/config.py`
+- `backend/.env.example`
+- `docker-compose.yml`
+- `backend/app/core/security.py`
 
-建议：
-- `Settings` 中敏感项改为必填环境变量，或默认值改为明显无效占位值。
-- 新增 `SECRET_KEY / ADMIN_USERNAME / ADMIN_PASSWORD_HASH` 等配置，密码只存 hash。
-- `.env.example` 只保留变量名和示例占位，不保留真实值。
-- 历史提交中如已有真实密钥，需轮换密钥。
+问题：
 
-### P0：认证体系需从 Demo 方案升级为生产方案
-
-涉及文件：`backend/app/core/security.py`
-
-问题：当前认证是自签名字符串 + 内存账号表 + 明文密码。缺少密码哈希、用户表、刷新/吊销机制、失败次数限制、审计日志、权限模型。对后台管理类系统来说，这不是可上线方案。
+- `LLM_API_KEY`、`EMBEDDING_API_KEY`、`DB_URL`、`MINIO_SECRET_KEY` 在 `Settings`、`.env.example` 和 compose 文件中都有真实或类真实默认值。
+- `TOKEN_SECRET = "open-qa-local-auth-secret"` 写死在代码里。虽然当前账号体系已接入数据库用户表和 `token_version`，但所有环境共享同一签名密钥仍会导致 token 可跨环境互通，也不便于轮换。
+- MinIO root 密码和应用配置使用同一类明文默认值，后续很容易被复制到测试/生产环境。
 
 建议：
-- 使用标准 JWT 或服务端 session，并将用户、角色、权限放入数据库。
-- 密码使用 `bcrypt/argon2` 哈希。
-- 区分后台管理员、运营人员、公开咨询用户等角色。
-- 对登录接口增加限流和审计。
 
-### P1：拆分 `doc_service.py`，建立知识库领域服务边界
+- 敏感字段改为必填环境变量，默认值只保留明显不可用占位符。
+- 增加 `TOKEN_SECRET`/`SECRET_KEY` 配置项，并在启动时校验生产环境不得使用默认 secret。
+- `.env.example` 只写变量名和占位格式，不写真实服务地址、真实 key 或真实密码。
+- 对已进入提交历史的 key/password 做轮换。
 
-涉及文件：`backend/app/services/doc_service.py`
+### P0：README 多处描述仍停留在 Milvus 版本，和当前 pgvector 实现不一致
 
-问题：该文件承担过多职责，任何修改都可能影响上传、解析、切片、检索、FAQ、删除等多个链路，测试也难以覆盖。
+涉及文件：
 
-建议拆分为：
-- `document_storage_service.py`：上传、MinIO、本地缓存、删除。
-- `document_parser_service.py`：远程解析、Office 转换、图片回填。
-- `chunking_service.py`：固定长度/段落/结构化/LLM 切片。
-- `embedding_service.py`：批量向量化、重试、限流。
-- `retrieval_service.py`：BM25、向量检索、混合召回、rerank。
-- `faq_service.py`：FAQ CRUD 与 FAQ chunk。
-- `document_ingestion_service.py`：编排上传后的解析入库流程。
+- `README.md`
+- `backend/app/models/knowledge.py`
+- `backend/app/services/doc_service.py`
+- `backend/pyproject.toml`
 
-拆分时建议先抽公共 DTO，避免函数之间传递裸 `dict`。
+问题：
 
-### P1：将文档解析队列替换为持久化任务队列
-
-涉及文件：`backend/app/services/parse_queue.py:15-24`、`backend/app/services/doc_service.py:1210-1325`
-
-问题：进程内队列不支持多实例，也不支持任务重试、超时恢复、优先级、任务进度、失败原因持久化。当前只在启动时重捞 `queued/parsing/chunking` 文档，但多 worker 下仍有重复消费风险。
+- 当前 `DocumentChunk`、FAQ chunk、图谱实体/事件 embedding 都使用 `pgvector.sqlalchemy.Vector` 存在 PostgreSQL 中，不存在 `backend/app/core/vector_store.py`，也没有 Milvus collection 创建/删除逻辑。
+- README 仍写“写入 Milvus collection”“删除 Milvus 向量”“Milvus sparse 字段”“VectorStore.ensure_collection()”，会误导部署和排障。
+- `pymilvus` 仍在依赖中，但代码主链路未使用，属于依赖和文档的漂移。
 
 建议：
-- 短期：新增 `document_parse_jobs` 表，使用 DB 行锁（`FOR UPDATE SKIP LOCKED`）实现单实例/多实例安全消费。
-- 中期：引入 Celery/RQ/Arq + Redis，或使用专门任务系统。
-- 文档表只存文档状态，任务表存 job 状态、重试次数、错误详情、耗时和 worker 标识。
 
-### P1：修复 Agent 共享工作目录并发污染
+- README 统一改为 PostgreSQL + pgvector。
+- 明确 `collection_name` 当前只是知识库逻辑标识，不是外部 Milvus collection。
+- 如果确定不再使用 Milvus，清理 `pymilvus` 依赖和相关文档；如果要保留 Milvus 路线，应补回明确的 vector store 抽象。
 
-涉及文件：`backend/app/core/agent.py:52-72`、`backend/app/core/agent.py:339-356`
+### P1：文档解析队列并发配置使用了错误字段
 
-问题：`sync_agent_skill_files()` 每次会删除共享目录中的技能目录。多个 SSE 请求同时执行时，后启动的请求可能删除先启动请求正在使用的技能文件。LLM Wiki 使用固定工作目录时风险更高。
+涉及文件：
 
-建议：
-- 每次请求创建唯一工作目录，例如 `data/tmp/agent-runs/{request_id}`，请求结束清理。
-- 只读技能文件不要通过删除/重建共享目录同步，改为版本化目录或只读挂载。
-- LLM Wiki 如确需持久目录，应把写操作封装为受控工具，避免和普通 Agent 运行目录混用。
+- `backend/app/services/parse_queue.py`
+- `backend/app/config.py`
 
-### P1：统一异步 HTTP 客户端与阻塞 IO 隔离策略
+问题：
 
-涉及文件：`backend/app/core/embedding.py:21-55`、`backend/app/services/doc_service.py:1292`、`backend/app/core/llm.py`
+`start_parse_worker()` 使用 `settings.DOCUMENT_CHUNK_WORKER_CONCURRENCY` 作为解析 worker 数量。当前默认配置里 `DOCUMENT_PARSE_WORKER_CONCURRENCY=2`、`DOCUMENT_CHUNK_WORKER_CONCURRENCY=10`，结果解析队列会启动 10 个 worker，而不是预期的 2 个。
 
-问题：Embedding 使用同步 `requests`，LLM 使用 AsyncOpenAI，文档解析使用 httpx，MinIO 又通过 `to_thread` 包装。多种 IO 模式混杂，超时、重试、连接池和并发限流无法统一管理。
+影响：
 
-建议：
-- Embedding 改为 `httpx.AsyncClient`，提供全局连接池和统一重试。
-- 所有外部服务调用（LLM、Embedding、文档解析、MinIO）封装为 provider/client 层，业务服务只依赖接口。
-- 对大批量 embedding 做批大小限制、并发限制和错误分批重试。
-
-### P1：前后端会话模型需要打通，避免 localStorage 承载业务数据
-
-涉及文件：`frontend/src/stores/chat.ts:47-64`、`frontend/src/stores/chat.ts:171-240`、`backend/app/models/chat.py`
-
-问题：前端完整对话保存在 localStorage，后端 `Conversation / Message` 模型没有被主流程充分使用。这样会导致数据丢失、容量超限、无法权限隔离、无法审计，也让服务端指标与用户真实会话割裂。
+- 远程解析服务、MinIO、数据库和 embedding 服务可能被意外打满。
+- 线上调小 `DOCUMENT_PARSE_WORKER_CONCURRENCY` 不会生效，容易误判限流策略。
 
 建议：
-- 增加会话 API：创建会话、发送消息、列表分页、读取历史、删除/归档。
-- SSE 接口接收 `conversation_id`，后端负责保存用户消息、助手消息、thinking、tool calls。
-- 前端 Pinia 只保存当前页面状态和短期缓存。
 
-### P2：API 请求/响应应避免裸 `dict`
+- 解析队列 worker 数使用 `DOCUMENT_PARSE_WORKER_CONCURRENCY`。
+- 切片/embedding 内部并发再单独使用 `DOCUMENT_CHUNK_WORKER_CONCURRENCY` 或 `LLM_CHUNK_CONCURRENCY`。
+- 给启动日志同时打印 parse/chunk 两类并发，减少配置误读。
 
-涉及文件：`backend/app/api/chat.py:95-110` 等
+### P1：进程内解析队列不适合多 worker 或多实例部署
 
-问题：多个接口直接接收 `body: dict`，靠手工解析字段，校验规则分散，OpenAPI 文档不准确，前后端类型不容易同步。
+涉及文件：
 
-建议：
-- 为聊天流式接口定义 Pydantic schema，如 `ChatStreamRequest`、`ChatHistoryItem`、`ChatUserContext`。
-- 对 `source / user_type / robot_id / knowledge_base_ids` 做明确类型、长度和枚举约束。
-- 对 SSE event payload 也定义 schema，便于前端类型生成。
+- `backend/app/services/parse_queue.py`
+- `backend/app/main.py`
 
-### P2：路由层过厚，应把 HTML/CSV/导入导出逻辑下沉
+问题：
 
-涉及文件：`backend/app/api/knowledge.py`
-
-问题：路由层包含公共 HTML 渲染、Markdown 清洗、CSV 模板、FAQ 导入、下载预览等大量实现细节。路由文件不再只是协议适配层。
+解析队列使用进程内 `asyncio.Queue` 和内存 `_queued_doc_ids`。当 uvicorn/gunicorn 开多 worker，或部署多个后端实例时，同一文档可能被重复消费；进程重启时内存队列也会丢失。启动时重捞 `queued/parsing/chunking` 可以缓解异常退出，但不能解决多实例互斥。
 
 建议：
-- HTML 渲染抽到 `renderers/document_preview.py` 或模板文件。
-- CSV/FAQ 导入抽到 `faq_import_service.py`。
-- 路由只负责参数校验、鉴权、调用服务、返回响应。
 
-### P2：前端构建包体积和组件拆分需要优化
+- 短期增加 `document_parse_jobs` 表，用 `FOR UPDATE SKIP LOCKED` 做 DB-backed job runner。
+- 中期迁移到 Celery/RQ/Arq + Redis 或统一任务系统。
+- 文档表保存业务状态，任务表保存重试次数、错误详情、worker 标识、耗时、下次重试时间。
 
-验证结果：`npm run build` 成功，但 Vite 提示 `dist/assets/index-*.js` 超过 1.1MB，gzip 约 372KB。
+### P1：Agent 共享工作目录存在并发污染风险
 
-建议：
-- 在 `vite.config.ts` 中配置 `manualChunks`，将 `element-plus`、`vue`、`marked/dompurify` 等拆成 vendor chunk。
-- 继续保持页面级懒加载，同时减少全局引入的 Element Plus 样式和组件。
-- 对 `frontend/public/consult-tech-bg.png` 等大图片做压缩或按需加载。
+涉及文件：
 
-### P2：测试体系几乎为空
+- `backend/app/core/agent.py`
+- `backend/app/services/skill_service.py`
+- `backend/app/services/llm_wiki_service.py`
 
-验证结果：
-- `frontend npm run build` 通过。
-- `backend UV_CACHE_DIR=/private/tmp/uv-cache uv run pytest` 收集到 0 个测试；且实际运行使用了 Python 3.10，与 `pyproject.toml` 中 `>=3.12.12, <=3.12.13` 不一致。
+问题：
+
+普通 Agent 默认使用共享 `backend/app/data/tmp`，LLM Wiki 使用固定 `LLM_WIKI_DIR`。`sync_agent_skill_files()` 每次会删除并重建工作目录下的技能虚拟目录。多个 SSE 请求并发时，后一个请求可能删除前一个请求正在使用的技能文件；LLM Wiki 触发又依赖关键词判断，进一步放大共享目录风险。
 
 建议：
-- 后端至少补充：认证、知识库 CRUD、文档状态机、切片函数、SSE 事件解析、检索函数的单元/集成测试。
-- 外部服务用 mock/fake client，避免测试依赖真实 LLM/Embedding/MinIO。
-- 前端补充：SSE parser、auth store、chat store、关键页面 smoke test。
-- CI 中固定 Python/Node 版本，并执行 `uv run pytest`、`npm run build`。
 
-### P2：依赖和运行环境约束需要整理
+- 普通对话为每次请求创建独立 run 目录，例如 `data/tmp/agent-runs/{request_id}`，结束后清理。
+- 技能文件使用只读版本化目录或复制到请求级目录，避免删除共享目录。
+- LLM Wiki 目录仅用于明确的 Wiki 管理入口，不建议靠普通用户问题关键词自动切换。
 
-涉及文件：`backend/pyproject.toml:5`
+### P1：后端大服务和厚路由继续放大维护成本
 
-问题：Python 版本被限制为 `>=3.12.12, <=3.12.13`，过窄；本地测试实际跑到了 Python 3.10。AGENTS 文档写的是 Python 3.10+，与 pyproject 不一致。
+涉及文件：
+
+- `backend/app/services/doc_service.py`
+- `backend/app/api/knowledge.py`
+- `backend/app/services/annotation_service.py`
+
+问题：
+
+- `doc_service.py` 已超过 2500 行，覆盖上传、解析、Office 转换、图片回填、切片、FAQ、embedding、检索、删除清理、Excel 行转 chunk 等多条链路。
+- `knowledge.py` 超过 1100 行，路由层包含 HTML 预览、CSV/FAQ 导入、切片编辑、检索、图谱任务等实现细节。
+- `annotation_service.py` 同时混有文件兜底存储、数据库模型、自动标注调度、LLM 判定、证据检索等逻辑。
+
+建议拆分：
+
+- `document_storage_service.py`：本地文件、MinIO 原文件、图片对象、删除清理。
+- `document_parser_service.py`：远程解析、markitdown、Office 转 PDF。
+- `chunking_service.py`：切片策略和 chunk DTO。
+- `embedding_service.py`：批量向量化、限流、重试。
+- `retrieval_service.py`：pgvector、BM25、混合召回、图谱召回入口。
+- `faq_service.py`：FAQ CRUD、导入导出、FAQ chunk。
+- `document_ingestion_service.py`：解析入库编排。
+- `renderers/document_preview.py`：预览 HTML/Markdown 清洗。
+
+### P1：异步接口中仍混用同步外部调用
+
+涉及文件：
+
+- `backend/app/core/embedding.py`
+- `backend/app/services/doc_service.py`
+- `backend/app/services/graph_retrieval_service.py`
+
+问题：
+
+Embedding client 使用同步 OpenAI SDK，并在多处通过 `asyncio.to_thread(get_embeddings, ...)` 包装；但 `search_chunks_by_embedding()` 中仍直接调用 `get_embeddings([query])[0]`，会阻塞事件循环。MinIO、Office 转换、markitdown、LLM 切片等阻塞点也分散在服务层。
 
 建议：
-- 统一文档和 pyproject。若确需 3.12，建议写为 `>=3.12,<3.13`。
-- 在 CI 和 README/AGENTS 中明确 uv 创建环境方式。
-- 移除未使用依赖，例如如已不再使用 Milvus，应清理 `pymilvus` 相关依赖和文档描述；如仍需 Milvus，应补齐对应 core 实现。
 
-### P2：清理仓库中的构建产物、缓存和运行数据
+- Embedding 封装为 async client，或统一通过 bounded thread pool 调用。
+- 对所有外部服务建立统一超时、重试、并发限制和错误类型。
+- 检索路径尤其要避免同步 embedding 阻塞 SSE 请求。
 
-观察到的目录/文件：
-- `frontend/dist/`
-- `frontend/tsconfig.*.tsbuildinfo`
-- `backend/app/**/__pycache__/`
-- `.DS_Store`
-- `backend/data/` 下大量运行数据、上传技能包、图片、临时输出
+### P1：CORS 与 token 存储策略偏宽
+
+涉及文件：
+
+- `backend/app/main.py`
+- `frontend/src/stores/auth.ts`
+- `frontend/src/api/client.ts`
+
+问题：
+
+- FastAPI CORS 当前 `allow_origins=["*"]` 且 `allow_credentials=True`。这个组合在浏览器侧行为并不理想，也不适合生产。
+- 前端 token、用户资料、权限菜单均存在 localStorage，一旦出现 XSS，token 容易被读取。
 
 建议：
-- 完善 `.gitignore`，排除构建产物、依赖目录、缓存、运行数据。
-- 如果需要示例数据，放入 `examples/` 或 `fixtures/`，并脱敏、最小化。
-- `backend/data` 建议改为运行时挂载目录，不纳入代码仓库。
 
-## 建议的重构路线
+- 增加 `CORS_ORIGINS` 配置，生产环境显式列出允许域名。
+- token 考虑 httpOnly Cookie 或至少缩短 TTL、增加 refresh/rotation。
+- 配合 CSP、DOMPurify 使用边界和依赖升级策略降低 XSS 风险。
 
-### 第一阶段：安全和配置治理（1-2 天）
+### P2：前端对话数据仍主要保存在 localStorage
 
-1. 移除所有硬编码密钥和账号。
-2. 完善 `.env.example` 与配置校验。
-3. 增加 `.gitignore` 并清理已跟踪产物。
-4. 统一 Python/Node 版本要求。
+涉及文件：
 
-### 第二阶段：后端边界拆分（3-5 天）
+- `frontend/src/stores/chat.ts`
+- `backend/app/models/chat.py`
+- `backend/app/api/chat.py`
 
-1. 拆分 `doc_service.py`。
-2. 把 `knowledge.py` 中 HTML/CSV/导入导出逻辑下沉到服务或 renderer。
-3. 为聊天、知识库、FAQ、任务接口补 Pydantic schema。
-4. 外部服务调用统一封装 client 层。
+问题：
 
-### 第三阶段：任务队列与并发治理（3-5 天）
+前端 `openqa.chat.conversations` 保存完整对话、thinking 和 tool calls。后端虽然有会话/消息模型的迁移痕迹，但当前主对话流接口主要接收前端传来的 `history`，没有真正以服务端会话为主。
 
-1. 引入 DB-backed job 或 Redis 队列。
-2. Agent 使用请求级工作目录。
-3. 为文档解析、LLM chunk、Embedding 增加并发限制、重试、失败原因持久化。
+影响：
 
-### 第四阶段：前端状态与接口治理（3-5 天）
+- 浏览器容量上限和序列化成本会随对话变大而暴露。
+- 无法跨设备恢复，服务端审计和质检难以复用完整上下文。
+- localStorage 数据和服务端服务记录/质检记录可能出现不一致。
 
-1. 会话历史从 localStorage 迁移到后端 API。
-2. Pinia store 只保留 UI 状态和当前会话缓存。
-3. 将大页面中的复杂逻辑抽成 composables，例如 `useSseChat`、`useKnowledgeBaseSelection`、`useSourceDrawer`。
+建议：
 
-### 第五阶段：测试与 CI（持续）
+- 聊天接口接收 `conversation_id`，后端持久化 user/assistant 消息、thinking、tool calls。
+- 前端 Pinia 只保留当前页面状态和短期缓存。
+- 咨询端游客会话可以保留短期本地缓存，但应和服务端 `service_records` 建立可追踪关联。
 
-1. 补关键链路测试。
-2. 增加 GitHub Actions/GitLab CI。
-3. 引入 lint/format：后端 `ruff + mypy/pyright`，前端 `eslint + prettier`。
+### P2：API schema 仍不完整
 
-## 验证记录
+涉及文件：
+
+- `backend/app/api/chat.py`
+- `backend/app/api/consult_page.py`
+- `backend/app/services/quality_service.py`
+
+问题：
+
+`/api/chat/stream`、`/api/chat/public-stream`、`/api/chat/direct-stream` 等核心接口仍直接接收 `body: dict`，手工解析 `content/history/source/user_type/robot_id/knowledge_base_ids`。这会让 OpenAPI 文档不准确，前端类型也难以自动同步。
+
+建议：
+
+- 为 chat stream/direct stream 定义 Pydantic 请求模型。
+- 为 SSE event payload 定义结构化模型或至少维护 TypeScript/Python 对齐文档。
+- 对 `source`、`user_type`、`robot_id`、`knowledge_base_ids` 做枚举、长度和权限约束。
+
+### P2：自动标注调度缺少跨实例锁
+
+涉及文件：
+
+- `backend/app/main.py`
+- `backend/app/services/annotation_service.py`
+
+问题：
+
+应用启动后每个进程都会创建 `_annotation_scheduler()`，每 60 秒调用 `run_scheduled_auto_annotation_if_due()`。在多 worker/多实例部署时，可能重复触发自动标注。当前设置表可以记录 running 状态，但没有看到数据库级锁或任务租约机制。
+
+建议：
+
+- 调度任务与 API 服务解耦，单独部署 worker/scheduler。
+- 或在 DB 中增加 advisory lock / lease 字段，确保同一时间只有一个实例执行。
+- 标注任务增加幂等键，避免重复生成。
+
+### P2：依赖、运行版本和测试体系需要收敛
+
+涉及文件：
+
+- `backend/pyproject.toml`
+- `frontend/package.json`
+- `backend/app/tests`
+
+问题：
+
+- Python 版本限制为 `>=3.12.12, <=3.12.13`，过窄，不利于本地和 CI 复现。
+- `pymilvus` 与当前 pgvector 主链路不匹配。
+- `backend/app/tests` 多为手工脚本/实验脚本，缺少可自动断言的 pytest 测试。
+- README 旧的测试命令引用了不存在的测试文件。
+
+建议：
+
+- 若确认使用 Python 3.12，改为 `>=3.12,<3.13`；如需支持 3.10+，要实际跑依赖兼容性。
+- 清理未使用依赖或补齐使用说明。
+- 补最小测试集：配置加载、认证、知识库 CRUD、切片策略、pgvector 检索、SSE parser、解析队列状态机。
+
+## 建议落地顺序
+
+1. 安全配置治理：移除真实 key/password，新增 `TOKEN_SECRET` 配置，更新 `.env.example`。
+2. 文档校准：README 全部改为 PostgreSQL + pgvector，清理 Milvus 残留描述。
+3. 真实 bug 修复：解析 worker 使用 `DOCUMENT_PARSE_WORKER_CONCURRENCY`。
+4. 并发隔离：解析任务改 DB-backed job；Agent 请求级工作目录。
+5. 服务拆分：先从 `doc_service.py` 抽 storage/parser/chunking/retrieval。
+6. 测试补齐：先覆盖解析队列、检索、认证和 chat SSE 这些高风险链路。
+
+## 验证建议
 
 ```bash
-# 前端构建
-cd frontend
-npm run build
-# 结果：通过；存在 chunk size warning
-
-# 后端测试
 cd backend
-UV_CACHE_DIR=/private/tmp/uv-cache uv run pytest
-# 结果：收集 0 个测试；本机实际 Python 3.10 与 pyproject 约束不一致
+uv sync --extra dev
+uv run alembic upgrade head
+uv run python -m compileall app
+uv run pytest
+
+cd ../frontend
+npm install
+npm run build
 ```
 
-## 总体建议
-
-当前架构适合作为功能验证版继续迭代，但若要作为长期运行的企业内部问答/咨询系统，需要尽快处理安全配置、认证、队列、并发隔离和测试缺口。建议先不要继续在现有大文件中叠加新功能，优先完成领域服务拆分和接口 schema 化，否则后续 RAG 策略、机器人管理、技能系统和质量评估都会进一步互相耦合。
+本次 review 重点是静态代码阅读和文档校准，未连接真实 PostgreSQL、MinIO、LLM、Embedding 服务做端到端验证。
