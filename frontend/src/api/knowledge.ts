@@ -245,18 +245,6 @@ export async function renameKnowledgeBase(
   return res.data;
 }
 
-export async function updateChunkConfig(
-  id: number,
-  chunk_strategy: string,
-  chunk_config: Record<string, any>
-): Promise<KnowledgeBaseItem> {
-  const res = await client.put<KnowledgeBaseItem>(
-    `/knowledge/bases/${id}/chunk-config`,
-    { chunk_strategy, chunk_config }
-  );
-  return res.data;
-}
-
 // ── 文档管理 ────────────────────────────────────────────
 
 export async function uploadDocument(
@@ -381,24 +369,23 @@ export async function parseDocumentsBatch(
   return res.data;
 }
 
-export async function updateDocumentChunkConfig(
-  kbId: number,
-  docId: number,
-  chunk_strategy: string,
-  chunk_config: Record<string, any>
-): Promise<DocumentItem> {
-  const res = await client.put<DocumentItem>(
-    `/knowledge/bases/${kbId}/documents/${docId}/chunk-config`,
-    { chunk_strategy, chunk_config }
-  );
-  return res.data;
-}
-
 export async function getDocumentChunks(
   docId: number
 ): Promise<ChunkListResponse> {
   const res = await client.get<ChunkListResponse>(
     `/knowledge/documents/${docId}/chunks`
+  );
+  return res.data;
+}
+
+export async function updateDocumentChunk(
+  docId: number,
+  chunkId: number,
+  chunkContent: string
+): Promise<ChunkItem> {
+  const res = await client.put<ChunkItem>(
+    `/knowledge/documents/${docId}/chunks/${chunkId}`,
+    { chunk_content: chunkContent }
   );
   return res.data;
 }

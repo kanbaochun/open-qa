@@ -273,24 +273,6 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     }
   }
 
-  async function saveDocumentChunkConfig(
-    kbId: number,
-    id: number,
-    strategy: string,
-    config: Record<string, any>
-  ) {
-    const updated = await knowledgeApi.updateDocumentChunkConfig(
-      kbId,
-      id,
-      strategy,
-      config
-    );
-    documents.value = documents.value.map((doc) =>
-      doc.id === id ? updated : doc
-    );
-    return updated;
-  }
-
   async function waitForDocumentParseDone(
     kbId: number,
     id: number,
@@ -398,13 +380,10 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     chunks.value = res.chunks;
   }
 
-  // ── 切片配置 ──────────────────────────────────────────
-  async function saveChunkConfig(
-    kbId: number,
-    strategy: string,
-    config: Record<string, any>
-  ) {
-    await knowledgeApi.updateChunkConfig(kbId, strategy, config);
+  async function updateChunk(docId: number, chunkId: number, chunkContent: string) {
+    const chunk = await knowledgeApi.updateDocumentChunk(docId, chunkId, chunkContent);
+    chunks.value = chunks.value.map((item) => (item.id === chunk.id ? chunk : item));
+    return chunk;
   }
 
   return {
@@ -436,7 +415,6 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     parseDocument,
     parseDocumentsBatch,
     isDocumentParseBusy,
-    saveDocumentChunkConfig,
     waitForDocumentParseDone,
     faqs,
     faqTotal,
@@ -453,6 +431,6 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     importFaqs,
     chunks,
     loadChunks,
-    saveChunkConfig,
+    updateChunk,
   };
 });

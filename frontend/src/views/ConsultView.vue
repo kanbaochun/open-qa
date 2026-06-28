@@ -280,6 +280,7 @@ import {
 } from "@/api/consultPage";
 import { getKnowledgeImagePreviewUrl } from "@/api/knowledge";
 import { submitQualityFeedback, type QualityFeedbackType } from "@/api/quality";
+import { copyText } from "@/utils/clipboard";
 import "@/styles/consult.css";
 
 type ConsultMessage = {
@@ -920,37 +921,6 @@ function mergeSources(current: SourceLink[], incoming: SourceLink[]): SourceLink
   return next.slice(0, 5);
 }
 
-function copyTextWithFallback(text: string): Promise<void> {
-  if (navigator.clipboard && window.isSecureContext) {
-    return navigator.clipboard.writeText(text);
-  }
-
-  return new Promise((resolve, reject) => {
-    const textarea = document.createElement("textarea");
-    textarea.value = text;
-    textarea.setAttribute("readonly", "true");
-    textarea.style.position = "fixed";
-    textarea.style.top = "-9999px";
-    textarea.style.left = "-9999px";
-    document.body.appendChild(textarea);
-    textarea.focus();
-    textarea.select();
-
-    try {
-      const copied = document.execCommand("copy");
-      document.body.removeChild(textarea);
-      if (copied) {
-        resolve();
-      } else {
-        reject(new Error("copy command failed"));
-      }
-    } catch (err) {
-      document.body.removeChild(textarea);
-      reject(err instanceof Error ? err : new Error(String(err)));
-    }
-  });
-}
-
 async function submitFeedback(message: ConsultMessage, feedbackType: QualityFeedbackType) {
   if (message.role !== "assistant" || message.messageId === "streaming") return;
   const question = findQuestionBefore(message);
@@ -976,7 +946,7 @@ async function submitFeedback(message: ConsultMessage, feedbackType: QualityFeed
 
 async function copyAnswer(message: ConsultMessage) {
   try {
-    await copyTextWithFallback(message.content || "");
+    await copyText(message.content || "");
     ElMessage.success("已复制答案");
   } catch {
     ElMessage.error("复制失败");

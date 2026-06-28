@@ -5,6 +5,7 @@ import base64
 import csv
 from dataclasses import dataclass
 from datetime import date, datetime
+import html
 from html.parser import HTMLParser
 from io import BytesIO, StringIO
 import logging
@@ -51,8 +52,10 @@ ALLOWED_EXTENSIONS = {
     ".doc",
     ".docx",
     ".ofd",
+    ".odt",
     ".ppt",
     ".pptx",
+    ".rtf",
     ".wps",
     ".md",
     ".txt",
@@ -72,10 +75,11 @@ TEXT_DIRECT_EXTENSIONS = {".md", ".markdown", ".txt"}
 SPREADSHEET_EXTENSIONS = {".xlsx", ".csv"}
 ACTIVE_PARSE_STATUSES = {"queued", "parsing", "chunking"}
 OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION = {".ofd"}
-OFFICE_EXTENSIONS_REQUIRING_PDF_CONVERSION = {".doc", ".ppt", ".wps"}
+OFFICE_EXTENSIONS_REQUIRING_PDF_CONVERSION = {".doc", ".docx", ".odt", ".ppt", ".pptx", ".rtf", ".wps"}
 DOCUMENT_EXTENSIONS_REQUIRING_PDF_CONVERSION = (
     OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION | OFFICE_EXTENSIONS_REQUIRING_PDF_CONVERSION
 )
+PDF_PIPELINE_EXTENSIONS = {".pdf"} | DOCUMENT_EXTENSIONS_REQUIRING_PDF_CONVERSION
 DEFAULT_DOCUMENT_CHUNK_STRATEGY = "markdown_llm"
 DEFAULT_DOCUMENT_CHUNK_CONFIG = {
     "max_char": 10000,
@@ -304,14 +308,16 @@ def upload_parse_images(images: dict | list | None, filename: str) -> dict[str, 
             elif isinstance(item, str) and item.strip():
                 items.append((f"image_{idx}", item))
 
-    for name, value in items:
+    for idx, (name, value) in enumerate(items, start=1):
         content, media_type, extension = decode_base64_image(value)
+        compact_filename = f"i{idx}{extension}"
         image_urls[name] = upload_image_bytes(
             content,
             extension,
             media_type,
             folder=image_folder,
-            filename=name,
+            filename=compact_filename,
+            compact_name=True,
         )
 
     return image_urls
@@ -357,6 +363,308 @@ def extract_markdown_with_uploaded_images(payload: dict, filename: str) -> str:
     markdown = extract_markdown_from_parse_response(result)
     image_urls = upload_parse_images(result.get("images"), filename)
     return replace_markdown_images(markdown, image_urls)
+
+
+def _import_pdf_reader():
+    try:
+        from pypdf import PdfReader
+    except ModuleNotFoundError:
+        from PyPDF2 import PdfReader
+    return PdfReader
+
+
+def _normalize_pdf_text(text: str) -> str:
+    lines = [line.rstrip() for line in text.splitlines()]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines)
+
+
+def _is_inside_bbox(item: dict, bbox: tuple[float, float, float, float]) -> bool:
+    x0, top, x1, bottom = bbox
+    item_x = (item["x0"] + item["x1"]) / 2
+    item_y = (item["top"] + item["bottom"]) / 2
+    return x0 <= item_x <= x1 and top <= item_y <= bottom
+
+
+def _extract_pdf_text_without_tables(page, tables) -> str:
+    from pdfplumber.utils import extract_text
+
+    table_bboxes = [table.bbox for table in tables]
+    chars = [
+        char
+        for char in page.chars
+        if not any(_is_inside_bbox(char, bbox) for bbox in table_bboxes)
+    ]
+    if not chars:
+        return ""
+    return extract_text(chars, layout=True) or ""
+
+
+def _pdf_table_to_html(table_data: list[list[str | None]]) -> str:
+    rows: list[str] = []
+    for row in table_data:
+        if not row or not any((cell or "").strip() for cell in row):
+            continue
+        cells = []
+        for cell in row:
+            value = html.escape((cell or "").strip()).replace("\n", "<br>")
+            cells.append(f"<td>{value}</td>")
+        rows.append(f"  <tr>{''.join(cells)}</tr>")
+
+    if not rows:
+        return ""
+    return "\n".join(["<table>", *rows, "</table>"])
+
+
+def _is_probable_pdf_table(table) -> bool:
+    table_data = table.extract()
+    non_empty_rows = [
+        row for row in table_data if row and any((cell or "").strip() for cell in row)
+    ]
+    max_columns = max((len(row) for row in non_empty_rows), default=0)
+    return len(non_empty_rows) >= 2 and max_columns >= 2
+
+
+def _is_readable_pdf(content: bytes) -> bool:
+    try:
+        import pdfplumber
+
+        with pdfplumber.open(BytesIO(content)) as pdf:
+            text_len = 0
+            char_count = 0
+            for page in pdf.pages:
+                char_count += len(page.chars or [])
+                text_len += len((page.extract_text() or "").strip())
+                if char_count >= 20 or text_len >= 50:
+                    return True
+    except Exception:
+        logger.exception("Failed to inspect PDF readability")
+        return False
+    return False
+
+
+IMAGE_DESCRIPTION_PROMPT = """请分析这张图片，并用中文输出。
+
+要求：
+1. 如果图片中包含较多文字，请优先做OCR，尽量完整还原图片中的文字内容和层级。
+2. 如果图片中文字很少或没有文字，请描述图片本身的主要内容、对象、关系和含义。
+3. 不要编造图片中不存在的信息。
+4. 输出控制在200个中文字符以内。
+5. 只输出结果正文，不要输出标题、Markdown格式、解释或前后缀。
+"""
+
+
+def _normalize_image_description(description: str) -> str:
+    text = _normalize_pdf_text(description)
+    text = re.sub(r"(?im)^#*\s*description\s*:?\s*", "", text).strip()
+    text = re.sub(r"(?im)^#*\s*图片描述\s*:?\s*", "", text).strip()
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > 200:
+        return text[:197].rstrip() + "..."
+    return text
+
+
+def _describe_image_with_markitdown(image_content: bytes, extension: str) -> str:
+    try:
+        from markitdown import MarkItDown
+    except ModuleNotFoundError:
+        return ""
+
+    try:
+        ext = extension if extension.startswith(".") else f".{extension}"
+        with tempfile.TemporaryDirectory(prefix="openqa_pdf_image_") as tmp_dir:
+            image_path = Path(tmp_dir) / f"image{ext.lower()}"
+            image_path.write_bytes(image_content)
+            converter = MarkItDown(
+                enable_plugins=settings.DOCUMENT_PARSE_MARKITDOWN_ENABLE_PLUGINS,
+                llm_client=_build_markitdown_llm_client(),
+                llm_model=settings.LLM_MODEL,
+            )
+            result = converter.convert(str(image_path), llm_prompt=IMAGE_DESCRIPTION_PROMPT)
+        description = getattr(result, "text_content", None) or getattr(result, "markdown", None) or ""
+        return _normalize_image_description(str(description))
+    except Exception:
+        logger.exception("Failed to describe PDF image with MarkItDown")
+        return ""
+
+
+def _pdf_image_markdown_item(url: str, description: str) -> dict[str, str]:
+    return {
+        "url": url,
+        "description": description.strip(),
+    }
+
+
+def _upload_pdf_images(content: bytes, filename: str) -> dict[int, list[dict[str, str]]]:
+    PdfReader = _import_pdf_reader()
+    reader = PdfReader(BytesIO(content))
+    image_folder = make_image_folder(filename)
+    page_images: dict[int, list[dict[str, str]]] = {}
+
+    for page_index, page in enumerate(reader.pages, start=1):
+        image_items: list[dict[str, str]] = []
+        try:
+            images = getattr(page, "images", []) or []
+        except Exception:
+            logger.warning("Failed to extract PDF images via PdfReader on page %s; fallback to pdfplumber", page_index)
+            page_images[page_index] = []
+            continue
+        for image_index, image in enumerate(images, start=1):
+            image_name = getattr(image, "name", None) or f"p{page_index}-{image_index}.bin"
+            suffix = Path(image_name).suffix or ".bin"
+            output_name = f"p{page_index}-{image_index}{suffix}"
+            content_type = mimetypes.guess_type(output_name)[0] or "application/octet-stream"
+            image_data = getattr(image, "data", b"")
+            if not image_data:
+                continue
+            url = upload_image_bytes(
+                image_data,
+                suffix,
+                content_type,
+                folder=image_folder,
+                filename=output_name,
+                compact_name=True,
+            )
+            image_items.append(
+                _pdf_image_markdown_item(
+                    url,
+                    _describe_image_with_markitdown(image_data, suffix),
+                )
+            )
+        page_images[page_index] = image_items
+
+    try:
+        import pdfplumber
+        from PIL import Image
+
+        with pdfplumber.open(BytesIO(content)) as pdf:
+            for page_index, page in enumerate(pdf.pages, start=1):
+                if page_images.get(page_index):
+                    continue
+                image_items = []
+                for image_index, image in enumerate(page.images or [], start=1):
+                    image_bytes = _pdfplumber_image_to_png_bytes(image, Image)
+                    if not image_bytes:
+                        continue
+                    output_name = f"p{page_index}-{image_index}.png"
+                    url = upload_image_bytes(
+                        image_bytes,
+                        ".png",
+                        "image/png",
+                        folder=image_folder,
+                        filename=output_name,
+                        compact_name=True,
+                    )
+                    image_items.append(
+                        _pdf_image_markdown_item(
+                            url,
+                            _describe_image_with_markitdown(image_bytes, ".png"),
+                        )
+                    )
+                if image_items:
+                    page_images[page_index] = image_items
+    except Exception:
+        logger.exception("Failed to extract PDF images via pdfplumber")
+
+    return page_images
+
+
+def _pdfplumber_image_to_png_bytes(image: dict, image_module) -> bytes | None:
+    stream = image.get("stream")
+    if not stream:
+        return None
+    try:
+        raw = stream.get_data()
+        width, height = image.get("srcsize") or (image.get("width"), image.get("height"))
+        width = int(width)
+        height = int(height)
+        colorspace = " ".join(str(item) for item in image.get("colorspace") or [])
+        if "DeviceCMYK" in colorspace:
+            mode = "CMYK"
+        elif "DeviceGray" in colorspace or "DeviceGrey" in colorspace:
+            mode = "L"
+        else:
+            mode = "RGB"
+
+        expected_lengths = {
+            "RGB": width * height * 3,
+            "CMYK": width * height * 4,
+            "L": width * height,
+        }
+        if len(raw) < expected_lengths[mode]:
+            return None
+
+        pil_image = image_module.frombytes(mode, (width, height), raw[: expected_lengths[mode]])
+        if pil_image.mode == "CMYK":
+            pil_image = pil_image.convert("RGB")
+        output = BytesIO()
+        pil_image.save(output, format="PNG")
+        return output.getvalue()
+    except Exception:
+        logger.exception("Failed to decode PDF image stream")
+        return None
+
+
+def _parse_readable_pdf_to_markdown_sync(content: bytes, filename: str) -> str | None:
+    if not _is_readable_pdf(content):
+        return None
+
+    try:
+        import pdfplumber
+    except ModuleNotFoundError:
+        logger.warning("pdfplumber 未安装，PDF 解析回退 MarkItDown")
+        return None
+
+    PdfReader = _import_pdf_reader()
+    reader = PdfReader(BytesIO(content))
+    metadata = getattr(reader, "metadata", None)
+    title = getattr(metadata, "title", None) if metadata else None
+    title = title or Path(filename).stem
+    page_images = _upload_pdf_images(content, filename)
+    parts = [f"# {title}", ""]
+
+    with pdfplumber.open(BytesIO(content)) as pdf:
+        for page_index, page in enumerate(pdf.pages, start=1):
+            parts.extend([f"## Page {page_index}", ""])
+
+            tables = [table for table in page.find_tables() if _is_probable_pdf_table(table)]
+            text = _normalize_pdf_text(_extract_pdf_text_without_tables(page, tables))
+            if text:
+                parts.extend([text, ""])
+            else:
+                parts.extend(["_No extractable text found on this page._", ""])
+
+            for table_index, table in enumerate(tables, start=1):
+                table_html = _pdf_table_to_html(table.extract())
+                if table_html:
+                    parts.extend([f"### Table {table_index}", "", table_html, ""])
+
+            for image_index, image_item in enumerate(page_images.get(page_index, []), start=1):
+                image_url = image_item.get("url", "")
+                if not image_url:
+                    continue
+                parts.append(f"![Page {page_index} image {image_index}]({image_url})")
+                description = image_item.get("description", "").strip()
+                if description:
+                    parts.extend(["", f"图片描述：{description}"])
+                parts.append("")
+
+    markdown = "\n".join(parts).rstrip()
+    return markdown if markdown.strip() else None
+
+
+async def parse_readable_pdf_to_markdown(content: bytes, filename: str) -> str | None:
+    return await asyncio.to_thread(_parse_readable_pdf_to_markdown_sync, content, filename)
+
+
+async def parse_pdf_content(content: bytes, filename: str) -> str:
+    markdown = await parse_readable_pdf_to_markdown(content, filename)
+    if markdown:
+        return markdown
+    return await parse_document_with_markitdown(content, filename)
 
 
 async def parse_document_with_remote_service(file_path: str, filename: str) -> dict:
@@ -883,13 +1191,26 @@ async def parse_document_with_markitdown(content: bytes, filename: str) -> str:
 
 
 async def parse_document_content(content: bytes, filename: str) -> str:
-    """Parse document bytes into Markdown using MarkItDown only."""
+    """Parse document bytes into Markdown."""
     if is_direct_text_file(filename):
         return decode_text_content(content)
 
     engine = (settings.DOCUMENT_PARSE_ENGINE or "markitdown").strip().lower()
     if engine not in {"markitdown", "auto"}:
         logger.warning("DOCUMENT_PARSE_ENGINE=%s is ignored; document parsing uses MarkItDown only", engine)
+
+    ext = Path(filename).suffix.lower()
+    if ext in PDF_PIPELINE_EXTENSIONS:
+        pdf_content = content
+        pdf_filename = filename
+        if ext in DOCUMENT_EXTENSIONS_REQUIRING_PDF_CONVERSION:
+            pdf_content, pdf_filename = await asyncio.to_thread(
+                convert_document_to_pdf_bytes,
+                content,
+                filename,
+            )
+        return await parse_pdf_content(pdf_content, pdf_filename)
+
     return await parse_document_with_markitdown(content, filename)
 
 
@@ -1990,8 +2311,8 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
 
         minio_object_name = doc.minio_object_name
         filename = doc.filename
-        chunk_strategy = doc.chunk_strategy or kb.chunk_strategy
-        chunk_config = doc.chunk_config or kb.chunk_config or {}
+        chunk_strategy = DEFAULT_DOCUMENT_CHUNK_STRATEGY
+        chunk_config = DEFAULT_DOCUMENT_CHUNK_CONFIG.copy()
 
     if not minio_object_name:
         async with async_session() as session:
@@ -2104,8 +2425,8 @@ async def ingest_document_to_kb(
         kb = await session.get(KnowledgeBase, kb_id)
         if not kb:
             raise ValueError(f"知识库 {kb_id} 不存在")
-        chunk_strategy = kb.chunk_strategy
-        chunk_config = kb.chunk_config or {}
+        chunk_strategy = DEFAULT_DOCUMENT_CHUNK_STRATEGY
+        chunk_config = DEFAULT_DOCUMENT_CHUNK_CONFIG.copy()
 
     # Save file to disk
     ext = Path(file.filename).suffix.lower()
@@ -2538,6 +2859,44 @@ async def get_chunk_by_document_and_index(
             .where(DocumentChunk.chunk_index == chunk_index)
         )
         return result.scalar_one_or_none()
+
+
+async def update_document_chunk_content(
+    doc_id: int,
+    chunk_id: int,
+    chunk_content: str,
+) -> DocumentChunk:
+    content = chunk_content
+    if not content.strip():
+        raise ValueError("切片内容不能为空")
+
+    async with async_session() as session:
+        result = await session.execute(
+            select(DocumentChunk)
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(DocumentChunk.document_id == doc_id)
+            .where(DocumentChunk.id == chunk_id)
+        )
+        chunk = result.scalar_one_or_none()
+        if not chunk:
+            raise LookupError("切片不存在")
+
+        try:
+            summary = await query_llm_for_chunk_summary(content)
+        except Exception:
+            logger.exception("Failed to generate edited chunk summary")
+            summary = chunk.summary or "文档片段"
+
+        search_chunk = format_search_chunk(chunk.filename, summary, content)
+        embedding = await asyncio.to_thread(lambda: get_embeddings([search_chunk])[0])
+
+        chunk.summary = summary or "文档片段"
+        chunk.chunk_content = content
+        chunk.search_chunk = search_chunk
+        chunk.embedding = embedding
+        await session.commit()
+        await session.refresh(chunk)
+        return chunk
 
 
 async def get_chunks_by_document_and_indices(

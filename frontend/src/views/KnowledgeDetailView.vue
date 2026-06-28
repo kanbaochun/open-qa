@@ -37,7 +37,7 @@
               :show-file-list="false"
               :auto-upload="true"
               :http-request="handleQueuedUpload"
-              accept=".pdf,.doc,.docx,.ofd,.ppt,.pptx,.wps,.md,.txt,.markdown,.xlsx,.csv,.png,.jpg,.jpeg,.gif,.bmp,.webp,.tif,.tiff"
+              accept=".pdf,.doc,.docx,.ofd,.odt,.ppt,.pptx,.rtf,.wps,.md,.txt,.markdown,.xlsx,.csv,.png,.jpg,.jpeg,.gif,.bmp,.webp,.tif,.tiff"
             >
               <el-button type="primary" :icon="Plus" :loading="store.uploading">
                 {{ uploadButtonText }}
@@ -150,16 +150,6 @@
                     @click="openChunksDrawer(asDocumentItem(row))"
                   >
                     <el-icon><Tickets /></el-icon>
-                  </el-button>
-                </el-tooltip>
-                <el-tooltip content="切片配置" placement="top">
-                  <el-button
-                    v-if="authStore.isAdmin"
-                    text
-                    circle
-                    @click="openConfigDialog(asDocumentItem(row))"
-                  >
-                    <el-icon><Setting /></el-icon>
                   </el-button>
                 </el-tooltip>
                 <el-tooltip content="删除" placement="top">
@@ -699,16 +689,45 @@
                   <span>{{ chunk.chunk_content.length }} 字符</span>
                 </div>
                 <el-button
+                  v-if="authStore.isAdmin"
                   size="small"
                   text
-                  :icon="CopyDocument"
-                  @click.stop="copyChunk(chunk.chunk_content)"
+                  :icon="EditPen"
+                  :disabled="editingChunkId === chunk.id"
+                  @click.stop="startEditChunk(chunk)"
                 >
-                  复制
+                  编辑
                 </el-button>
               </div>
             </template>
+            <div v-if="editingChunkId === chunk.id" class="chunk-edit-panel">
+              <el-input
+                v-model="editingChunkContent"
+                type="textarea"
+                :autosize="{ minRows: 12, maxRows: 24 }"
+                resize="vertical"
+                placeholder="请输入切片内容"
+              />
+              <div class="chunk-edit-actions">
+                <el-button
+                  size="small"
+                  @click="cancelEditChunk"
+                >
+                  取消
+                </el-button>
+                <el-button
+                  size="small"
+                  type="primary"
+                  :loading="savingChunkId === chunk.id"
+                  :disabled="!editingChunkContent.trim()"
+                  @click="saveChunkEdit(chunk)"
+                >
+                  保存
+                </el-button>
+              </div>
+            </div>
             <div
+              v-else
               class="chunk-markdown-content"
               v-html="renderChunkContent(chunk.chunk_content)"
             />
@@ -732,166 +751,6 @@
           :title="selectedPreviewDoc?.filename || '文件预览'"
         />
       </div>
-      <template #footer>
-        <el-button @click="showPreviewDialog = false">关闭</el-button>
-        <el-button
-          v-if="selectedPreviewDoc"
-          type="primary"
-          :icon="Download"
-          @click="downloadFile(selectedPreviewDoc)"
-        >
-          下载
-        </el-button>
-      </template>
-    </el-dialog>
-
-    <el-dialog
-      v-model="showConfigDialog"
-      :title="`切片配置 - ${selectedConfigDoc?.filename || ''}`"
-      width="520px"
-      destroy-on-close
-    >
-      <el-form label-width="104px">
-        <el-form-item label="切片策略">
-          <el-select v-model="configForm.chunk_strategy" @change="onStrategyChange">
-            <el-option label="按 Markdown 结构切分" value="markdown_structure" />
-            <el-option label="LLM 智能切分" value="markdown_llm" />
-            <el-option label="固定长度" value="fixed_length" />
-            <el-option label="按句子" value="sentence" />
-            <el-option label="按段落" value="paragraph" />
-            <el-option label="递归分隔" value="recursive" />
-          </el-select>
-        </el-form-item>
-
-        <el-form-item
-          v-if="!['markdown_structure', 'markdown_llm'].includes(configForm.chunk_strategy)"
-          label="切片大小"
-        >
-          <div class="form-control-row">
-            <el-input-number
-              v-model="configForm.chunk_config.chunk_size"
-              :min="100"
-              :max="5000"
-              :step="100"
-            />
-            <span class="config-hint">每个切片的最大字符数</span>
-          </div>
-        </el-form-item>
-
-        <el-form-item
-          v-if="configForm.chunk_strategy === 'markdown_structure'"
-          label="最大字符"
-        >
-          <div class="form-control-row">
-            <el-input-number
-              v-model="configForm.chunk_config.max_chars"
-              :min="1000"
-              :max="30000"
-              :step="1000"
-            />
-            <span class="config-hint">章节过长时按该长度继续拆分</span>
-          </div>
-        </el-form-item>
-
-        <el-form-item
-          v-if="configForm.chunk_strategy === 'markdown_structure'"
-          label="最小字符"
-        >
-          <div class="form-control-row">
-            <el-input-number
-              v-model="configForm.chunk_config.min_chars"
-              :min="0"
-              :max="5000"
-              :step="100"
-            />
-            <span class="config-hint">过短的相邻同级章节会尝试合并</span>
-          </div>
-        </el-form-item>
-
-        <el-form-item
-          v-if="configForm.chunk_strategy === 'markdown_structure'"
-          label="标题层级"
-        >
-          <div class="form-control-row">
-            <el-input-number
-              v-model="configForm.chunk_config.max_heading_level"
-              :min="1"
-              :max="3"
-              :step="1"
-            />
-            <span class="config-hint">按一级到三级标题或章/节结构切分</span>
-          </div>
-        </el-form-item>
-
-        <el-form-item
-          v-if="configForm.chunk_strategy === 'markdown_llm'"
-          label="批次字符"
-        >
-          <div class="form-control-row">
-            <el-input-number
-              v-model="configForm.chunk_config.max_char"
-              :min="1000"
-              :max="30000"
-              :step="1000"
-            />
-            <span class="config-hint">每次提交给模型的最大字符数</span>
-          </div>
-        </el-form-item>
-
-        <el-form-item
-          v-if="configForm.chunk_strategy === 'markdown_llm'"
-          label="重叠行数"
-        >
-          <div class="form-control-row">
-            <el-input-number
-              v-model="configForm.chunk_config.overlap_lines"
-              :min="0"
-              :max="10"
-              :step="1"
-            />
-            <span class="config-hint">相邻批次保留的重叠行数</span>
-          </div>
-        </el-form-item>
-
-        <el-form-item
-          v-if="configForm.chunk_strategy === 'fixed_length'"
-          label="重叠长度"
-        >
-          <div class="form-control-row">
-            <el-input-number
-              v-model="configForm.chunk_config.chunk_overlap"
-              :min="0"
-              :max="500"
-              :step="10"
-            />
-            <span class="config-hint">相邻切片保留的重复字符数</span>
-          </div>
-        </el-form-item>
-
-        <el-form-item
-          v-if="configForm.chunk_strategy === 'recursive'"
-          label="分隔符"
-        >
-          <div class="separator-field">
-            <el-input
-              v-model="separatorInput"
-              placeholder="输入分隔符，用英文逗号分隔，如: \\n\\n,\\n,。, "
-            />
-            <span class="config-hint">按顺序尝试分隔，使用英文逗号分隔</span>
-          </div>
-        </el-form-item>
-      </el-form>
-
-      <template #footer>
-        <el-button @click="showConfigDialog = false">取消</el-button>
-        <el-button
-          type="primary"
-          :loading="savingConfig"
-          @click="handleSaveConfig"
-        >
-          保存
-        </el-button>
-      </template>
     </el-dialog>
   </div>
 </template>
@@ -907,10 +766,8 @@ import {
   Download,
   Delete,
   Document,
-  Setting,
   Tickets,
   Refresh,
-  CopyDocument,
   EditPen,
   Search,
   Plus,
@@ -926,6 +783,7 @@ import {
   getKnowledgeGraphPreview,
   getKnowledgeGraphStatus,
   getKnowledgeImagePreviewUrl,
+  type ChunkItem,
   type DocumentItem,
   type FaqKnowledgeItem,
   type KnowledgeGraphEntityRef,
@@ -1963,7 +1821,7 @@ function formatTime(iso: string): string {
     hour12: false,
   }).formatToParts(date);
   const partMap = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return `${partMap.day}/${partMap.month}/${partMap.year} ${partMap.hour}:${partMap.minute}:${partMap.second}`;
+  return `${partMap.year}年${partMap.month}月${partMap.day}日 ${partMap.hour}:${partMap.minute}:${partMap.second}`;
 }
 
 let pendingUploadFiles: File[] = [];
@@ -2168,7 +2026,13 @@ async function handleFaqImport(options: UploadRequestOptions): Promise<void> {
 
 function downloadFile(doc: DocumentItem) {
   const url = getDownloadUrl(kbId.value, doc.id);
-  window.open(url, "_blank");
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = doc.filename || "download";
+  link.rel = "noopener";
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
 }
 
 const showPreviewDialog = ref(false);
@@ -2189,10 +2053,14 @@ const chunksLoading = ref(false);
 const selectedChunksDoc = ref<DocumentItem | null>(null);
 const activeChunkNames = ref<string[]>([]);
 const drawerSize = computed(() => (window.innerWidth <= 768 ? "100%" : "720px"));
+const editingChunkId = ref<number | null>(null);
+const editingChunkContent = ref("");
+const savingChunkId = ref<number | null>(null);
 
 async function openChunksDrawer(doc: DocumentItem) {
   selectedChunksDoc.value = doc;
   activeChunkNames.value = [];
+  cancelEditChunk();
   showChunksDrawer.value = true;
   await refreshChunks();
 }
@@ -2203,6 +2071,7 @@ async function refreshChunks() {
   try {
     await store.loadChunks(selectedChunksDoc.value.id);
     activeChunkNames.value = [];
+    cancelEditChunk();
   } catch {
     ElMessage.error("切片加载失败");
   } finally {
@@ -2210,17 +2079,56 @@ async function refreshChunks() {
   }
 }
 
-async function copyChunk(content: string) {
+function startEditChunk(chunk: ChunkItem) {
+  editingChunkId.value = chunk.id;
+  editingChunkContent.value = chunk.chunk_content;
+  if (!activeChunkNames.value.includes(String(chunk.id))) {
+    activeChunkNames.value = [...activeChunkNames.value, String(chunk.id)];
+  }
+}
+
+function cancelEditChunk() {
+  editingChunkId.value = null;
+  editingChunkContent.value = "";
+  savingChunkId.value = null;
+}
+
+async function saveChunkEdit(chunk: ChunkItem) {
+  if (!selectedChunksDoc.value) return;
+  const content = editingChunkContent.value;
+  if (!content.trim()) {
+    ElMessage.warning("切片内容不能为空");
+    return;
+  }
+
+  savingChunkId.value = chunk.id;
   try {
-    await navigator.clipboard.writeText(content);
-    ElMessage.success("已复制");
+    await store.updateChunk(selectedChunksDoc.value.id, chunk.id, content);
+    cancelEditChunk();
+    ElMessage.success("切片已保存");
   } catch {
-    ElMessage.error("复制失败");
+    ElMessage.error("切片更新失败");
+  } finally {
+    if (savingChunkId.value === chunk.id) {
+      savingChunkId.value = null;
+    }
+  }
+}
+
+function formatJsonChunkContent(content: string): string | null {
+  const text = content.trim();
+  if (!text || !["{", "["].includes(text[0])) return null;
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch {
+    return null;
   }
 }
 
 function renderChunkContent(content: string): string {
-  const raw = marked.parse(rewriteChunkImageUrls(content)) as string;
+  const jsonContent = formatJsonChunkContent(content);
+  const source = jsonContent ? `\`\`\`json\n${jsonContent}\n\`\`\`` : rewriteChunkImageUrls(content);
+  const raw = marked.parse(source) as string;
   return DOMPurify.sanitize(raw, {
     ADD_ATTR: ["target", "rel", "loading"],
   });
@@ -2235,109 +2143,6 @@ function rewriteChunkImageUrls(content: string): string {
   );
 }
 
-const showConfigDialog = ref(false);
-const savingConfig = ref(false);
-const separatorInput = ref("");
-const selectedConfigDoc = ref<DocumentItem | null>(null);
-
-const configForm = reactive({
-  chunk_strategy: "markdown_llm",
-  chunk_config: { max_char: 10000, overlap_lines: 1 } as Record<string, any>,
-});
-
-function syncConfigFromDocument(doc: DocumentItem) {
-  configForm.chunk_strategy = doc.chunk_strategy;
-  configForm.chunk_config = { ...doc.chunk_config };
-  if (configForm.chunk_strategy === "recursive") {
-    separatorInput.value = formatSeparators(configForm.chunk_config.separators);
-  } else {
-    separatorInput.value = "";
-  }
-}
-
-function formatSeparators(separators: string[] | undefined): string {
-  if (!Array.isArray(separators)) return "\\n\\n,\\n,。, ,";
-  return separators.map((item) => item.replace(/\n/g, "\\n")).join(",");
-}
-
-function openConfigDialog(doc: DocumentItem) {
-  if (!authStore.isAdmin) return;
-  selectedConfigDoc.value = doc;
-  syncConfigFromDocument(doc);
-  showConfigDialog.value = true;
-}
-
-function onStrategyChange() {
-  if (configForm.chunk_strategy === "markdown_structure") {
-    configForm.chunk_config = {
-      max_chars: 8000,
-      min_chars: 600,
-      max_heading_level: 3,
-    };
-  } else if (configForm.chunk_strategy === "markdown_llm") {
-    configForm.chunk_config = { max_char: 10000, overlap_lines: 1 };
-  } else if (configForm.chunk_strategy === "fixed_length") {
-    configForm.chunk_config = { chunk_size: 500, chunk_overlap: 50 };
-  } else if (configForm.chunk_strategy === "sentence") {
-    configForm.chunk_config = { chunk_size: 500 };
-  } else if (configForm.chunk_strategy === "paragraph") {
-    configForm.chunk_config = { chunk_size: 1000 };
-  } else if (configForm.chunk_strategy === "recursive") {
-    configForm.chunk_config = {
-      chunk_size: 500,
-      separators: ["\n\n", "\n", "。", " ", ""],
-    };
-    separatorInput.value = "\\n\\n,\\n,。, ,";
-  }
-}
-
-async function handleSaveConfig() {
-  if (!authStore.isAdmin) return;
-  if (!selectedConfigDoc.value) return;
-  const docId = selectedConfigDoc.value.id;
-  savingConfig.value = true;
-  try {
-    const config = { ...configForm.chunk_config };
-    if (configForm.chunk_strategy === "recursive" && separatorInput.value) {
-      config.separators = separatorInput.value
-        .split(",")
-        .map((s) => s.trim().replace(/\\n/g, "\n"));
-    }
-    await store.saveDocumentChunkConfig(
-      kbId.value,
-      docId,
-      configForm.chunk_strategy,
-      config
-    );
-    try {
-      await store.parseDocument(kbId.value, docId);
-    } catch {
-      ElMessage.error("切片配置已保存，但重新解析提交失败");
-      return;
-    }
-    showConfigDialog.value = false;
-    ElMessage.success("切片配置已保存，已提交重新解析");
-    if (selectedChunksDoc.value?.id === docId) {
-      void refreshChunksAfterParseDone(docId);
-    }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "保存失败";
-    ElMessage.error(message || "保存失败");
-  } finally {
-    savingConfig.value = false;
-  }
-}
-
-async function refreshChunksAfterParseDone(docId: number) {
-  try {
-    const doc = await store.waitForDocumentParseDone(kbId.value, docId);
-    if (doc?.status === "completed" && selectedChunksDoc.value?.id === docId) {
-      await refreshChunks();
-    }
-  } catch {
-    // Keep the parse status polling independent from the drawer refresh.
-  }
-}
 </script>
 
 <style scoped>
@@ -3503,6 +3308,26 @@ async function refreshChunksAfterParseDone(docId: number) {
 .chunk-title-meta span {
   color: #6b7280;
   font-size: 12px;
+}
+
+.chunk-edit-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  background: #fff;
+}
+
+.chunk-edit-panel :deep(.el-textarea__inner) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.chunk-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .chunk-markdown-content {

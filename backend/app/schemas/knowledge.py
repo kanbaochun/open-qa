@@ -122,6 +122,10 @@ class ChunkResponse(BaseModel):
     created_at: datetime
 
 
+class ChunkUpdateRequest(BaseModel):
+    chunk_content: str = Field(..., min_length=1)
+
+
 class ChunkListResponse(BaseModel):
     chunks: list[ChunkResponse]
     total: int

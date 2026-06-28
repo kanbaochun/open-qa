@@ -10,6 +10,7 @@ import uuid
 import re
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
@@ -27,6 +28,7 @@ from app.schemas.knowledge import (
     ChunkResponse,
     ChunkSearchRequest,
     ChunkSearchResponse,
+    ChunkUpdateRequest,
     DocumentBatchParseRequest,
     DocumentBatchParseResponse,
     DocumentListResponse,
@@ -54,6 +56,7 @@ from app.services.doc_service import (
     search_chunks_by_bm25,
     search_chunks_by_embedding,
     start_document_parse,
+    update_document_chunk_content,
     update_document_chunk_config,
     update_kb_faq,
     validate_file,
@@ -98,6 +101,36 @@ def get_text_preview_media_type(filename: str) -> str:
     if ext in {".md", ".markdown"}:
         return "text/markdown; charset=utf-8"
     return "text/plain; charset=utf-8"
+
+
+def content_disposition(disposition_type: str, filename: str) -> str:
+    original_name = Path(filename or "download").name
+    suffix = Path(original_name).suffix
+    safe_ascii_name = f"download{suffix or ''}"
+    encoded_name = quote(original_name)
+    return f'{disposition_type}; filename="{safe_ascii_name}"; filename*=UTF-8\'\'{encoded_name}'
+
+
+async def load_document_original_bytes(doc: Document) -> bytes:
+    object_name = doc.minio_object_name
+    if not object_name and getattr(doc, "minio_url", None):
+        object_name = object_name_from_public_url(doc.minio_url)
+
+    if object_name:
+        try:
+            return await asyncio.to_thread(download_object_bytes, object_name)
+        except Exception:
+            logger.exception("Failed to download document from MinIO: doc_id=%s object=%s", doc.id, object_name)
+
+    if doc.file_path and os.path.exists(doc.file_path):
+        return await asyncio.to_thread(Path(doc.file_path).read_bytes)
+
+    if doc.file_path:
+        upload_path = Path(UPLOAD_DIR) / Path(doc.file_path).name
+        if upload_path.exists():
+            return await asyncio.to_thread(upload_path.read_bytes)
+
+    raise HTTPException(status_code=404, detail="文件未找到")
 
 
 def render_public_text_document(filename: str, content: str) -> HTMLResponse:
@@ -929,12 +962,7 @@ async def preview_document(
             raise HTTPException(status_code=404, detail="文档不存在")
 
     if is_direct_text_file(doc.filename):
-        if doc.minio_object_name:
-            content = await asyncio.to_thread(download_object_bytes, doc.minio_object_name)
-        else:
-            if not os.path.exists(doc.file_path):
-                raise HTTPException(status_code=404, detail="文件未找到")
-            content = await asyncio.to_thread(Path(doc.file_path).read_bytes)
+        content = await load_document_original_bytes(doc)
         return PlainTextResponse(
             decode_text_content(content),
             media_type=get_text_preview_media_type(doc.filename),
@@ -943,8 +971,15 @@ async def preview_document(
     if doc.minio_url:
         return RedirectResponse(url=doc.minio_url)
 
-    if not os.path.exists(doc.file_path):
-        raise HTTPException(status_code=404, detail="文件未找到")
+    if not doc.file_path or not os.path.exists(doc.file_path):
+        content = await load_document_original_bytes(doc)
+        return Response(
+            content,
+            media_type=get_preview_media_type(doc.filename),
+            headers={
+                "Content-Disposition": content_disposition("inline", doc.filename),
+            },
+        )
 
     return FileResponse(
         doc.file_path,
@@ -962,19 +997,21 @@ async def public_document_original(doc_id: int):
             raise HTTPException(status_code=404, detail="文档不存在")
 
     if is_direct_text_file(doc.filename):
-        if doc.minio_object_name:
-            content = await asyncio.to_thread(download_object_bytes, doc.minio_object_name)
-        else:
-            if not os.path.exists(doc.file_path):
-                raise HTTPException(status_code=404, detail="文件未找到")
-            content = await asyncio.to_thread(Path(doc.file_path).read_bytes)
+        content = await load_document_original_bytes(doc)
         return render_public_text_document(doc.filename, decode_text_content(content))
 
     if doc.minio_url:
         return RedirectResponse(url=doc.minio_url)
 
-    if not os.path.exists(doc.file_path):
-        raise HTTPException(status_code=404, detail="文件未找到")
+    if not doc.file_path or not os.path.exists(doc.file_path):
+        content = await load_document_original_bytes(doc)
+        return Response(
+            content,
+            media_type=get_preview_media_type(doc.filename),
+            headers={
+                "Content-Disposition": content_disposition("inline", doc.filename),
+            },
+        )
 
     return FileResponse(
         doc.file_path,
@@ -1038,13 +1075,13 @@ async def download_document(
         if not doc or doc.knowledge_base_id != kb_id:
             raise HTTPException(status_code=404, detail="文档不存在")
 
-    if not os.path.exists(doc.file_path):
-        raise HTTPException(status_code=404, detail="文件未找到")
-
-    return FileResponse(
-        doc.file_path,
-        filename=doc.filename,
+    content = await load_document_original_bytes(doc)
+    return Response(
+        content,
         media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": content_disposition("attachment", doc.filename),
+        },
     )
 
 
@@ -1070,6 +1107,26 @@ async def get_document_chunks(
             chunks=[ChunkResponse.model_validate(c) for c in chunks],
             total=len(chunks),
         )
+
+
+@router.put("/documents/{doc_id}/chunks/{chunk_id}", response_model=ChunkResponse)
+async def update_document_chunk(
+    doc_id: int,
+    chunk_id: int,
+    body: ChunkUpdateRequest,
+    user: dict = Depends(require_admin),
+):
+    try:
+        chunk = await update_document_chunk_content(
+            doc_id,
+            chunk_id,
+            body.chunk_content,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return ChunkResponse.model_validate(chunk)
 
 
 @router.post(

@@ -111,8 +111,13 @@ def make_object_name(
     prefix: str,
     extension: str,
     filename: str | None = None,
+    compact_name: bool = False,
 ) -> str:
     ext = extension if extension.startswith(".") else f".{extension}"
+    if compact_name:
+        safe_filename = _filename_with_extension(filename or f"file{ext.lower()}", ext, max_length=64)
+        return f"{_clean_prefix(prefix)}/{safe_filename}"
+
     object_id = uuid.uuid4().hex
     filename_max_length = MAX_MINIO_OBJECT_BASENAME_LENGTH - len(object_id) - 1
     if filename:
@@ -123,10 +128,8 @@ def make_object_name(
 
 
 def make_image_folder(filename: str) -> str:
-    object_id = uuid.uuid4().hex
-    stem_max_length = MAX_MINIO_OBJECT_BASENAME_LENGTH - len(object_id) - 1
-    safe_stem = _truncate_name(_safe_stem(filename), stem_max_length)
-    return f"{_clean_prefix(settings.MINIO_IMAGE_PREFIX)}/{safe_stem}_{object_id}"
+    object_id = uuid.uuid4().hex[:8]
+    return f"{_clean_prefix(settings.MINIO_IMAGE_PREFIX)}/{object_id}"
 
 
 def upload_bytes(
@@ -135,10 +138,11 @@ def upload_bytes(
     extension: str,
     content_type: str = "application/octet-stream",
     filename: str | None = None,
+    compact_name: bool = False,
 ) -> StoredObject:
     with _upload_lock:
         ensure_bucket()
-        object_name = make_object_name(prefix, extension, filename=filename)
+        object_name = make_object_name(prefix, extension, filename=filename, compact_name=compact_name)
         _client.put_object(
             bucket_name=settings.MINIO_BUCKET,
             object_name=object_name,
@@ -170,6 +174,7 @@ def upload_image_bytes(
     content_type: str,
     folder: str | None = None,
     filename: str | None = None,
+    compact_name: bool = False,
 ) -> str:
     return upload_bytes(
         content=content,
@@ -177,6 +182,7 @@ def upload_image_bytes(
         extension=extension,
         content_type=content_type,
         filename=filename,
+        compact_name=compact_name,
     ).url
 
 
