@@ -18,7 +18,7 @@ from markdown_it import MarkdownIt
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from app.core.security import get_current_user, require_permission
+from app.core.security import get_current_user, require_admin, require_permission
 from app.core.minio_storage import download_object_bytes, object_name_from_public_url
 from app.models.base import async_session
 from app.models.knowledge import Document, DocumentChunk, KnowledgeBase, KnowledgeFaq
