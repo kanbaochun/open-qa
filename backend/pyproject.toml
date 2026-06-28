@@ -29,6 +29,7 @@ dependencies = [
     "litellm>=1.89.0",
     "markitdown-ocr>=0.1.0",
     "openpyxl>=3.1.5",
+    "easyofd>=20260427",
 ]
 
 [project.optional-dependencies]

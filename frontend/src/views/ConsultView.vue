@@ -43,16 +43,24 @@
           <el-icon :class="{ rotate: historyOpen }"><ArrowDown /></el-icon>
         </button>
         <div v-if="historyOpen" class="history-list">
-          <button
+          <div
             v-for="item in conversations"
             :key="item.id"
             class="history-item"
-            type="button"
             :class="{ active: item.id === activeConversationId }"
-            @click="selectConversation(item.id)"
           >
-            {{ item.title }}
-          </button>
+            <button class="history-item-title" type="button" @click="selectConversation(item.id)">
+              {{ item.title }}
+            </button>
+            <button
+              class="history-delete"
+              type="button"
+              title="删除对话"
+              @click.stop="deleteConversation(item.id)"
+            >
+              <el-icon><Delete /></el-icon>
+            </button>
+          </div>
           <div v-if="!conversations.length" class="history-empty">暂无历史对话</div>
         </div>
       </section>
@@ -258,11 +266,12 @@ import {
   ChatDotRound,
   Clock,
   CopyDocument,
+  Delete,
   Fold,
   Promotion,
   Search,
 } from "@element-plus/icons-vue";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { streamPublicChat, type ChatHistoryMessage } from "@/api/chat";
 import {
   defaultConsultPageConfig,
@@ -542,6 +551,39 @@ function selectConversation(id: number) {
   stopRequested.value = false;
   openedSourceMessages.value = new Set();
   shouldStickToBottom.value = false;
+}
+
+async function deleteConversation(id: number) {
+  const target = conversations.value.find((item) => item.id === id);
+  if (!target) return;
+
+  try {
+    await ElMessageBox.confirm(`确定删除“${target.title || "未命名对话"}”吗？`, "删除历史对话", {
+      type: "warning",
+      confirmButtonText: "删除",
+      cancelButtonText: "取消",
+    });
+  } catch {
+    return;
+  }
+
+  const deletingActive = activeConversationId.value === id;
+  conversations.value = conversations.value.filter((item) => item.id !== id);
+  saveConversations();
+
+  if (!deletingActive) {
+    ElMessage.success("已删除历史对话");
+    return;
+  }
+
+  activeAbortController.value?.abort();
+  const nextConversation = conversations.value[0];
+  if (nextConversation) {
+    selectConversation(nextConversation.id);
+  } else {
+    startNewConversation();
+  }
+  ElMessage.success("已删除历史对话");
 }
 
 function rotateQuestions() {
@@ -839,10 +881,25 @@ function parseSourceLinks(content: string): SourceLink[] {
     const items = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.results) ? parsed.results : [];
     return items
       .map((item: Record<string, unknown>) => {
-        const url = typeof item.sourceUrl === "string" ? item.sourceUrl : "";
+        const documentId = item.document_id ?? item.fileId;
+        const explicitUrl =
+          typeof item.sourceUrl === "string"
+            ? item.sourceUrl
+            : typeof item.source_url === "string"
+              ? item.source_url
+              : "";
+        const url = explicitUrl || (documentId !== undefined && documentId !== null
+          ? `/api/knowledge/public/documents/${String(documentId)}/original`
+          : "");
         if (!url) return null;
+        const fileName =
+          typeof item.fileName === "string"
+            ? item.fileName
+            : typeof item.filename === "string"
+              ? item.filename
+              : "知识库原文";
         return {
-          title: typeof item.fileName === "string" ? item.fileName : "知识库原文",
+          title: fileName,
           url,
         };
       })
@@ -861,6 +918,37 @@ function mergeSources(current: SourceLink[], incoming: SourceLink[]): SourceLink
     next.push(item);
   }
   return next.slice(0, 5);
+}
+
+function copyTextWithFallback(text: string): Promise<void> {
+  if (navigator.clipboard && window.isSecureContext) {
+    return navigator.clipboard.writeText(text);
+  }
+
+  return new Promise((resolve, reject) => {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "true");
+    textarea.style.position = "fixed";
+    textarea.style.top = "-9999px";
+    textarea.style.left = "-9999px";
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+
+    try {
+      const copied = document.execCommand("copy");
+      document.body.removeChild(textarea);
+      if (copied) {
+        resolve();
+      } else {
+        reject(new Error("copy command failed"));
+      }
+    } catch (err) {
+      document.body.removeChild(textarea);
+      reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  });
 }
 
 async function submitFeedback(message: ConsultMessage, feedbackType: QualityFeedbackType) {
@@ -888,7 +976,7 @@ async function submitFeedback(message: ConsultMessage, feedbackType: QualityFeed
 
 async function copyAnswer(message: ConsultMessage) {
   try {
-    await navigator.clipboard.writeText(message.content || "");
+    await copyTextWithFallback(message.content || "");
     ElMessage.success("已复制答案");
   } catch {
     ElMessage.error("复制失败");

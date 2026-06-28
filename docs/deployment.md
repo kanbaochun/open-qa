@@ -157,8 +157,9 @@ DOCUMENT_PARSE_MARKITDOWN_ENABLE_THINKING=false
 - `EMBEDDING_DIM`：向量维度，必须与数据库 `Vector(...)` 维度一致，当前默认 1024。
 - `MINIO_ENDPOINT`：后端访问 MinIO 的内网地址，不要带 `http://`。
 - `MINIO_PUBLIC_BASE_URL`：前端或 Markdown 图片最终访问 MinIO 的地址，需要浏览器可访问。
-- `DOCUMENT_PARSE_ENGINE=markitdown`：默认用 MarkItDown 解析；如果要切回 MineU，改成 `mineu` 并配置 `DOCUMENT_PARSE_URL`。
-- PDF 内嵌图片 OCR 如果必须保留，建议 PDF 继续走 MineU 或额外增加 PDF 页面视觉 OCR 链路。
+- `DOCUMENT_PARSE_ENGINE=markitdown`：文档解析固定使用 MarkItDown；生产环境不依赖 MineU。
+- `.ofd` 文件会先通过 `easyofd` 转成 PDF，再进入 MarkItDown 的 PDF 解析、切片和入库流程。
+- PDF 内嵌图片 OCR 如果必须保留，需要额外增加 PDF 页面渲染 + 多模态 OCR 的补充链路。
 
 ### 3.2 安装依赖
 
@@ -443,5 +444,5 @@ proxy_send_timeout 3600s;
 
 MarkItDown 的 PDF converter 主要抽文本和表格，不会自动把 PDF 内嵌图片逐页送给多模态模型。若流程图/截图文字必须保留：
 
-- PDF 解析切回 MineU：`DOCUMENT_PARSE_ENGINE=mineu`
-- 或增加 PDF 页面渲染 + 多模态 OCR 的补充链路。
+- 增加 PDF 页面渲染 + 多模态 OCR 的补充链路。
+- 或在文档源侧提供可抽取文本的 PDF/Word/Markdown 版本。

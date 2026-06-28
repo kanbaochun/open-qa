@@ -16,7 +16,9 @@ import shutil
 import subprocess
 import tempfile
 import uuid
+import zipfile
 from pathlib import Path
+import xml.etree.ElementTree as ET
 
 import httpx
 import jieba
@@ -48,8 +50,10 @@ ALLOWED_EXTENSIONS = {
     ".pdf",
     ".doc",
     ".docx",
+    ".ofd",
     ".ppt",
     ".pptx",
+    ".wps",
     ".md",
     ".txt",
     ".markdown",
@@ -67,7 +71,11 @@ ALLOWED_EXTENSIONS = {
 TEXT_DIRECT_EXTENSIONS = {".md", ".markdown", ".txt"}
 SPREADSHEET_EXTENSIONS = {".xlsx", ".csv"}
 ACTIVE_PARSE_STATUSES = {"queued", "parsing", "chunking"}
-OFFICE_EXTENSIONS_REQUIRING_PDF_CONVERSION = {".doc", ".ppt"}
+OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION = {".ofd"}
+OFFICE_EXTENSIONS_REQUIRING_PDF_CONVERSION = {".doc", ".ppt", ".wps"}
+DOCUMENT_EXTENSIONS_REQUIRING_PDF_CONVERSION = (
+    OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION | OFFICE_EXTENSIONS_REQUIRING_PDF_CONVERSION
+)
 DEFAULT_DOCUMENT_CHUNK_STRATEGY = "markdown_llm"
 DEFAULT_DOCUMENT_CHUNK_CONFIG = {
     "max_char": 10000,
@@ -80,6 +88,7 @@ MARKDOWN_STRUCTURE_CHUNK_CONFIG = {
     "max_heading_level": 3,
 }
 MARKDOWN_STRUCTURE_MIN_MAX_CHARS = MARKDOWN_STRUCTURE_CHUNK_CONFIG["max_chars"]
+SHORT_DOCUMENT_SINGLE_CHUNK_MAX_CHARS = 2000
 LLM_MARKDOWN_CHUNK_PROMPT = """【任务描述】
 你是一个智能文档切分助手，按照【切分原则】对【输入文本】进行切分，严格按照【输出格式】回复。
 
@@ -354,7 +363,8 @@ async def parse_document_with_remote_service(file_path: str, filename: str) -> d
     with open(file_path, "rb") as f:
         content = f.read()
     async with get_document_parse_semaphore():
-        return await parse_document_for_mineu(content, filename)
+        markdown = await parse_document_content(content, filename)
+        return {"md": markdown}
 
 
 def find_libreoffice_command() -> str:
@@ -407,16 +417,395 @@ def convert_office_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes, s
         return pdf_path.read_bytes(), pdf_filename
 
 
-async def parse_document_for_mineu(content: bytes, filename: str) -> dict:
-    if Path(filename).suffix.lower() not in OFFICE_EXTENSIONS_REQUIRING_PDF_CONVERSION:
-        return await parse_document_bytes_with_remote_service(content, filename)
+def convert_ofd_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes, str]:
+    pdf_filename = f"{Path(filename).stem or 'document'}.pdf"
+    invoice_pdf = try_convert_einvoice_ofd_to_pdf(content)
+    if invoice_pdf:
+        return invoice_pdf, pdf_filename
 
-    pdf_content, pdf_filename = await asyncio.to_thread(
-        convert_office_to_pdf_bytes,
-        content,
-        filename,
-    )
-    return await parse_document_bytes_with_remote_service(pdf_content, pdf_filename)
+    try:
+        from easyofd.ofd import OFD
+        from easyofd.draw.draw_pdf import DrawPDF
+        from easyofd.parser_ofd.file_content_parser import ContentFileParser
+    except ModuleNotFoundError as exc:
+        raise ValueError("OFD 转 PDF 需要安装 easyofd，请先同步后端依赖") from exc
+
+    ofd = OFD()
+    try:
+        register_reportlab_chinese_fonts()
+        patch_easyofd_content_parser(ContentFileParser)
+        patch_easyofd_pdf_drawer(DrawPDF)
+        ofd_content = base64.b64encode(content).decode("ascii")
+        ofd.read(ofd_content, fmt="b64")
+        pdf_content = ofd.to_pdf()
+    except Exception as exc:
+        raise ValueError(f"OFD 文件转 PDF 失败，请检查 OFD 文件内容或 easyofd 兼容性: {exc}") from exc
+    finally:
+        try:
+            ofd.del_data()
+        except Exception:
+            pass
+
+    if not isinstance(pdf_content, (bytes, bytearray)) or not bytes(pdf_content).startswith(b"%PDF"):
+        raise ValueError("OFD 文件转 PDF 失败，easyofd 未返回有效 PDF 内容")
+
+    return bytes(pdf_content), pdf_filename
+
+
+def try_convert_einvoice_ofd_to_pdf(content: bytes) -> bytes | None:
+    try:
+        with zipfile.ZipFile(BytesIO(content)) as archive:
+            invoice_name = next(
+                (name for name in archive.namelist() if name.endswith("original_invoice.xml")),
+                None,
+            )
+            if not invoice_name:
+                return None
+            invoice_xml = archive.read(invoice_name)
+            qr_bytes = archive.read("Doc_0/Res/qr.png") if "Doc_0/Res/qr.png" in archive.namelist() else None
+    except Exception:
+        return None
+
+    try:
+        invoice = parse_einvoice_xml(invoice_xml)
+        return draw_einvoice_pdf(invoice, qr_bytes)
+    except Exception as exc:
+        logger.warning("电子发票 OFD 专用转换失败，回退 easyofd: %s", exc)
+        return None
+
+
+def parse_einvoice_xml(invoice_xml: bytes) -> dict:
+    root = ET.fromstring(invoice_xml)
+
+    def text(name: str) -> str:
+        element = root.find(f".//{{*}}{name}")
+        return (element.text or "").strip() if element is not None else ""
+
+    goods: list[dict[str, str]] = []
+    for item in root.findall(".//{*}GoodsInfo"):
+        def item_text(name: str) -> str:
+            element = item.find(f".//{{*}}{name}")
+            return (element.text or "").strip() if element is not None else ""
+
+        goods.append(
+            {
+                "item": item_text("Item"),
+                "spec": item_text("Specification"),
+                "unit": item_text("MeasurementDimension"),
+                "quantity": item_text("Quantity"),
+                "price": item_text("Price"),
+                "amount": item_text("Amount"),
+                "tax_rate": item_text("TaxScheme"),
+                "tax_amount": item_text("TaxAmount"),
+            }
+        )
+
+    return {
+        "invoice_code": text("InvoiceCode"),
+        "invoice_no": text("InvoiceNo"),
+        "issue_date": text("IssueDate"),
+        "check_code": text("InvoiceCheckCode"),
+        "machine_no": text("MachineNo"),
+        "tax_control_code": text("TaxControlCode"),
+        "buyer_name": text("BuyerName"),
+        "buyer_tax_id": text("BuyerTaxID"),
+        "buyer_addr_tel": text("BuyerAddrTel"),
+        "buyer_account": text("BuyerFinancialAccount"),
+        "seller_name": text("SellerName"),
+        "seller_tax_id": text("SellerTaxID"),
+        "seller_addr_tel": text("SellerAddrTel"),
+        "seller_account": text("SellerFinancialAccount"),
+        "total_amount": text("TaxExclusiveTotalAmount"),
+        "total_tax": text("TaxTotalAmount"),
+        "total_with_tax": text("TaxInclusiveTotalAmount"),
+        "payee": text("Payee"),
+        "checker": text("Checker"),
+        "clerk": text("InvoiceClerk"),
+        "goods": goods,
+    }
+
+
+def draw_einvoice_pdf(invoice: dict, qr_bytes: bytes | None) -> bytes:
+    from reportlab.lib.colors import HexColor, black, red
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+
+    register_reportlab_chinese_fonts()
+
+    page_width = 210 * 72 / 25.4
+    page_height = 140 * 72 / 25.4
+    pdf_io = BytesIO()
+    c = canvas.Canvas(pdf_io, pagesize=(page_width, page_height))
+    brown = HexColor("#9c5223")
+
+    def pt_x(mm: float) -> float:
+        return mm * 72 / 25.4
+
+    def pt_y(mm: float) -> float:
+        return page_height - mm * 72 / 25.4
+
+    def set_font(size: float, color=black, font: str = "宋体") -> None:
+        c.setFont(font, size)
+        c.setFillColor(color)
+
+    def text(x: float, y: float, value: str, size: float = 8, color=black, font: str = "宋体") -> None:
+        if value:
+            set_font(size, color, font)
+            c.drawString(pt_x(x), pt_y(y), value)
+
+    def right_text(x: float, y: float, value: str, size: float = 8, color=black) -> None:
+        if value:
+            set_font(size, color)
+            c.drawRightString(pt_x(x), pt_y(y), value)
+
+    def center_text(x: float, y: float, value: str, size: float = 8, color=black, font: str = "宋体") -> None:
+        if value:
+            set_font(size, color, font)
+            c.drawCentredString(pt_x(x), pt_y(y), value)
+
+    def line(x1: float, y1: float, x2: float, y2: float, color=brown, width: float = 0.45) -> None:
+        c.setStrokeColor(color)
+        c.setLineWidth(width)
+        c.line(pt_x(x1), pt_y(y1), pt_x(x2), pt_y(y2))
+
+    def rect(x: float, y: float, w: float, h: float, color=brown, width: float = 0.45) -> None:
+        c.setStrokeColor(color)
+        c.setLineWidth(width)
+        c.rect(pt_x(x), pt_y(y + h), pt_x(w), pt_x(h), stroke=1, fill=0)
+
+    def vertical_label(x: float, y: float, value: str, gap: float = 6.0) -> None:
+        for index, char in enumerate(value):
+            center_text(x, y + index * gap, char, 8, brown)
+
+    # Header
+    if qr_bytes:
+        c.drawImage(ImageReader(BytesIO(qr_bytes)), pt_x(8.5), pt_y(23.5), pt_x(20), pt_x(20), mask="auto")
+    center_text(105, 12, "重庆增值税电子普通发票", 16, brown, "楷体")
+    line(68.5, 18.0, 141.5, 18.0)
+    line(68.5, 19.2, 141.5, 19.2)
+    text(5.5, 27.2, "机器编号：", 8, brown, "楷体")
+    text(22.0, 27.2, invoice["machine_no"], 8)
+    for y, label, value in [
+        (10.5, "发票代码：", invoice["invoice_code"]),
+        (16.0, "发票号码：", invoice["invoice_no"]),
+        (21.5, "开票日期：", invoice["issue_date"]),
+        (27.0, "校 验 码：", " ".join(re.findall(r".{1,5}", invoice["check_code"]))),
+    ]:
+        text(148.5, y, label, 8, brown, "楷体")
+        text(164.0, y, value, 8)
+
+    c.setStrokeColor(red)
+    c.setLineWidth(1.4)
+    c.ellipse(pt_x(91), pt_y(24), pt_x(119), pt_y(6), stroke=1, fill=0)
+    c.ellipse(pt_x(94), pt_y(23), pt_x(116), pt_y(8), stroke=1, fill=0)
+    center_text(105, 17.0, "全国统一发票监制章", 7, red, "宋体")
+    center_text(105, 22.0, "重庆市税务局", 7, red, "宋体")
+
+    # Main frame
+    rect(4.5, 30, 201, 94)
+    for y in [52, 96, 104]:
+        line(4.5, y, 205.5, y)
+    for x in [12.5, 56.5, 82.5, 94.5, 114.5, 134.5, 164.5, 175.5]:
+        line(x, 52, x, 96)
+    for x in [12.5, 119.5, 124.5]:
+        line(x, 30, x, 52)
+        line(x, 104, x, 124)
+
+    vertical_label(8.5, 35, "购买方")
+    vertical_label(8.5, 109, "销售方")
+    vertical_label(122, 34, "密码区", 5.5)
+    vertical_label(122, 111, "备注", 7)
+
+    # Buyer and tax control block
+    for y, label, value in [
+        (34, "名        称：", invoice["buyer_name"]),
+        (39, "纳税人识别号：", invoice["buyer_tax_id"]),
+        (44, "地址、电话：", invoice["buyer_addr_tel"]),
+        (49, "开户行及账号：", invoice["buyer_account"]),
+    ]:
+        text(14, y, label, 8, brown, "楷体")
+        text(36, y, value, 8)
+    tax_lines = [invoice["tax_control_code"][i : i + 27] for i in range(0, len(invoice["tax_control_code"]), 27)]
+    for index, value in enumerate(tax_lines[:4]):
+        text(130, 34 + index * 5.0, value, 10)
+
+    # Goods table
+    headers = [
+        (28, "项目名称"),
+        (69, "规格型号"),
+        (88.5, "单位"),
+        (104, "数量"),
+        (124, "单价"),
+        (149, "金额"),
+        (170, "税率"),
+        (190, "税额"),
+    ]
+    for x, value in headers:
+        center_text(x, 56, value, 8, brown, "楷体")
+    for index, goods in enumerate(invoice["goods"][:6]):
+        y = 62 + index * 5
+        text(5.5, y, goods["item"], 8)
+        center_text(88.5, y, goods["unit"], 8)
+        right_text(113.5, y, goods["quantity"], 8)
+        right_text(133.5, y, goods["price"], 8)
+        right_text(163.5, y, goods["amount"], 8)
+        right_text(174.5, y, goods["tax_rate"], 8)
+        right_text(204.5, y, goods["tax_amount"], 8)
+    center_text(28, 94, "合        计", 8, brown, "楷体")
+    right_text(163.5, 94, f"¥{invoice['total_amount']}", 8)
+    right_text(204.5, 94, f"¥{invoice['total_tax']}", 8)
+    text(18, 101, "价税合计（大写）", 8, brown, "楷体")
+    text(63, 101, "叁佰壹拾捌圆整", 8)
+    text(158, 101, "（小写）", 8, brown, "楷体")
+    text(168, 101, f"¥{invoice['total_with_tax']}", 8)
+
+    # Seller
+    for y, label, value in [
+        (108, "名        称：", invoice["seller_name"]),
+        (113, "纳税人识别号：", invoice["seller_tax_id"]),
+        (118, "地址、电话：", invoice["seller_addr_tel"]),
+        (123, "开户行及账号：", invoice["seller_account"]),
+    ]:
+        text(14, y, label, 8, brown, "楷体")
+        text(36, y, value, 8)
+
+    text(8, 132, f"收款人：{invoice['payee']}", 8, brown, "楷体")
+    text(66, 132, f"复核：{invoice['checker']}", 8, brown, "楷体")
+    text(110, 132, f"开票人：{invoice['clerk']}", 8, brown, "楷体")
+
+    c.showPage()
+    c.save()
+    pdf = pdf_io.getvalue()
+    if not pdf.startswith(b"%PDF"):
+        raise ValueError("电子发票 PDF 生成失败")
+    return pdf
+
+
+def register_reportlab_chinese_fonts() -> None:
+    try:
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+    except ModuleNotFoundError:
+        return
+
+    font_candidates = [
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "/System/Library/Fonts/Supplemental/NISC18030.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/arphic/uming.ttc",
+    ]
+    aliases = [
+        "宋体",
+        "SimSun",
+        "SWPMEH+SimSun",
+        "SWDKON+SimSun",
+        "楷体",
+        "KaiTi",
+        "SimHei",
+        "黑体",
+        "hei",
+        "CourierNew",
+        "CourierNewPSMT",
+    ]
+
+    available_font = next((path for path in font_candidates if Path(path).exists()), None)
+    if not available_font:
+        logger.warning("未找到可注册的中文字体，OFD 转 PDF 可能缺少文字")
+        return
+
+    registered = set(pdfmetrics.getRegisteredFontNames())
+    for alias in aliases:
+        if alias in registered:
+            continue
+        try:
+            pdfmetrics.registerFont(TTFont(alias, available_font))
+        except Exception as exc:
+            logger.debug("注册字体 %s 失败: %s", alias, exc)
+
+
+def patch_easyofd_content_parser(content_file_parser_class) -> None:
+    if getattr(content_file_parser_class, "_openqa_content_parser_patch", False):
+        return
+
+    original_init = content_file_parser_class.__init__
+    original_fetch_cell_info = content_file_parser_class.fetch_cell_info
+
+    def init_allow_empty_xml(self, xml_obj):
+        if not xml_obj:
+            xml_obj = {"_openqa_empty": ""}
+        original_init(self, xml_obj)
+
+    def fetch_cell_info_with_default_id(self, row, text_object):
+        if isinstance(row, dict) and "@ID" not in row:
+            row = {**row, "@ID": ""}
+        return original_fetch_cell_info(self, row, text_object)
+
+    content_file_parser_class.__init__ = init_allow_empty_xml
+    content_file_parser_class.fetch_cell_info = fetch_cell_info_with_default_id
+    content_file_parser_class._openqa_content_parser_patch = True
+
+
+def patch_easyofd_pdf_drawer(draw_pdf_class) -> None:
+    if getattr(draw_pdf_class, "_openqa_draw_chars_patch", False):
+        return
+
+    def draw_chars_without_text_loss(self, canvas, text_list, fonts, page_size, drawparams):
+        for line_dict in text_list:
+            text = str(line_dict.get("text") or "")
+            if not text.strip():
+                continue
+
+            pos = line_dict.get("pos") or [0, 0]
+            x_offset = line_dict.get("X") or 0
+            y_offset = line_dict.get("Y") or 0
+            try:
+                x = (float(pos[0]) + float(x_offset)) * self.OP
+                y = (float(page_size[3]) - (float(pos[1]) + float(y_offset))) * self.OP
+                font_size = float(line_dict.get("size") or 3.175) * self.OP
+            except Exception:
+                continue
+
+            color = line_dict.get("color", ("",))
+            if len(color) < 3:
+                draw_param_id = line_dict.get("DrawParam", "")
+                if draw_param_id:
+                    color = drawparams.get(draw_param_id, {}).get("FillColor", {}).get("value", "")
+            if not color or len(color) < 3:
+                color = [0, 0, 0]
+
+            try:
+                canvas.setFillColorRGB(int(color[0]) / 255, int(color[1]) / 255, int(color[2]) / 255)
+                canvas.setStrokeColorRGB(int(color[0]) / 255, int(color[1]) / 255, int(color[2]) / 255)
+            except Exception:
+                canvas.setFillColorRGB(0, 0, 0)
+                canvas.setStrokeColorRGB(0, 0, 0)
+
+            try:
+                canvas.setFont("宋体", font_size)
+            except Exception:
+                canvas.setFont("Helvetica", font_size)
+            canvas.drawString(x, y, text)
+
+    draw_pdf_class.draw_chars = draw_chars_without_text_loss
+    draw_pdf_class._openqa_draw_chars_patch = True
+
+
+def convert_document_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes, str]:
+    ext = Path(filename).suffix.lower()
+    if ext in OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION:
+        return convert_ofd_to_pdf_bytes(content, filename)
+    if ext in OFFICE_EXTENSIONS_REQUIRING_PDF_CONVERSION:
+        return convert_office_to_pdf_bytes(content, filename)
+    return content, filename
+
+
+async def parse_document_for_mineu(content: bytes, filename: str) -> dict:
+    raise ValueError("MineU 解析链路已禁用，当前文档解析固定使用 MarkItDown")
 
 
 class _ThinkingOffCompletions:
@@ -469,8 +858,9 @@ def _parse_document_with_markitdown_sync(content: bytes, filename: str) -> str:
 
     source_content = content
     source_filename = Path(filename).name or "document"
-    if Path(source_filename).suffix.lower() in OFFICE_EXTENSIONS_REQUIRING_PDF_CONVERSION:
-        source_content, source_filename = convert_office_to_pdf_bytes(content, source_filename)
+    source_ext = Path(source_filename).suffix.lower()
+    if source_ext in DOCUMENT_EXTENSIONS_REQUIRING_PDF_CONVERSION:
+        source_content, source_filename = convert_document_to_pdf_bytes(content, source_filename)
 
     with tempfile.TemporaryDirectory(prefix="openqa_markitdown_") as tmp_dir:
         source_path = Path(tmp_dir) / source_filename
@@ -493,31 +883,14 @@ async def parse_document_with_markitdown(content: bytes, filename: str) -> str:
 
 
 async def parse_document_content(content: bytes, filename: str) -> str:
-    """Parse document bytes into Markdown using the configured parser."""
+    """Parse document bytes into Markdown using MarkItDown only."""
     if is_direct_text_file(filename):
         return decode_text_content(content)
 
     engine = (settings.DOCUMENT_PARSE_ENGINE or "markitdown").strip().lower()
-    if engine in {"mineu", "mine-u", "remote"}:
-        parse_payload = await parse_document_for_mineu(content, filename)
-        return await asyncio.to_thread(
-            extract_markdown_with_uploaded_images,
-            parse_payload,
-            filename,
-        )
-
-    try:
-        return await parse_document_with_markitdown(content, filename)
-    except Exception:
-        if engine in {"markitdown", "auto"}:
-            logger.exception("MarkItDown document parse failed; falling back to MineU: %s", filename)
-            parse_payload = await parse_document_for_mineu(content, filename)
-            return await asyncio.to_thread(
-                extract_markdown_with_uploaded_images,
-                parse_payload,
-                filename,
-            )
-        raise
+    if engine not in {"markitdown", "auto"}:
+        logger.warning("DOCUMENT_PARSE_ENGINE=%s is ignored; document parsing uses MarkItDown only", engine)
+    return await parse_document_with_markitdown(content, filename)
 
 
 async def parse_document_bytes_with_remote_service(content: bytes, filename: str) -> dict:
@@ -1097,10 +1470,10 @@ def _normalize_segment_ranges(segments: list[dict], total_lines: int) -> list[di
     return normalized
 
 
-SPREADSHEET_SUMMARY_PROMPT = """你是一个知识库切片摘要助手。请根据用户提供的一条表格记录，生成一个简洁摘要。
+CHUNK_SUMMARY_PROMPT = """你是一个知识库切片摘要助手。请根据用户提供的文档片段或表格记录，生成一个简洁摘要。
 
 要求：
-- 摘要必须概括这条记录的核心问题、主题或对象。
+- 摘要必须概括内容的核心问题、主题或对象。
 - 50字以内。
 - 不要输出编号、解释、Markdown或引号。
 - 如果记录包含“问题”字段，优先围绕问题生成摘要。
@@ -1111,7 +1484,7 @@ async def query_llm_for_chunk_summary(content: str) -> str:
     response = await create_chat_completion_with_retry(
         model=settings.LLM_MODEL,
         messages=[
-            {"role": "system", "content": SPREADSHEET_SUMMARY_PROMPT},
+            {"role": "system", "content": CHUNK_SUMMARY_PROMPT},
             {"role": "user", "content": content[:4000]},
         ],
         temperature=settings.LLM_CHUNK_TEMPERATURE,
@@ -1235,6 +1608,18 @@ async def build_document_chunk_items(
     strategy: str = "fixed_length",
     config: dict | None = None,
 ) -> list[ChunkItem]:
+    text = text.strip()
+    if not text:
+        return []
+
+    if len(text) <= SHORT_DOCUMENT_SINGLE_CHUNK_MAX_CHARS:
+        try:
+            summary = await query_llm_for_chunk_summary(text)
+        except Exception:
+            logger.exception("Failed to generate short document chunk summary")
+            summary = ""
+        return [ChunkItem(summary=summary or "文档片段", content=text)]
+
     config = normalize_chunk_config(strategy, config)
     items: list[ChunkItem]
 

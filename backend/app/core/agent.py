@@ -118,12 +118,21 @@ def create_agent(
     def to_tool_results(items: list[dict]) -> list[dict]:
         return [
             {
+                "fileId": str(item["document_id"]),
+                "fileName": item["filename"],
+                "chunkId": str(item["chunk_index"]),
+                "sourceType": item.get("source_type") or "document",
+                "sourceUrl": item.get("source_url") or f"/api/knowledge/public/documents/{item['document_id']}/original",
+                "confidence": item.get("score"),
+                "knowledgeBaseId": item.get("knowledge_base_id"),
+                "chunk": item.get("search_chunk") or item["chunk_content"],
                 "document_id": item["document_id"],
                 "chunk_index": item["chunk_index"],
                 "total_chunks": item["total_chunks"],
                 "filename": item["filename"],
                 "summary": item["summary"],
                 "chunk_content": item["chunk_content"],
+                "search_chunk": item.get("search_chunk") or "",
             }
             for item in items
         ]

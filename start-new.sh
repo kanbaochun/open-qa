@@ -105,6 +105,17 @@ MINIO_SECURE: bool = False
 MINIO_PUBLIC_BASE_URL: str = "http://你的机器IP:9000"
 
 
+# 镜像打包要注意保留双平台镜像
+docker pull --platform linux/amd64 镜像名:tag
+docker tag 镜像名:tag 镜像名:tag-amd64
+docker save 镜像名:tag-amd64 -o image-amd64.tar
+
+docker pull --platform linux/arm64 镜像名:tag
+docker tag 镜像名:tag 镜像名:tag-arm64
+docker save 镜像名:tag-arm64 -o image-arm64.tar
+
+
+
 
 
 

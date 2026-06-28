@@ -271,15 +271,31 @@ textarea {
 }
 
 .history-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   min-height: 32px;
-  padding: 6px 10px;
+  padding: 3px 4px 3px 10px;
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: #626b7a;
   font-size: 13px;
   line-height: 20px;
+}
+
+.history-item-title {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 0;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -287,6 +303,31 @@ textarea {
 .history-item:hover {
   background: #eef2ff;
   color: #3346d3;
+}
+
+.history-delete {
+  display: grid;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #a8b0bf;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.history-item:hover .history-delete,
+.history-item.active .history-delete {
+  opacity: 1;
+}
+
+.history-delete:hover {
+  background: #fee2e2;
+  color: #dc2626;
 }
 
 .history-empty {

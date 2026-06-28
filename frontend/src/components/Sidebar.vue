@@ -23,16 +23,6 @@
       <el-button class="collapse-btn" :icon="Fold" text size="small" @click="appStore.toggleSidebar" />
     </div>
 
-    <!-- New Chat Button -->
-    <div class="new-chat-section">
-      <el-button class="new-chat-btn" @click="handleNewChat">
-        <el-icon><ChatDotRound /></el-icon>
-        <span>新对话</span>
-      </el-button>
-    </div>
-
-    <div class="sidebar-divider" />
-
     <div class="history-section">
       <div class="section-header">
         <span class="section-title">会话记录</span>
@@ -188,47 +178,13 @@
       </el-tooltip>
     </div>
 
-    <el-dialog
-      v-model="newChatDialogVisible"
-      title="新建对话"
-      width="360px"
-      align-center
-    >
-      <el-form label-position="top">
-        <el-form-item label="测试机器人">
-          <el-select
-            v-model="newChatRobotId"
-            clearable
-            filterable
-            placeholder="请选择一个机器人"
-            :loading="robotsLoading"
-            style="width: 100%"
-          >
-            <el-option
-              v-for="robot in enabledRobots"
-              :key="robot.id"
-              :label="robot.name || robot.brand.name"
-              :value="robot.id"
-            />
-          </el-select>
-          <div v-if="!robotsLoading && enabledRobots.length === 0" class="dialog-empty">
-            暂无启用机器人，请先在机器人管理中启用。
-          </div>
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="newChatDialogVisible = false">取消</el-button>
-        <el-button type="primary" :disabled="!newChatRobotId" @click="confirmNewChat">创建</el-button>
-      </template>
-    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, onMounted } from "vue";
+import { onMounted } from "vue";
 import { useRouter, useRoute } from "vue-router";
 import {
-  ChatDotRound,
   ChatLineSquare,
   CircleCheck,
   CollectionTag,
@@ -247,7 +203,6 @@ import {
 import { useAppStore } from "@/stores/app";
 import { useChatStore } from "@/stores/chat";
 import { useAuthStore } from "@/stores/auth";
-import { getRobotConfigCollection, type ConsultPageConfig } from "@/api/consultPage";
 import { ElMessageBox } from "element-plus";
 
 const router = useRouter();
@@ -255,29 +210,11 @@ const route = useRoute();
 const appStore = useAppStore();
 const chatStore = useChatStore();
 const authStore = useAuthStore();
-const newChatDialogVisible = ref(false);
-const newChatRobotId = ref("");
-const robots = ref<ConsultPageConfig[]>([]);
-const robotsLoading = ref(false);
 const showAdvancedAdminNav = false;
-const enabledRobots = computed(() => robots.value.filter((robot) => robot.enabled));
 
 onMounted(() => {
   chatStore.loadConversations();
-  loadRobots();
 });
-
-async function loadRobots() {
-  robotsLoading.value = true;
-  try {
-    const collection = await getRobotConfigCollection();
-    robots.value = Array.isArray(collection.robots) ? collection.robots : [];
-  } catch {
-    robots.value = [];
-  } finally {
-    robotsLoading.value = false;
-  }
-}
 
 function formatConvTime(dateStr: string) {
   if (!dateStr) return "";
@@ -296,25 +233,6 @@ function formatConvTime(dateStr: string) {
     month: "short",
     day: "numeric",
   });
-}
-
-function handleNewChat() {
-  appStore.setMode("chat");
-  newChatRobotId.value = "";
-  if (robots.value.length === 0) {
-    loadRobots();
-  }
-  newChatDialogVisible.value = true;
-}
-
-function confirmNewChat() {
-  const robot = enabledRobots.value.find((item) => item.id === newChatRobotId.value);
-  if (!robot) return;
-  chatStore.startNewConversation(robot);
-  newChatDialogVisible.value = false;
-  if (route.path !== "/chat") {
-    router.push("/chat");
-  }
 }
 
 function handleSkillsClick() {
