@@ -13,7 +13,7 @@ from sqlalchemy import select
 from starlette.responses import FileResponse
 
 from app.core.minio_storage import upload_image_bytes
-from app.core.security import require_admin
+from app.core.security import require_permission
 from app.models.base import async_session
 from app.models.consult_page import ConsultPageConfig
 from app.schemas.agent_prompt import DEFAULT_AGENT_PROMPTS
@@ -38,6 +38,8 @@ DEFAULT_ROBOT_CONFIG: dict[str, Any] = {
     "name": "智答精灵",
     "enabled": True,
     "knowledgeBaseIds": [],
+    "questionsEnabled": True,
+    "toolsEnabled": True,
     "brand": {
         "name": "智答精灵",
         "subtitle": "重庆智能服务专家",
@@ -64,15 +66,15 @@ DEFAULT_ROBOT_CONFIG: dict[str, Any] = {
         "采购人如何发起询价？",
     ],
     "tools": [
-        {"title": "账号获取", "icon": "账", "iconUrl": "", "prompt": "如何获取或找回采购平台账号？", "tone": "green"},
-        {"title": "忘记密码", "icon": "密", "iconUrl": "", "prompt": "忘记账号或密码怎么办？", "tone": "orange"},
-        {"title": "自助工具", "icon": "工", "iconUrl": "", "prompt": "请介绍可以自助办理的采购平台工具", "tone": "purple"},
-        {"title": "工单查询", "icon": "单", "iconUrl": "", "prompt": "如何查询我的工单处理进度？", "tone": "blue"},
-        {"title": "直播答疑", "icon": "播", "iconUrl": "", "prompt": "在哪里查看平台操作直播答疑？", "tone": "yellow"},
-        {"title": "意见反馈", "icon": "馈", "iconUrl": "", "prompt": "我想提交意见反馈，应该怎么做？", "tone": "green"},
-        {"title": "询价", "icon": "询", "iconUrl": "", "prompt": "采购人如何发起询价？", "tone": "orange"},
-        {"title": "协议供货", "icon": "协", "iconUrl": "", "prompt": "供应商如何参与协议供货？", "tone": "purple"},
-        {"title": "报错反馈", "icon": "错", "iconUrl": "", "prompt": "系统报错时如何反馈给平台？", "tone": "blue"},
+        {"title": "账号获取", "iconName": "account", "iconUrl": "", "actionType": "message", "prompt": "如何获取或找回采购平台账号？", "linkUrl": "", "tone": "green"},
+        {"title": "忘记密码", "iconName": "lock", "iconUrl": "", "actionType": "message", "prompt": "忘记账号或密码怎么办？", "linkUrl": "", "tone": "orange"},
+        {"title": "自助工具", "iconName": "tool", "iconUrl": "", "actionType": "message", "prompt": "请介绍可以自助办理的采购平台工具", "linkUrl": "", "tone": "purple"},
+        {"title": "工单查询", "iconName": "ticket", "iconUrl": "", "actionType": "message", "prompt": "如何查询我的工单处理进度？", "linkUrl": "", "tone": "blue"},
+        {"title": "直播答疑", "iconName": "play", "iconUrl": "", "actionType": "message", "prompt": "在哪里查看平台操作直播答疑？", "linkUrl": "", "tone": "yellow"},
+        {"title": "意见反馈", "iconName": "feedback", "iconUrl": "", "actionType": "message", "prompt": "我想提交意见反馈，应该怎么做？", "linkUrl": "", "tone": "green"},
+        {"title": "询价", "iconName": "search", "iconUrl": "", "actionType": "message", "prompt": "采购人如何发起询价？", "linkUrl": "", "tone": "orange"},
+        {"title": "协议供货", "iconName": "link", "iconUrl": "", "actionType": "message", "prompt": "供应商如何参与协议供货？", "linkUrl": "", "tone": "purple"},
+        {"title": "报错反馈", "iconName": "alert", "iconUrl": "", "actionType": "message", "prompt": "系统报错时如何反馈给平台？", "linkUrl": "", "tone": "blue"},
     ],
     "modes": [
         {"label": "平台操作咨询", "value": "platform", "placeholder": "请输入采购平台操作相关的问题，如：怎么上架商品？"},
@@ -98,6 +100,8 @@ class ConsultPageConfigPayload(BaseModel):
     name: str = ""
     enabled: bool = True
     knowledgeBaseIds: list[int] = Field(default_factory=list)
+    questionsEnabled: bool = True
+    toolsEnabled: bool = True
     brand: dict[str, Any] = Field(default_factory=dict)
     welcome: dict[str, Any] = Field(default_factory=dict)
     questions: list[str] = Field(default_factory=list)
@@ -187,6 +191,8 @@ def _clean_robot_config(payload: ConsultPageConfigPayload, fallback_id: str = ""
     config["id"] = str(config.get("id") or fallback_id).strip() or uuid4().hex[:12]
     config["name"] = str(config.get("name") or config.get("brand", {}).get("name") or "未命名机器人").strip()[:40]
     config["enabled"] = bool(config.get("enabled", True))
+    config["questionsEnabled"] = bool(config.get("questionsEnabled", True))
+    config["toolsEnabled"] = bool(config.get("toolsEnabled", True))
     knowledge_base_ids = []
     for item in config.get("knowledgeBaseIds", []):
         try:
@@ -203,13 +209,19 @@ def _clean_robot_config(payload: ConsultPageConfigPayload, fallback_id: str = ""
         title = str(item.get("title", "")).strip()
         if not title:
             continue
+        action_type = str(item.get("actionType", "message")).strip()
+        if action_type not in {"message", "link"}:
+            action_type = "message"
         prompt = str(item.get("prompt", "")).strip() or title
+        link_url = str(item.get("linkUrl", "")).strip()
         tools.append(
             {
                 "title": title,
-                "icon": str(item.get("icon", "")).strip()[:2] or title[:1],
+                "iconName": str(item.get("iconName", "account")).strip() or "account",
                 "iconUrl": str(item.get("iconUrl", "")).strip(),
+                "actionType": action_type,
                 "prompt": prompt,
+                "linkUrl": link_url,
                 "tone": str(item.get("tone", "blue")).strip() or "blue",
             }
         )
@@ -364,7 +376,7 @@ async def get_consult_page_config(robot_id: str | None = None):
 
 
 @router.get("/robots-config")
-async def get_robot_config_collection(user: dict = Depends(require_admin)):
+async def get_robot_config_collection(user: dict = Depends(require_permission("robot:config"))):
     try:
         db_config = await _load_db_config()
         if db_config:
@@ -380,7 +392,7 @@ async def get_robot_config_collection(user: dict = Depends(require_admin)):
 @router.put("/config")
 async def update_consult_page_config(
     payload: ConsultPageConfigPayload,
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("robot:config:update")),
 ):
     config = _clean_config(payload)
     try:
@@ -394,7 +406,7 @@ async def update_consult_page_config(
 @router.put("/robots-config")
 async def update_robot_config_collection(
     payload: RobotConfigCollectionPayload,
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("robot:config:update")),
 ):
     config = _clean_collection(payload)
     try:
@@ -408,7 +420,7 @@ async def update_robot_config_collection(
 @router.post("/assets")
 async def upload_consult_page_asset(
     file: UploadFile = File(...),
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("robot:asset:upload")),
 ):
     suffix = ALLOWED_IMAGE_TYPES.get(file.content_type or "")
     if not suffix:

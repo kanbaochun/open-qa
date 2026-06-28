@@ -1,4 +1,4 @@
-"""Simple signed-token authentication for the built-in demo accounts."""
+"""Signed-token authentication backed by the RBAC account tables."""
 
 from __future__ import annotations
 
@@ -7,20 +7,18 @@ import hashlib
 import hmac
 import json
 import time
-from typing import Literal
+from typing import Any, Callable
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select
 
-UserRole = Literal["admin", "public"]
+from app.models.account import SysUser
+from app.models.base import async_session
+from app.services.account_service import authenticate_db_user, build_auth_profile
 
 TOKEN_TTL_SECONDS = 60 * 60 * 24
 TOKEN_SECRET = "open-qa-local-auth-secret"
-
-USERS: dict[str, dict[str, str]] = {
-    "admin": {"password": "zcy123456", "role": "admin"},
-    "public": {"password": "public123456", "role": "public"},
-}
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -39,17 +37,17 @@ def _sign(payload: str) -> str:
     return _b64encode(digest.digest())
 
 
-def authenticate_user(username: str, password: str) -> dict[str, str] | None:
-    user = USERS.get(username)
-    if not user or not hmac.compare_digest(user["password"], password):
-        return None
-    return {"username": username, "role": user["role"]}
+async def authenticate_user(username: str, password: str):
+    async with async_session() as session:
+        return await authenticate_db_user(session, username, password)
 
 
-def create_access_token(user: dict[str, str]) -> str:
+def create_access_token(user: dict[str, Any]) -> str:
     payload = {
+        "sub": str(user["id"]),
         "username": user["username"],
         "role": user["role"],
+        "token_version": user["token_version"],
         "exp": int(time.time()) + TOKEN_TTL_SECONDS,
     }
     payload_text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
@@ -60,7 +58,7 @@ def create_access_token(user: dict[str, str]) -> str:
 async def get_current_user(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-) -> dict[str, str]:
+) -> dict[str, Any]:
     token = request.query_params.get("token")
     if credentials and credentials.scheme.lower() == "bearer":
         token = credentials.credentials
@@ -81,18 +79,57 @@ async def get_current_user(
     except (ValueError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=401, detail="登录已失效，请重新登录") from exc
 
-    username = payload.get("username")
-    role = payload.get("role")
     exp = payload.get("exp")
-    if username not in USERS or role != USERS[username]["role"] or not isinstance(exp, int):
-        raise HTTPException(status_code=401, detail="登录已失效，请重新登录")
-    if exp < int(time.time()):
+    user_id = payload.get("sub")
+    token_version = payload.get("token_version")
+    if not isinstance(exp, int) or exp < int(time.time()):
         raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
 
-    return {"username": username, "role": role}
+    try:
+        parsed_user_id = int(user_id)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=401, detail="登录已失效，请重新登录") from exc
+
+    async with async_session() as session:
+        result = await session.execute(select(SysUser).where(SysUser.id == parsed_user_id))
+        user = result.scalar_one_or_none()
+        if not user or not user.status or user.token_version != token_version:
+            raise HTTPException(status_code=401, detail="登录已失效，请重新登录")
+        profile = await build_auth_profile(session, user)
+        return {
+            "id": profile.id,
+            "username": profile.username,
+            "display_name": profile.display_name,
+            "role": profile.role,
+            "is_super_admin": profile.is_super_admin,
+            "password_changed": profile.password_changed,
+            "permissions": profile.permissions,
+            "menus": profile.menus,
+            "data_scope": profile.data_scope,
+        }
 
 
-async def require_admin(user: dict[str, str] = Depends(get_current_user)) -> dict[str, str]:
-    if user.get("role") != "admin":
+async def require_admin(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    if not user.get("is_super_admin"):
         raise HTTPException(status_code=403, detail="需要管理员权限")
     return user
+
+
+def require_permission(permission_code: str) -> Callable:
+    async def _dependency(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        permissions = user.get("permissions") or []
+        if user.get("is_super_admin") or "*" in permissions or permission_code in permissions:
+            return user
+        raise HTTPException(status_code=403, detail="没有操作权限")
+
+    return _dependency
+
+
+def require_any_permission(permission_codes: list[str]) -> Callable:
+    async def _dependency(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        permissions = set(user.get("permissions") or [])
+        if user.get("is_super_admin") or "*" in permissions or permissions.intersection(permission_codes):
+            return user
+        raise HTTPException(status_code=403, detail="没有操作权限")
+
+    return _dependency

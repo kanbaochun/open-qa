@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from app.core.security import require_admin
+from app.core.security import require_permission
 from app.services.sensitive_word_service import (
     delete_sensitive_word_set,
     list_sensitive_word_sets,
@@ -21,12 +21,15 @@ class SensitiveWordSetPayload(BaseModel):
 
 
 @router.get("")
-async def get_sensitive_word_sets(user: dict = Depends(require_admin)):
+async def get_sensitive_word_sets(user: dict = Depends(require_permission("sensitive-word:list"))):
     return await list_sensitive_word_sets()
 
 
 @router.post("")
-async def create_sensitive_word_set(payload: SensitiveWordSetPayload, user: dict = Depends(require_admin)):
+async def create_sensitive_word_set(
+    payload: SensitiveWordSetPayload,
+    user: dict = Depends(require_permission("sensitive-word:create")),
+):
     try:
         return await save_sensitive_word_set(
             name=payload.name,
@@ -42,7 +45,7 @@ async def create_sensitive_word_set(payload: SensitiveWordSetPayload, user: dict
 async def update_sensitive_word_set(
     set_id: int,
     payload: SensitiveWordSetPayload,
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("sensitive-word:update")),
 ):
     try:
         return await save_sensitive_word_set(
@@ -57,7 +60,10 @@ async def update_sensitive_word_set(
 
 
 @router.delete("/{set_id}")
-async def remove_sensitive_word_set(set_id: int, user: dict = Depends(require_admin)):
+async def remove_sensitive_word_set(
+    set_id: int,
+    user: dict = Depends(require_permission("sensitive-word:delete")),
+):
     deleted = await delete_sensitive_word_set(set_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="敏感词库不存在")

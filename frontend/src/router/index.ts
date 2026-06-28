@@ -4,7 +4,12 @@ import { useAuthStore } from "@/stores/auth";
 const routes: RouteRecordRaw[] = [
   {
     path: "/",
-    redirect: "/chat",
+    redirect: "/home",
+  },
+  {
+    path: "/home",
+    name: "home",
+    component: () => import("@/views/AdminHomeView.vue"),
   },
   {
     path: "/login",
@@ -27,25 +32,19 @@ const routes: RouteRecordRaw[] = [
     path: "/skills",
     name: "skills",
     component: () => import("@/views/SkillView.vue"),
-    meta: { requiresAdmin: true },
-  },
-  {
-    path: "/llm-wiki",
-    name: "llm-wiki",
-    component: () => import("@/views/LlmWikiView.vue"),
-    meta: { requiresAdmin: true },
+    meta: { permission: "skill:list" },
   },
   {
     path: "/sensitive-words",
     name: "sensitive-words",
     component: () => import("@/views/SensitiveWordView.vue"),
-    meta: { requiresAdmin: true },
+    meta: { requiresAdmin: true, permission: "sensitive-word:list" },
   },
   {
     path: "/data",
     name: "data",
     component: () => import("@/views/DataView.vue"),
-    meta: { requiresAdmin: true },
+    meta: { requiresAdmin: true, permission: "data:view" },
   },
   {
     path: "/quality-data",
@@ -60,20 +59,20 @@ const routes: RouteRecordRaw[] = [
     name: "auto-annotations",
     component: () => import("@/views/AnnotationView.vue"),
     props: { mode: "auto" },
-    meta: { requiresAdmin: true },
+    meta: { requiresAdmin: true, permission: "annotation:auto" },
   },
   {
     path: "/annotations/manual",
     name: "manual-annotations",
     component: () => import("@/views/AnnotationView.vue"),
     props: { mode: "manual" },
-    meta: { requiresAdmin: true },
+    meta: { requiresAdmin: true, permission: "annotation:manual" },
   },
   {
     path: "/robots",
     name: "robot-manage",
     component: () => import("@/views/ConsultPageManageView.vue"),
-    meta: { requiresAdmin: true },
+    meta: { requiresAdmin: true, permission: "robot:config" },
   },
   {
     path: "/consult-page",
@@ -83,13 +82,25 @@ const routes: RouteRecordRaw[] = [
     path: "/knowledge",
     name: "knowledge",
     component: () => import("@/views/KnowledgeView.vue"),
-    meta: { requiresAdmin: true },
+    meta: { requiresAdmin: true, permission: "knowledge:list" },
   },
   {
     path: "/knowledge/:id",
     name: "knowledge-detail",
     component: () => import("@/views/KnowledgeDetailView.vue"),
-    meta: { requiresAdmin: true },
+    meta: { requiresAdmin: true, permission: "knowledge:list" },
+  },
+  {
+    path: "/accounts",
+    name: "accounts",
+    component: () => import("@/views/AccountManagementView.vue"),
+    meta: { requiresAdmin: true, permission: "account:list" },
+  },
+  {
+    path: "/permissions",
+    name: "permissions",
+    component: () => import("@/views/PermissionManagementView.vue"),
+    meta: { requiresAdmin: true, permission: "role:list" },
   },
 ];
 
@@ -112,7 +123,12 @@ router.beforeEach(async (to) => {
   }
 
   if (to.meta.requiresAdmin && !authStore.isAdmin) {
-    return { path: "/login", query: { redirect: to.fullPath } };
+    return "/home";
+  }
+
+  const permission = to.meta.permission;
+  if (typeof permission === "string" && !authStore.hasPermission(permission)) {
+    return "/home";
   }
 
   return true;

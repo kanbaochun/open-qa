@@ -3,17 +3,19 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
+from openai import AsyncOpenAI
 from sqlalchemy import desc, select
 
-from app.core.llm import chat
-from app.models.annotation import Annotation, AnnotationTask
+from app.config import settings
+from app.core.llm import create_chat_completion_with_retry
+from app.models.annotation import Annotation, AnnotationTask, AutoAnnotationSetting
 from app.models.base import async_session
 from app.models.consult_page import ConsultPageConfig
-from app.models.knowledge import KnowledgeBase
 from app.services.doc_service import search_chunks_by_bm25, search_chunks_by_embedding
 from app.services.service_record_service import list_service_records
 
@@ -26,6 +28,35 @@ STATUS_VALUES = {"pending", "correct", "error", "ignore", "new"}
 AUTO_JUDGE_ALLOWED_DECISIONS = {"correct", "answer_error", "no_knowledge", "unclear_intent"}
 AUTO_JUDGE_TOP_K = 5
 AUTO_JUDGE_MAX_EVIDENCE_CHARS = 7000
+AUTO_SETTING_MODEL_MODES = {"system", "openai_compatible", "anthropic"}
+DEFAULT_AUTO_ANNOTATION_PROMPT = """你是知识问答系统的自动化标注智能体。请基于【检索到的知识库证据】判断【当前回答】是否正确。
+
+只能输出 JSON 对象，不要输出 Markdown，不要输出解释性前后缀。
+
+分类规则：
+1. correct：用户问题意图明确，知识库证据能支撑当前回答，且当前回答没有关键事实错误。
+2. answer_error：知识库证据中存在正确答案，但当前回答遗漏关键条件、答非所问、事实错误或与证据冲突。
+3. no_knowledge：知识库证据不足以回答用户问题，或检索结果明显无关，需要补充知识。
+4. unclear_intent：用户问题是寒暄、无明确业务意图、上下文缺失导致无法判断，应忽略。
+
+输出 JSON 字段：
+{
+  "decision": "correct | answer_error | no_knowledge | unclear_intent",
+  "reason": "一句话说明判断依据",
+  "evidence_ids": ["使用到的证据编号，如 [1]"],
+  "correct_answer": "若 answer_error，给出基于证据的正确答案；否则为空",
+  "recommended_answer": "若 no_knowledge 或 answer_error 需要推荐回复，可给出；否则为空"
+}
+
+【用户问题】
+{question}
+
+【当前回答】
+{answer}
+
+【检索到的知识库证据】
+{evidence}
+"""
 
 
 def _now() -> str:
@@ -189,30 +220,54 @@ def _extract_robot_knowledge_base_ids(config: dict[str, Any] | None) -> list[int
     return kb_ids
 
 
-async def _get_auto_annotation_knowledge_base_ids() -> list[int]:
+def _extract_robot_knowledge_base_map(config: dict[str, Any] | None) -> dict[str, list[int]]:
+    if not isinstance(config, dict):
+        return {}
+
+    robots = config.get("robots")
+    if not isinstance(robots, list):
+        robots = [config]
+
+    result: dict[str, list[int]] = {}
+    for robot in robots:
+        if not isinstance(robot, dict) or robot.get("enabled") is False:
+            continue
+        robot_id = str(robot.get("id") or "").strip()
+        if not robot_id:
+            continue
+        kb_ids: list[int] = []
+        for item in robot.get("knowledgeBaseIds", []):
+            try:
+                parsed = int(item)
+            except (TypeError, ValueError):
+                continue
+            if parsed > 0 and parsed not in kb_ids:
+                kb_ids.append(parsed)
+        result[robot_id] = kb_ids
+    return result
+
+
+async def _get_robot_knowledge_base_map() -> dict[str, list[int]]:
     try:
         async with async_session() as session:
             result = await session.execute(
                 select(ConsultPageConfig).where(ConsultPageConfig.key == "default")
             )
             item = result.scalar_one_or_none()
-            kb_ids = _extract_robot_knowledge_base_ids(item.config if item else None)
-            if kb_ids:
-                return kb_ids
+            kb_map = _extract_robot_knowledge_base_map(item.config if item else None)
+            if kb_map:
+                return kb_map
     except Exception:
         logger.warning("Database unavailable for consult config, using file fallback")
 
-    kb_ids = _extract_robot_knowledge_base_ids(_load_file_consult_config())
-    if kb_ids:
-        return kb_ids
+    return _extract_robot_knowledge_base_map(_load_file_consult_config())
 
-    try:
-        async with async_session() as session:
-            rows = (await session.execute(select(KnowledgeBase.id))).scalars().all()
-            return [int(row) for row in rows]
-    except Exception:
-        logger.warning("Database unavailable for knowledge bases during auto annotation")
+
+def _get_record_knowledge_base_ids(record: dict[str, Any], kb_map: dict[str, list[int]], setting: AutoAnnotationSetting) -> list[int]:
+    robot_id = (setting.robot_id or "").strip() or str(record.get("robot_id") or "").strip()
+    if not robot_id:
         return []
+    return kb_map.get(robot_id, [])
 
 
 def _dedupe_evidence(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -294,6 +349,181 @@ def _extract_json_object(text: str) -> dict[str, Any] | None:
         return None
 
 
+def _setting_to_dict(item: AutoAnnotationSetting) -> dict[str, Any]:
+    return {
+        "id": item.id,
+        "enabled": item.enabled,
+        "running": item.running,
+        "schedule_time": item.schedule_time,
+        "limit": item.limit,
+        "recent_hours": item.recent_hours,
+        "robot_id": item.robot_id,
+        "user_type": item.user_type,
+        "model_mode": item.model_mode,
+        "model_name": item.model_name,
+        "api_base_url": item.api_base_url,
+        "api_key_set": bool(item.api_key),
+        "prompt": item.prompt or DEFAULT_AUTO_ANNOTATION_PROMPT,
+        "last_run_at": item.last_run_at.isoformat() if item.last_run_at else "",
+        "last_task_id": item.last_task_id,
+        "last_result": item.last_result or {},
+        "created_at": item.created_at.isoformat() if item.created_at else "",
+        "updated_at": item.updated_at.isoformat() if item.updated_at else "",
+    }
+
+
+async def _ensure_auto_annotation_setting(session) -> AutoAnnotationSetting:
+    result = await session.execute(select(AutoAnnotationSetting).order_by(AutoAnnotationSetting.id).limit(1))
+    item = result.scalar_one_or_none()
+    if item:
+        if not item.prompt:
+            item.prompt = DEFAULT_AUTO_ANNOTATION_PROMPT
+        return item
+    item = AutoAnnotationSetting(prompt=DEFAULT_AUTO_ANNOTATION_PROMPT)
+    session.add(item)
+    await session.flush()
+    return item
+
+
+def _clean_schedule_time(value: str) -> str:
+    value = str(value or "").strip()
+    if not re.match(r"^\d{2}:\d{2}$", value):
+        return "02:00"
+    hour, minute = [int(part) for part in value.split(":")]
+    if hour > 23 or minute > 59:
+        return "02:00"
+    return value
+
+
+def _clean_positive_int(value: Any, default: int, min_value: int, max_value: int) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        parsed = default
+    return max(min_value, min(parsed, max_value))
+
+
+async def get_auto_annotation_setting() -> dict[str, Any]:
+    async with async_session() as session:
+        item = await _ensure_auto_annotation_setting(session)
+        await session.commit()
+        await session.refresh(item)
+        return _setting_to_dict(item)
+
+
+async def update_auto_annotation_setting(payload: dict[str, Any]) -> dict[str, Any]:
+    async with async_session() as session:
+        item = await _ensure_auto_annotation_setting(session)
+        item.schedule_time = _clean_schedule_time(payload.get("schedule_time", item.schedule_time))
+        item.limit = _clean_positive_int(payload.get("limit", item.limit), 200, 1, 200)
+        item.recent_hours = _clean_positive_int(payload.get("recent_hours", item.recent_hours), 24, 0, 24 * 30)
+        item.robot_id = str(payload.get("robot_id", item.robot_id) or "").strip()[:120]
+        item.user_type = str(payload.get("user_type", item.user_type) or "").strip()[:30]
+        model_mode = str(payload.get("model_mode", item.model_mode) or "system").strip()
+        item.model_mode = model_mode if model_mode in AUTO_SETTING_MODEL_MODES else "system"
+        item.model_name = str(payload.get("model_name", item.model_name) or "").strip()[:120]
+        item.api_base_url = str(payload.get("api_base_url", item.api_base_url) or "").strip()[:500]
+        api_key = str(payload.get("api_key") or "").strip()
+        if api_key:
+            item.api_key = api_key
+        prompt = str(payload.get("prompt") or "").strip()
+        item.prompt = prompt or DEFAULT_AUTO_ANNOTATION_PROMPT
+        await session.commit()
+        await session.refresh(item)
+        return _setting_to_dict(item)
+
+
+async def start_auto_annotation() -> dict[str, Any]:
+    async with async_session() as session:
+        item = await _ensure_auto_annotation_setting(session)
+        item.enabled = True
+        await session.commit()
+        await session.refresh(item)
+        return _setting_to_dict(item)
+
+
+async def stop_auto_annotation() -> dict[str, Any]:
+    async with async_session() as session:
+        item = await _ensure_auto_annotation_setting(session)
+        item.enabled = False
+        item.running = False
+        await session.commit()
+        await session.refresh(item)
+        return _setting_to_dict(item)
+
+
+async def _is_auto_annotation_enabled() -> bool:
+    async with async_session() as session:
+        item = await _ensure_auto_annotation_setting(session)
+        return bool(item.enabled)
+
+
+def _format_prompt(template: str, question: str, answer: str, evidence_text: str) -> str:
+    template = (template or DEFAULT_AUTO_ANNOTATION_PROMPT).strip()
+    replacements = {
+        "{question}": question,
+        "{answer}": answer,
+        "{evidence}": evidence_text,
+    }
+    prompt = template
+    for key, value in replacements.items():
+        prompt = prompt.replace(key, value)
+    if "{question}" not in template and "{answer}" not in template and "{evidence}" not in template:
+        prompt = f"""{prompt}
+
+【用户问题】
+{question}
+
+【当前回答】
+{answer}
+
+【检索到的知识库证据】
+{evidence_text}
+"""
+    return prompt
+
+
+async def _call_auto_annotation_model(setting: AutoAnnotationSetting, prompt: str) -> str:
+    messages = [
+        {"role": "system", "content": "你是严谨的自动化标注智能体，只输出合法 JSON。"},
+        {"role": "user", "content": prompt},
+    ]
+    model = (setting.model_name or settings.LLM_MODEL).strip()
+    if setting.model_mode == "anthropic":
+        base_url = (setting.api_base_url or "https://api.anthropic.com").strip().rstrip("/")
+        url = base_url if base_url.endswith("/v1/messages") else f"{base_url}/v1/messages"
+        async with httpx.AsyncClient(timeout=settings.LLM_TIMEOUT_SECONDS) as client:
+            response = await client.post(
+                url,
+                headers={
+                    "x-api-key": (setting.api_key or settings.LLM_API_KEY).strip(),
+                    "anthropic-version": "2023-06-01",
+                    "content-type": "application/json",
+                },
+                json={
+                    "model": model,
+                    "max_tokens": 1200,
+                    "system": messages[0]["content"],
+                    "messages": [{"role": "user", "content": prompt}],
+                },
+            )
+            response.raise_for_status()
+            data = response.json()
+            content = data.get("content")
+            if isinstance(content, list):
+                return "".join(str(item.get("text") or "") for item in content if isinstance(item, dict))
+            return str(content or "")
+    if setting.model_mode == "openai_compatible":
+        client = AsyncOpenAI(
+            api_key=(setting.api_key or settings.LLM_API_KEY).strip(),
+            base_url=(setting.api_base_url or settings.LLM_BASE_URL).strip(),
+        )
+        response = await client.chat.completions.create(model=model, messages=messages, stream=False)
+    else:
+        response = await create_chat_completion_with_retry(model=model, messages=messages, stream=False)
+    return response.choices[0].message.content or ""
+
+
 def _map_agent_decision(decision: dict[str, Any], evidence: list[dict[str, Any]]) -> dict[str, str]:
     raw_decision = str(decision.get("decision") or "").strip()
     if raw_decision not in AUTO_JUDGE_ALLOWED_DECISIONS:
@@ -338,7 +568,11 @@ def _map_agent_decision(decision: dict[str, Any], evidence: list[dict[str, Any]]
     }
 
 
-async def auto_judge(record: dict[str, Any], kb_ids: list[int] | None = None) -> dict[str, str]:
+async def auto_judge(
+    record: dict[str, Any],
+    kb_ids: list[int] | None = None,
+    setting: AutoAnnotationSetting | None = None,
+) -> dict[str, str]:
     question = str(record.get("question") or "").strip()
     answer = str(record.get("answer") or "").strip()
     lowered = f"{question}\n{answer}".lower()
@@ -362,40 +596,19 @@ async def auto_judge(record: dict[str, Any], kb_ids: list[int] | None = None) ->
             "note": "智能体判断前未检索到可用知识，标记为没有知识",
         }
 
-    prompt = f"""你是知识问答系统的自动化标注智能体。请基于【检索到的知识库证据】判断【当前回答】是否正确。
-
-只能输出 JSON 对象，不要输出 Markdown，不要输出解释性前后缀。
-
-分类规则：
-1. correct：用户问题意图明确，知识库证据能支撑当前回答，且当前回答没有关键事实错误。
-2. answer_error：知识库证据中存在正确答案，但当前回答遗漏关键条件、答非所问、事实错误或与证据冲突。
-3. no_knowledge：知识库证据不足以回答用户问题，或检索结果明显无关，需要补充知识。
-4. unclear_intent：用户问题是寒暄、无明确业务意图、上下文缺失导致无法判断，应忽略。
-
-输出 JSON 字段：
-{{
-  "decision": "correct | answer_error | no_knowledge | unclear_intent",
-  "reason": "一句话说明判断依据",
-  "evidence_ids": ["使用到的证据编号，如 [1]"],
-  "correct_answer": "若 answer_error，给出基于证据的正确答案；否则为空",
-  "recommended_answer": "若 no_knowledge 或 answer_error 需要推荐回复，可给出；否则为空"
-}}
-
-【用户问题】
-{question}
-
-【当前回答】
-{answer}
-
-【检索到的知识库证据】
-{_format_evidence(evidence)}
-"""
+    evidence_text = _format_evidence(evidence)
+    prompt = _format_prompt(
+        setting.prompt if setting else DEFAULT_AUTO_ANNOTATION_PROMPT,
+        question,
+        answer,
+        evidence_text,
+    )
 
     try:
-        response = await chat([
-            {"role": "system", "content": "你是严谨的自动化标注智能体，只输出合法 JSON。"},
-            {"role": "user", "content": prompt},
-        ])
+        response = await _call_auto_annotation_model(setting, prompt) if setting else await _call_auto_annotation_model(
+            AutoAnnotationSetting(prompt=DEFAULT_AUTO_ANNOTATION_PROMPT),
+            prompt,
+        )
         parsed = _extract_json_object(response)
         if parsed:
             return _map_agent_decision(parsed, evidence)
@@ -603,35 +816,152 @@ async def upsert_annotation(data: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
-async def run_auto_annotation(limit: int = 500) -> dict[str, Any]:
-    records = (await list_service_records(limit=limit, offset=0))["items"]
-    kb_ids = await _get_auto_annotation_knowledge_base_ids()
-    today = datetime.now().strftime("%Y-%m-%d")
-    task = await ensure_annotation_task(
-        mode="auto",
-        task_key=today,
-        name=f"{today} 自动标注任务",
-        total_count=len(records),
-    )
+def _parse_record_datetime(value: str) -> datetime | None:
+    value = str(value or "").strip()
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _filter_auto_annotation_records(records: list[dict[str, Any]], setting: AutoAnnotationSetting) -> list[dict[str, Any]]:
+    filtered = records
+    if setting.robot_id:
+        filtered = [record for record in filtered if str(record.get("robot_id") or "") == setting.robot_id]
+    if setting.recent_hours > 0:
+        kept: list[dict[str, Any]] = []
+        for record in filtered:
+            created_at = _parse_record_datetime(str(record.get("created_at") or ""))
+            if not created_at:
+                kept.append(record)
+                continue
+            now = datetime.now(created_at.tzinfo) if created_at.tzinfo else datetime.now()
+            if created_at >= now - timedelta(hours=setting.recent_hours):
+                kept.append(record)
+        filtered = kept
+    return filtered[: setting.limit]
+
+
+async def _set_auto_annotation_running(running: bool, result: dict[str, Any] | None = None) -> None:
+    async with async_session() as session:
+        item = await _ensure_auto_annotation_setting(session)
+        item.running = running
+        if result is not None:
+            item.last_run_at = datetime.now()
+            item.last_task_id = str(result.get("task_id") or "")
+            item.last_result = result
+        await session.commit()
+
+
+async def _load_auto_annotation_setting() -> AutoAnnotationSetting:
+    async with async_session() as session:
+        item = await _ensure_auto_annotation_setting(session)
+        await session.commit()
+        await session.refresh(item)
+        return item
+
+
+async def run_auto_annotation(limit: int | None = None, respect_enabled: bool = False) -> dict[str, Any]:
+    setting = await _load_auto_annotation_setting()
+    if setting.running:
+        return {
+            "processed": 0,
+            "task_id": setting.last_task_id,
+            "skipped": True,
+            "message": "自动标注任务正在执行中",
+        }
+
+    run_limit = _clean_positive_int(limit or setting.limit, setting.limit, 1, 200)
+    await _set_auto_annotation_running(True)
+    task: dict[str, Any] | None = None
     count = 0
-    for record in records:
-        judged = await auto_judge(record, kb_ids)
-        await upsert_annotation({
-            "task_id": task["task_id"],
-            "service_record_id": record["id"],
-            "service_id": record["service_id"],
-            "user_message_id": record.get("user_message_id", f"legacy_user_{record['id']}"),
-            "assistant_message_id": record.get("assistant_message_id", f"legacy_assistant_{record['id']}"),
-            "user_id": record["user_id"],
-            "user_type": record["user_type"],
-            "question": record["question"],
-            "answer": record.get("answer", ""),
-            "mode": "auto",
-            **judged,
-            "annotated_by": "system",
-        })
-        count += 1
-    return {"processed": count, "task_id": task["task_id"]}
+    skipped_no_kb = 0
+    try:
+        records = (await list_service_records(
+            user_type=setting.user_type,
+            limit=run_limit,
+            offset=0,
+        ))["items"]
+        records = _filter_auto_annotation_records(records, setting)
+        kb_map = await _get_robot_knowledge_base_map()
+        task_key = datetime.now().strftime("%Y%m%d%H%M%S")
+        task = await ensure_annotation_task(
+            mode="auto",
+            task_key=task_key,
+            name=f"{datetime.now().strftime('%Y-%m-%d %H:%M')} 自动标注任务",
+            total_count=len(records),
+            status="running",
+        )
+        for record in records:
+            if respect_enabled and not await _is_auto_annotation_enabled():
+                break
+            kb_ids = _get_record_knowledge_base_ids(record, kb_map, setting)
+            if not kb_ids:
+                skipped_no_kb += 1
+            judged = await auto_judge(record, kb_ids, setting)
+            await upsert_annotation({
+                "task_id": task["task_id"],
+                "service_record_id": record["id"],
+                "service_id": record["service_id"],
+                "user_message_id": record.get("user_message_id", f"legacy_user_{record['id']}"),
+                "assistant_message_id": record.get("assistant_message_id", f"legacy_assistant_{record['id']}"),
+                "user_id": record["user_id"],
+                "user_type": record["user_type"],
+                "question": record["question"],
+                "answer": record.get("answer", ""),
+                "mode": "auto",
+                **judged,
+                "annotated_by": "system",
+            })
+            count += 1
+
+        enabled = await _is_auto_annotation_enabled()
+        status = "done" if enabled or not respect_enabled else "pending"
+        task = await ensure_annotation_task(
+            mode="auto",
+            task_key=task["task_key"],
+            name=task["name"],
+            total_count=count,
+            status=status,
+        )
+        result = {"processed": count, "task_id": task["task_id"], "skipped_no_kb": skipped_no_kb}
+        await _set_auto_annotation_running(False, result)
+        return result
+    except Exception:
+        logger.exception("Auto annotation run failed")
+        if task:
+            await ensure_annotation_task(
+                mode="auto",
+                task_key=task["task_key"],
+                name=task["name"],
+                total_count=count,
+                status="failed",
+            )
+        result = {"processed": count, "task_id": task["task_id"] if task else "", "failed": True}
+        await _set_auto_annotation_running(False, result)
+        raise
+
+
+async def run_scheduled_auto_annotation_if_due() -> dict[str, Any] | None:
+    setting = await _load_auto_annotation_setting()
+    if not setting.enabled or setting.running:
+        return None
+
+    now = datetime.now()
+    schedule_time = _clean_schedule_time(setting.schedule_time)
+    hour, minute = [int(part) for part in schedule_time.split(":")]
+    should_run_today = now.hour == hour and now.minute == minute
+    if not should_run_today:
+        return None
+    if setting.last_run_at:
+        last_run = setting.last_run_at
+        if last_run.tzinfo:
+            last_run = last_run.astimezone(now.astimezone().tzinfo).replace(tzinfo=None)
+        if last_run.date() == now.date():
+            return None
+    return await run_auto_annotation(setting.limit, respect_enabled=True)
 
 
 async def extract_manual_annotations(limit: int = 20) -> dict[str, Any]:

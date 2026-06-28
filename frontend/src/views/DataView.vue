@@ -1,4 +1,5 @@
 <template>
+  <el-config-provider :locale="dataPageLocale">
   <div class="data-page">
     <header class="page-header">
       <div>
@@ -251,17 +252,31 @@
       </el-tab-pane>
     </el-tabs>
   </div>
+  </el-config-provider>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import zhCn from "element-plus/es/locale/lang/zh-cn";
 import { DataAnalysis, DataLine, Loading, PieChart, Refresh } from "@element-plus/icons-vue";
 import * as analyticsApi from "@/api/analytics";
 import type { ConsultationAnalytics } from "@/api/analytics";
 import { getRobotConfigCollection, type ConsultPageConfig } from "@/api/consultPage";
 import QualityDataView from "@/views/QualityDataView.vue";
 import ServiceRecordView from "@/views/ServiceRecordView.vue";
+
+const dataPageLocale = {
+  ...zhCn,
+  el: {
+    ...zhCn.el,
+    pagination: {
+      ...zhCn.el.pagination,
+      total: "总计 {total} 条",
+      pageClassifier: "页",
+    },
+  },
+};
 
 const rangeOptions = [
   { label: "7 天", value: 7 },

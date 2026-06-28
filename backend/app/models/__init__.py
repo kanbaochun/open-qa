@@ -1,4 +1,13 @@
 from app.models.annotation import Annotation, AnnotationTask
+from app.models.account import (
+    SysMenu,
+    SysOperationLog,
+    SysRole,
+    SysRoleDataScope,
+    SysRoleMenu,
+    SysUser,
+    SysUserRole,
+)
 from app.models.base import Base
 from app.models.chat import ConsultationMetric, Conversation, Message
 from app.models.consult_page import ConsultPageConfig
@@ -12,6 +21,13 @@ __all__ = [
     "Base",
     "Annotation",
     "AnnotationTask",
+    "SysMenu",
+    "SysOperationLog",
+    "SysRole",
+    "SysRoleDataScope",
+    "SysRoleMenu",
+    "SysUser",
+    "SysUserRole",
     "Conversation",
     "Message",
     "ConsultationMetric",

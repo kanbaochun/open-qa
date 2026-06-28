@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import case, desc, func, or_, select
 
-from app.core.security import require_admin
+from app.core.security import require_permission
 from app.api.consult_page import _load_db_config, _load_file_config, _normalize_config
 from app.models.base import async_session
 from app.models.chat import ConsultationMetric
@@ -79,7 +79,7 @@ async def consultation_analytics(
     end_date: str | None = Query(default=None),
     robot_id: str = Query(default=""),
     limit: int = Query(default=10, ge=3, le=30),
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("data:analytics:view")),
 ):
     try:
         limit = max(3, min(int(limit), 30))

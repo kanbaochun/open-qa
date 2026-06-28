@@ -8,7 +8,7 @@ import zipfile
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
-from app.core.security import require_admin
+from app.core.security import require_permission
 from app.services.skill_service import delete_skill, list_skills, replace_agent_skill_dir, save_skill
 
 router = APIRouter(prefix="/api/skills", tags=["skills"])
@@ -127,12 +127,12 @@ def _extract_skill_zip(content_bytes: bytes, filename: str) -> tuple[tempfile.Te
 
 
 @router.get("")
-async def get_skills(user: dict = Depends(require_admin)):
+async def get_skills(user: dict = Depends(require_permission("skill:list"))):
     return await list_skills()
 
 
 @router.post("")
-async def create_skill(payload: SkillPayload, user: dict = Depends(require_admin)):
+async def create_skill(payload: SkillPayload, user: dict = Depends(require_permission("skill:list"))):
     try:
         return await save_skill(
             name=payload.name,
@@ -148,7 +148,7 @@ async def create_skill(payload: SkillPayload, user: dict = Depends(require_admin
 async def update_skill(
     skill_id: int,
     payload: SkillPayload,
-    user: dict = Depends(require_admin),
+    user: dict = Depends(require_permission("skill:list")),
 ):
     try:
         return await save_skill(
@@ -163,7 +163,7 @@ async def update_skill(
 
 
 @router.delete("/{skill_id}")
-async def remove_skill(skill_id: int, user: dict = Depends(require_admin)):
+async def remove_skill(skill_id: int, user: dict = Depends(require_permission("skill:list"))):
     deleted = await delete_skill(skill_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="技能不存在")
@@ -171,7 +171,7 @@ async def remove_skill(skill_id: int, user: dict = Depends(require_admin)):
 
 
 @router.post("/upload")
-async def upload_skill(file: UploadFile = File(...), user: dict = Depends(require_admin)):
+async def upload_skill(file: UploadFile = File(...), user: dict = Depends(require_permission("skill:list"))):
     filename = file.filename or "未命名技能.txt"
     suffix = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ".txt"
     if suffix not in ALLOWED_SKILL_SUFFIXES:
