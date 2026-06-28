@@ -100,7 +100,7 @@ const routes: RouteRecordRaw[] = [
     path: "/permissions",
     name: "permissions",
     component: () => import("@/views/PermissionManagementView.vue"),
-    meta: { requiresAdmin: true, permission: "role:list" },
+    meta: { requiresAdmin: true, requiresSuperAdmin: true },
   },
 ];
 
@@ -123,6 +123,10 @@ router.beforeEach(async (to) => {
   }
 
   if (to.meta.requiresAdmin && !authStore.isAdmin) {
+    return "/home";
+  }
+
+  if (to.meta.requiresSuperAdmin && !authStore.user?.isSuperAdmin) {
     return "/home";
   }
 

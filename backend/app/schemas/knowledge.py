@@ -12,6 +12,7 @@ class KnowledgeBaseCreate(BaseModel):
 
 class KnowledgeBaseUpdate(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
+    description: str = ""
 
 
 class ChunkConfigUpdate(BaseModel):

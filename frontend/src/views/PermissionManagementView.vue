@@ -3,9 +3,9 @@
     <header class="page-header">
       <div>
         <h1>菜单权限</h1>
-        <p>配置角色的页面、按钮权限和数据范围。</p>
+        <p>按左侧栏入口配置角色可见模块和数据范围。</p>
       </div>
-      <el-button v-if="authStore.hasPermission('role:create')" type="primary" :icon="Plus" @click="openCreateRole">
+      <el-button v-if="canConfigurePermission" type="primary" :icon="Plus" @click="openCreateRole">
         新增角色
       </el-button>
     </header>
@@ -46,21 +46,21 @@
           <div class="detail-actions">
             <el-switch
               :model-value="activeRole.status"
-              :disabled="activeRole.isBuiltin || !authStore.hasPermission('role:update')"
+              :disabled="activeRole.isBuiltin || !canConfigurePermission"
               inline-prompt
               active-text="启用"
               inactive-text="停用"
               @change="(value) => toggleRoleStatus(Boolean(value))"
             />
             <el-button
-              v-if="authStore.hasPermission('role:update')"
+              v-if="canConfigurePermission"
               :icon="EditPen"
               @click="openEditRole(activeRole)"
             >
               编辑
             </el-button>
             <el-button
-              v-if="authStore.hasPermission('role:delete') && !activeRole.isBuiltin"
+              v-if="canConfigurePermission && !activeRole.isBuiltin"
               type="danger"
               :icon="Delete"
               @click="deleteActiveRole"
@@ -74,11 +74,11 @@
           <section class="permission-section">
             <div class="section-head">
               <div>
-                <h3>菜单与按钮权限</h3>
-                <p>页面入口和操作按钮共用同一棵权限树。</p>
+                <h3>左侧栏菜单权限</h3>
+                <p>仅展示左侧栏可见入口，按钮和接口权限由对应入口自动继承。</p>
               </div>
               <el-button
-                v-if="authStore.hasPermission('role:menus:update')"
+                v-if="canConfigurePermission"
                 type="primary"
                 :loading="savingMenus"
                 :disabled="activeRole.isBuiltin"
@@ -108,7 +108,7 @@
                 <p>第一期支持全部、本人和自定义范围。</p>
               </div>
               <el-button
-                v-if="authStore.hasPermission('role:data-scope:update')"
+                v-if="canConfigurePermission"
                 type="primary"
                 :loading="savingScope"
                 :disabled="activeRole.isBuiltin"
@@ -228,6 +228,7 @@ const filteredRoles = computed(() => {
 const canSaveRole = computed(() =>
   Boolean(/^[A-Za-z0-9_]{2,64}$/.test(roleForm.roleCode.trim()) && roleForm.roleName.trim())
 );
+const canConfigurePermission = computed(() => Boolean(authStore.user?.isSuperAdmin));
 
 onMounted(loadData);
 
@@ -329,8 +330,7 @@ async function saveMenus() {
   savingMenus.value = true;
   try {
     const checked = menuTreeRef.value?.getCheckedKeys(false) || [];
-    const halfChecked = menuTreeRef.value?.getHalfCheckedKeys() || [];
-    const saved = await adminApi.updateRoleMenus(activeRole.value.id, [...checked, ...halfChecked]);
+    const saved = await adminApi.updateRoleMenus(activeRole.value.id, checked);
     upsertRole(saved);
     await selectRole(saved);
     ElMessage.success("菜单权限已保存");

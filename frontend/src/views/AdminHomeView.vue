@@ -122,12 +122,16 @@ const entries = [
     title: "权限管理",
     subtitle: "维护账号、角色和菜单授权",
     path: "/permissions",
-    permission: "role:list",
+    superAdminOnly: true,
     icon: Lock,
   },
 ];
 
-const visibleEntries = computed(() => entries.filter((item) => authStore.hasPermission(item.permission)));
+const visibleEntries = computed(() =>
+  entries.filter((item) =>
+    item.superAdminOnly ? authStore.user?.isSuperAdmin : item.permission && authStore.hasPermission(item.permission)
+  )
+);
 const displayName = computed(() => authStore.user?.displayName || authStore.user?.username || "用户");
 const greeting = computed(() => {
   const hour = new Date().getHours();

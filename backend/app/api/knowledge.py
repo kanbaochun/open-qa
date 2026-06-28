@@ -59,6 +59,7 @@ from app.services.doc_service import (
     update_document_chunk_content,
     update_document_chunk_config,
     update_kb_faq,
+    convert_document_to_pdf_bytes,
     validate_file,
     decode_text_content,
     is_direct_text_file,
@@ -101,6 +102,106 @@ def get_text_preview_media_type(filename: str) -> str:
     if ext in {".md", ".markdown"}:
         return "text/markdown; charset=utf-8"
     return "text/plain; charset=utf-8"
+
+
+def is_spreadsheet_preview_file(filename: str) -> bool:
+    return Path(filename).suffix.lower() in {".csv", ".xlsx"}
+
+
+def is_pdf_preview_file(filename: str) -> bool:
+    return Path(filename).suffix.lower() in {
+        ".pdf",
+        ".doc",
+        ".docx",
+        ".ofd",
+        ".odt",
+        ".ppt",
+        ".pptx",
+        ".rtf",
+        ".wps",
+    }
+
+
+def _render_table_preview_page(title: str, tables: list[tuple[str, list[list[str]]]]) -> str:
+    safe_title = html.escape(title or "文件预览")
+    sections: list[str] = []
+    for sheet_name, rows in tables:
+        safe_sheet_name = html.escape(sheet_name)
+        body_rows = []
+        for row_index, row in enumerate(rows):
+            tag = "th" if row_index == 0 else "td"
+            cells = "".join(f"<{tag}>{html.escape(str(cell or ''))}</{tag}>" for cell in row)
+            body_rows.append(f"<tr>{cells}</tr>")
+        table_html = "<table>" + "".join(body_rows) + "</table>" if body_rows else "<p class=\"empty\">暂无可预览数据</p>"
+        sections.append(f"<section><h2>{safe_sheet_name}</h2>{table_html}</section>")
+
+    return f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>{safe_title}</title>
+  <style>
+    body {{ margin: 0; padding: 24px; color: #1f2937; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f8fafc; }}
+    h1 {{ margin: 0 0 18px; font-size: 20px; }}
+    h2 {{ margin: 22px 0 10px; font-size: 15px; color: #374151; }}
+    section {{ margin-bottom: 20px; overflow: auto; border: 1px solid #e5e7eb; border-radius: 8px; background: #fff; }}
+    section h2 {{ position: sticky; left: 0; margin: 0; padding: 12px 14px; border-bottom: 1px solid #e5e7eb; background: #f9fafb; }}
+    table {{ width: max-content; min-width: 100%; border-collapse: collapse; font-size: 13px; }}
+    th, td {{ max-width: 360px; padding: 8px 10px; border: 1px solid #e5e7eb; text-align: left; vertical-align: top; white-space: pre-wrap; word-break: break-word; }}
+    th {{ background: #f3f4f6; font-weight: 600; }}
+    .empty {{ margin: 0; padding: 16px; color: #6b7280; }}
+  </style>
+</head>
+<body>
+  <h1>{safe_title}</h1>
+  {''.join(sections) or '<p class="empty">暂无可预览数据</p>'}
+</body>
+</html>"""
+
+
+def render_spreadsheet_preview(filename: str, content: bytes, max_rows: int = 200) -> HTMLResponse:
+    ext = Path(filename).suffix.lower()
+    tables: list[tuple[str, list[list[str]]]] = []
+    if ext == ".csv":
+        text = decode_text_content(content)
+        rows = [[str(cell or "") for cell in row] for row in csv.reader(io.StringIO(text))]
+        tables.append((Path(filename).stem or "CSV", rows[:max_rows]))
+    elif ext == ".xlsx":
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+        try:
+            for sheet in workbook.worksheets:
+                if sheet.sheet_state != "visible":
+                    continue
+                rows: list[list[str]] = []
+                for index, row in enumerate(sheet.iter_rows(values_only=True)):
+                    if index >= max_rows:
+                        break
+                    values = ["" if cell is None else str(cell) for cell in row]
+                    if any(value.strip() for value in values):
+                        rows.append(values)
+                tables.append((sheet.title, rows))
+        finally:
+            workbook.close()
+    else:
+        raise HTTPException(status_code=415, detail="不支持该表格文件预览")
+
+    return HTMLResponse(_render_table_preview_page(filename, tables))
+
+
+async def render_pdf_style_preview(filename: str, content: bytes) -> Response:
+    try:
+        pdf_content, pdf_filename = await asyncio.to_thread(convert_document_to_pdf_bytes, content, filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=415, detail=str(exc)) from exc
+    return Response(
+        pdf_content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": content_disposition("inline", pdf_filename),
+        },
+    )
 
 
 def content_disposition(disposition_type: str, filename: str) -> str:
@@ -469,6 +570,7 @@ async def update_knowledge_base(
     new_name = body.name.strip()
     if not new_name:
         raise HTTPException(status_code=400, detail="知识库名称不能为空")
+    new_description = (body.description or "").strip()
 
     async with async_session() as session:
         kb = await session.get(KnowledgeBase, kb_id)
@@ -485,6 +587,7 @@ async def update_knowledge_base(
             raise HTTPException(status_code=400, detail="知识库名称已存在")
 
         kb.name = new_name
+        kb.description = new_description
         kb.updated_at = func.now()
         await session.commit()
         await session.refresh(kb)
@@ -968,8 +1071,13 @@ async def preview_document(
             media_type=get_text_preview_media_type(doc.filename),
         )
 
-    if doc.minio_url:
-        return RedirectResponse(url=doc.minio_url)
+    if is_spreadsheet_preview_file(doc.filename):
+        content = await load_document_original_bytes(doc)
+        return render_spreadsheet_preview(doc.filename, content)
+
+    if is_pdf_preview_file(doc.filename):
+        content = await load_document_original_bytes(doc)
+        return await render_pdf_style_preview(doc.filename, content)
 
     if not doc.file_path or not os.path.exists(doc.file_path):
         content = await load_document_original_bytes(doc)

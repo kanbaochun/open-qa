@@ -73,6 +73,15 @@
               <el-tag v-if="robot.id === form.defaultRobotId" type="primary" size="small">默认</el-tag>
             </div>
             <div class="robot-card-actions">
+              <el-button
+                text
+                type="primary"
+                :disabled="robot.id === form.defaultRobotId"
+                :loading="settingDefaultRobotId === robot.id"
+                @click.stop="setDefaultRobot(robot)"
+              >
+                设为默认
+              </el-button>
               <el-button text type="primary" @click.stop="openRobot(robot.id)">配置</el-button>
               <el-button
                 text
@@ -104,19 +113,6 @@
                 {{ consultUrl(activeRobot.id) }}
               </a>
             </p>
-          </div>
-          <div class="toolbar-actions">
-            <el-button :disabled="activeRobot.id === form.defaultRobotId" @click="setDefaultRobot">设为默认</el-button>
-            <el-button @click="copyConsultUrl">复制</el-button>
-            <el-button
-              :disabled="form.robots.length <= 1"
-              :loading="deletingRobotId === activeRobot.id"
-              type="danger"
-              plain
-              @click="removeActiveRobot"
-            >
-              删除
-            </el-button>
           </div>
         </section>
 
@@ -697,6 +693,7 @@ const saving = ref(false);
 const loading = ref(false);
 const uploadingTarget = ref("");
 const deletingRobotId = ref("");
+const settingDefaultRobotId = ref("");
 const logoInputRef = ref<HTMLInputElement | null>(null);
 const welcomeImageInputRef = ref<HTMLInputElement | null>(null);
 const activeRobotId = ref(defaultConsultPageConfig.id);
@@ -953,25 +950,23 @@ function getConversationKnowledgeNames(ids: number[]) {
   return names.length ? names.join("、") : `${ids.length} 个知识库`;
 }
 
-function setDefaultRobot() {
-  if (!activeRobot.value) return;
-  form.defaultRobotId = activeRobot.value.id;
-  activeRobot.value.enabled = true;
-}
-
-async function copyConsultUrl() {
-  if (!activeRobot.value) return;
+async function setDefaultRobot(robot: ConsultPageConfig) {
+  if (robot.id === form.defaultRobotId) return;
+  settingDefaultRobotId.value = robot.id;
   try {
-    await navigator.clipboard.writeText(consultUrl(activeRobot.value.id));
-    ElMessage.success("访问链接已复制");
-  } catch {
-    ElMessage.error("复制失败，请手动复制访问地址");
+    const nextRobots = form.robots.map((item) => ({
+      ...item,
+      enabled: item.id === robot.id ? true : item.enabled,
+    }));
+    const saved = await updateRobotConfigCollection(buildPayloadFromRobots(nextRobots, robot.id));
+    assignConfig(saved, activeRobotId.value);
+    ElMessage.success("默认机器人已更新");
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "默认机器人设置失败";
+    ElMessage.error(message);
+  } finally {
+    settingDefaultRobotId.value = "";
   }
-}
-
-async function removeActiveRobot() {
-  if (!activeRobot.value || form.robots.length <= 1) return;
-  await deleteRobot(activeRobot.value);
 }
 
 function addQuestion() {

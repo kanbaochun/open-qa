@@ -37,6 +37,18 @@ from app.services.account_service import (
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 ROLE_CODE_RE = re.compile(r"^[A-Z0-9_]{2,64}$")
+SIDEBAR_PERMISSION_MENU_CODES = {
+    "robot_manage",
+    "knowledge",
+    "data_manage",
+    "skills",
+    "sensitive_words",
+    "annotation_manage",
+    "annotation_auto",
+    "annotation_manual",
+    "account_manage",
+    "permission_manage",
+}
 
 
 def require_permission(permission_code: str) -> Callable:
@@ -47,6 +59,12 @@ def require_permission(permission_code: str) -> Callable:
         raise HTTPException(status_code=403, detail="没有操作权限")
 
     return _dependency
+
+
+async def require_super_admin(current: dict = Depends(get_current_user)) -> dict:
+    if current.get("is_super_admin"):
+        return current
+    raise HTTPException(status_code=403, detail="仅管理员账号可配置权限")
 
 
 async def _role_map(session) -> dict[int, SysRole]:
@@ -215,7 +233,7 @@ async def list_roles(_current: dict = Depends(require_permission("role:list"))):
 
 
 @router.post("/roles", response_model=RoleSummary)
-async def create_role(body: RolePayload, current: dict = Depends(require_permission("role:create"))):
+async def create_role(body: RolePayload, current: dict = Depends(require_super_admin)):
     role_code = body.roleCode.strip().upper()
     if not ROLE_CODE_RE.fullmatch(role_code):
         raise HTTPException(status_code=422, detail="角色编码需为大写字母、数字或下划线")
@@ -238,7 +256,7 @@ async def create_role(body: RolePayload, current: dict = Depends(require_permiss
 
 
 @router.put("/roles/{role_id}", response_model=RoleSummary)
-async def update_role(role_id: int, body: RolePayload, _current: dict = Depends(require_permission("role:update"))):
+async def update_role(role_id: int, body: RolePayload, _current: dict = Depends(require_super_admin)):
     async with async_session() as session:
         role = await session.get(SysRole, role_id)
         if not role:
@@ -257,7 +275,7 @@ async def update_role(role_id: int, body: RolePayload, _current: dict = Depends(
 
 
 @router.delete("/roles/{role_id}")
-async def delete_role(role_id: int, _current: dict = Depends(require_permission("role:delete"))):
+async def delete_role(role_id: int, _current: dict = Depends(require_super_admin)):
     async with async_session() as session:
         role = await session.get(SysRole, role_id)
         if not role:
@@ -275,7 +293,7 @@ async def delete_role(role_id: int, _current: dict = Depends(require_permission(
 async def update_role_menus(
     role_id: int,
     body: RoleMenusPayload,
-    _current: dict = Depends(require_permission("role:menus:update")),
+    _current: dict = Depends(require_super_admin),
 ):
     async with async_session() as session:
         role = await session.get(SysRole, role_id)
@@ -290,7 +308,7 @@ async def update_role_menus(
 async def update_role_data_scope(
     role_id: int,
     body: RoleDataScopePayload,
-    _current: dict = Depends(require_permission("role:data-scope:update")),
+    _current: dict = Depends(require_super_admin),
 ):
     async with async_session() as session:
         role = await session.get(SysRole, role_id)
@@ -304,7 +322,16 @@ async def update_role_data_scope(
 
 
 @router.get("/menus/tree")
-async def menu_tree(_current: dict = Depends(require_permission("role:list"))):
+async def menu_tree(_current: dict = Depends(require_super_admin)):
     async with async_session() as session:
-        rows = await session.execute(select(SysMenu).order_by(SysMenu.sort_order, SysMenu.id))
+        rows = await session.execute(
+            select(SysMenu)
+            .where(
+                SysMenu.status.is_(True),
+                SysMenu.visible.is_(True),
+                SysMenu.menu_type.in_(("DIRECTORY", "MENU")),
+                SysMenu.menu_code.in_(SIDEBAR_PERMISSION_MENU_CODES),
+            )
+            .order_by(SysMenu.sort_order, SysMenu.id)
+        )
         return build_menu_tree(rows.scalars().all())

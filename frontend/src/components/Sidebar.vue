@@ -145,7 +145,7 @@
 
     <div class="sidebar-spacer" />
 
-    <div v-if="canAny(['account:list', 'role:list'])" class="section bottom-section">
+    <div v-if="can('account:list') || authStore.user?.isSuperAdmin" class="section bottom-section">
       <div
         class="nav-item"
         :class="{ active: route.path === '/accounts' || route.path === '/permissions' }"
@@ -166,7 +166,7 @@
           <span>账号管理</span>
         </div>
         <div
-          v-if="can('role:list')"
+          v-if="authStore.user?.isSuperAdmin"
           class="nav-item sub-item"
           :class="{ active: route.path === '/permissions' }"
           @click="router.push('/permissions')"

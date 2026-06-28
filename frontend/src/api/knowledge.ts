@@ -237,10 +237,12 @@ export async function deleteKnowledgeBase(id: number): Promise<void> {
 
 export async function renameKnowledgeBase(
   id: number,
-  name: string
+  name: string,
+  description: string = ""
 ): Promise<KnowledgeBaseItem> {
   const res = await client.put<KnowledgeBaseItem>(`/knowledge/bases/${id}`, {
     name,
+    description,
   });
   return res.data;
 }
@@ -513,16 +515,8 @@ export function getPreviewUrl(kbId: number, docId: number): string {
   return withToken(apiUrl(`/knowledge/bases/${kbId}/documents/${docId}/preview`));
 }
 
-function isDirectTextPreview(doc: DocumentItem): boolean {
-  const ext = `.${doc.file_type.replace(/^\./, "").toLowerCase()}`;
-  return ext === ".md" || ext === ".markdown" || ext === ".txt";
-}
-
 export function getDocumentPreviewUrl(kbId: number, doc: DocumentItem): string {
-  if (isDirectTextPreview(doc)) {
-    return getPreviewUrl(kbId, doc.id);
-  }
-  return doc.minio_url || getPreviewUrl(kbId, doc.id);
+  return getPreviewUrl(kbId, doc.id);
 }
 
 export function getKnowledgeImagePreviewUrl(url: string): string {

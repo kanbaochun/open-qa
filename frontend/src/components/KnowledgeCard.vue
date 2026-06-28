@@ -13,7 +13,7 @@
           :icon="Edit"
           text
           size="small"
-          aria-label="重命名知识库"
+          aria-label="编辑知识库"
           @click.stop="$emit('rename')"
         />
         <el-button

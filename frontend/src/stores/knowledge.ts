@@ -52,8 +52,8 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     knowledgeBases.value = knowledgeBases.value.filter((kb) => kb.id !== id);
   }
 
-  async function renameKnowledgeBase(id: number, name: string) {
-    const kb = await knowledgeApi.renameKnowledgeBase(id, name);
+  async function renameKnowledgeBase(id: number, name: string, description: string = "") {
+    const kb = await knowledgeApi.renameKnowledgeBase(id, name, description);
     knowledgeBases.value = knowledgeBases.value.map((item) =>
       item.id === id ? kb : item
     );

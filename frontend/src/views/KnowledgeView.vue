@@ -107,7 +107,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="showRenameDialog" title="重命名知识库" width="420px">
+    <el-dialog v-model="showRenameDialog" title="编辑知识库" width="480px">
       <el-form label-width="72px">
         <el-form-item label="名称">
           <el-input
@@ -115,6 +115,15 @@
             placeholder="请输入知识库名称"
             maxlength="200"
             @keyup.enter="handleRename"
+          />
+        </el-form-item>
+        <el-form-item label="描述">
+          <el-input
+            v-model="renameForm.description"
+            type="textarea"
+            :rows="3"
+            placeholder="可选：输入知识库描述"
+            maxlength="500"
           />
         </el-form-item>
       </el-form>
@@ -157,7 +166,7 @@ const showRenameDialog = ref(false);
 const creating = ref(false);
 const renaming = ref(false);
 const createForm = ref({ name: "", description: "" });
-const renameForm = ref({ id: 0, name: "" });
+const renameForm = ref({ id: 0, name: "", description: "" });
 const searchKeyword = ref("");
 
 const filteredKnowledgeBases = computed(() => {
@@ -196,7 +205,7 @@ async function handleCreate() {
 
 function openRenameDialog(kb: KnowledgeBaseItem) {
   if (!authStore.isAdmin) return;
-  renameForm.value = { id: kb.id, name: kb.name };
+  renameForm.value = { id: kb.id, name: kb.name, description: kb.description || "" };
   showRenameDialog.value = true;
 }
 
@@ -206,8 +215,12 @@ async function handleRename() {
   if (!renameForm.value.id || !name) return;
   renaming.value = true;
   try {
-    await store.renameKnowledgeBase(renameForm.value.id, name);
-    ElMessage.success("知识库名称已更新");
+    await store.renameKnowledgeBase(
+      renameForm.value.id,
+      name,
+      renameForm.value.description.trim()
+    );
+    ElMessage.success("知识库已更新");
     showRenameDialog.value = false;
   } catch (e) {
     const message = e instanceof Error ? e.message : "重命名失败";

@@ -218,9 +218,37 @@ async def replace_role_menus(session: AsyncSession, role: SysRole, menu_ids: lis
     if role.role_type == "SUPER_ADMIN" or role.role_code == SUPER_ADMIN_CODE:
         rows = await session.execute(select(SysMenu.id))
         menu_ids = rows.scalars().all()
+    else:
+        menu_ids = await expand_role_menu_ids(session, menu_ids)
     await session.execute(delete(SysRoleMenu).where(SysRoleMenu.role_id == role.id))
     for menu_id in sorted(set(menu_ids)):
         session.add(SysRoleMenu(role_id=role.id, menu_id=menu_id))
+
+
+async def expand_role_menu_ids(session: AsyncSession, menu_ids: list[int]) -> list[int]:
+    """Expand selected sidebar menus to their hidden/button descendants for API checks."""
+    selected_ids = set(menu_ids)
+    if not selected_ids:
+        return []
+
+    rows = await session.execute(select(SysMenu).where(SysMenu.status.is_(True)))
+    menus = rows.scalars().all()
+    valid_ids = {menu.id for menu in menus}
+    children_by_parent: dict[int, list[SysMenu]] = {}
+    for menu in menus:
+        children_by_parent.setdefault(menu.parent_id, []).append(menu)
+
+    expanded = selected_ids & valid_ids
+    stack = list(expanded)
+    while stack:
+        parent_id = stack.pop()
+        for child in children_by_parent.get(parent_id, []):
+            if child.id in expanded:
+                continue
+            if child.menu_type == "BUTTON" or not child.visible:
+                expanded.add(child.id)
+                stack.append(child.id)
+    return sorted(expanded)
 
 
 async def get_super_admin_role(session: AsyncSession) -> SysRole:
