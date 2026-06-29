@@ -21,6 +21,7 @@
         </template>
         <template v-else>
           <el-button :icon="Refresh" :loading="loading" @click="loadAnnotations">刷新明细</el-button>
+          <el-button :icon="Download" :loading="downloading" @click="handleDownload">下载明细</el-button>
         </template>
       </div>
     </header>
@@ -74,6 +75,29 @@
     </section>
 
     <template v-else>
+      <section class="stats-grid">
+        <div class="metric-card">
+          <span>准确率</span>
+          <strong>{{ formatAccuracy(stats.accuracy) }}</strong>
+        </div>
+        <div class="metric-card">
+          <span>总条数</span>
+          <strong>{{ stats.total }}</strong>
+        </div>
+        <div class="metric-card metric-success">
+          <span>正确量</span>
+          <strong>{{ stats.correct }}</strong>
+        </div>
+        <div class="metric-card metric-danger">
+          <span>错误量</span>
+          <strong>{{ stats.error }}</strong>
+        </div>
+        <div class="metric-card metric-muted">
+          <span>忽略量</span>
+          <strong>{{ stats.ignore }}</strong>
+        </div>
+      </section>
+
       <section class="toolbar">
         <el-input
           v-model="keyword"
@@ -267,6 +291,7 @@ const taskLoading = ref(false);
 const loading = ref(false);
 const acting = ref(false);
 const saving = ref(false);
+const downloading = ref(false);
 const settingLoading = ref(false);
 const settingSaving = ref(false);
 const keyword = ref("");
@@ -274,6 +299,15 @@ const status = ref("");
 const page = ref(1);
 const pageSize = ref(50);
 const total = ref(0);
+const stats = ref({
+  total: 0,
+  correct: 0,
+  error: 0,
+  ignore: 0,
+  pending: 0,
+  new: 0,
+  accuracy: 0,
+});
 const extractCount = ref(20);
 const tasks = ref<AnnotationTaskItem[]>([]);
 const selectedTask = ref<AnnotationTaskItem | null>(null);
@@ -430,8 +464,9 @@ async function openTask(task: AnnotationTaskItem) {
 
 function backToTasks(shouldLoad = true) {
   selectedTask.value = null;
-  items.value = [];
-  total.value = 0;
+    items.value = [];
+    total.value = 0;
+    resetStats();
   page.value = 1;
   status.value = "";
   keyword.value = "";
@@ -452,8 +487,33 @@ async function loadAnnotations() {
     });
     items.value = res.items;
     total.value = res.total;
+    stats.value = res.stats;
   } finally {
     loading.value = false;
+  }
+}
+
+async function handleDownload() {
+  if (!selectedTask.value) return;
+  downloading.value = true;
+  try {
+    const blob = await annotationApi.downloadAnnotations({
+      mode: props.mode,
+      task_id: selectedTask.value.task_id,
+      status: status.value,
+      keyword: keyword.value.trim(),
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const modeLabel = props.mode === "auto" ? "自动标注" : "手动标注";
+    link.href = url;
+    link.download = `${modeLabel}-${selectedTask.value.task_id}-明细.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  } finally {
+    downloading.value = false;
   }
 }
 
@@ -550,10 +610,27 @@ async function handleSave() {
     const index = items.value.findIndex((item) => item.id === saved.id);
     if (index >= 0) items.value.splice(index, 1, saved);
     editVisible.value = false;
+    await loadAnnotations();
     ElMessage.success("标注已保存");
   } finally {
     saving.value = false;
   }
+}
+
+function resetStats() {
+  stats.value = {
+    total: 0,
+    correct: 0,
+    error: 0,
+    ignore: 0,
+    pending: 0,
+    new: 0,
+    accuracy: 0,
+  };
+}
+
+function formatAccuracy(value: number) {
+  return `${Number(value || 0).toFixed(2)}%`;
 }
 
 function statusLabel(value: string) {
@@ -762,6 +839,47 @@ function formatDate(value: string) {
   margin-bottom: 16px;
 }
 
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.metric-card {
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid #e6eef7;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.metric-card span {
+  display: block;
+  margin-bottom: 8px;
+  color: #64748b;
+  font-size: 13px;
+}
+
+.metric-card strong {
+  display: block;
+  color: #17324d;
+  font-size: 24px;
+  font-weight: 700;
+}
+
+.metric-success strong {
+  color: #15803d;
+}
+
+.metric-danger strong {
+  color: #b91c1c;
+}
+
+.metric-muted strong {
+  color: #64748b;
+}
+
 .toolbar .el-input {
   max-width: 460px;
 }
@@ -837,6 +955,10 @@ function formatDate(value: string) {
   }
 
   .setting-summary {
+    grid-template-columns: 1fr;
+  }
+
+  .stats-grid {
     grid-template-columns: 1fr;
   }
 }

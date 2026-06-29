@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel
 
 from app.core.security import require_any_permission, require_permission
 from app.services.annotation_service import (
     extract_manual_annotations,
     get_auto_annotation_setting,
+    export_annotations_csv,
     list_annotation_tasks,
     list_annotations,
     run_auto_annotation,
@@ -87,6 +90,29 @@ async def get_annotations(
         keyword=keyword,
         limit=limit,
         offset=offset,
+    )
+
+
+@router.get("/{mode}/export")
+async def export_annotations(
+    mode: str,
+    task_id: str = Query(...),
+    status: str = Query(default=""),
+    keyword: str = Query(default=""),
+    user: dict = Depends(require_any_permission(["annotation:auto", "annotation:manual"])),
+):
+    content = await export_annotations_csv(
+        mode=mode,
+        task_id=task_id,
+        status=status,
+        keyword=keyword,
+    )
+    mode_label = "自动标注" if mode == "auto" else "手动标注"
+    filename = quote(f"{mode_label}-{task_id}-明细.csv")
+    return Response(
+        content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
     )
 
 

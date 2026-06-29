@@ -1165,6 +1165,182 @@ def parse_einvoice_xml(invoice_xml: bytes) -> dict:
     }
 
 
+def _invoice_markdown_row(label: str, value: str) -> str:
+    value = (value or "").strip()
+    return f"- {label}: {value}" if value else f"- {label}:"
+
+
+def einvoice_to_markdown(invoice: dict, filename: str) -> str:
+    title = Path(filename).stem or "OFD电子发票"
+    lines = [
+        f"# {title}",
+        "",
+        "## 发票信息",
+        _invoice_markdown_row("发票代码", invoice.get("invoice_code", "")),
+        _invoice_markdown_row("发票号码", invoice.get("invoice_no", "")),
+        _invoice_markdown_row("开票日期", invoice.get("issue_date", "")),
+        _invoice_markdown_row("校验码", invoice.get("check_code", "")),
+        _invoice_markdown_row("机器编号", invoice.get("machine_no", "")),
+        "",
+        "## 购买方",
+        _invoice_markdown_row("名称", invoice.get("buyer_name", "")),
+        _invoice_markdown_row("纳税人识别号", invoice.get("buyer_tax_id", "")),
+        _invoice_markdown_row("地址、电话", invoice.get("buyer_addr_tel", "")),
+        _invoice_markdown_row("开户行及账号", invoice.get("buyer_account", "")),
+        "",
+        "## 销售方",
+        _invoice_markdown_row("名称", invoice.get("seller_name", "")),
+        _invoice_markdown_row("纳税人识别号", invoice.get("seller_tax_id", "")),
+        _invoice_markdown_row("地址、电话", invoice.get("seller_addr_tel", "")),
+        _invoice_markdown_row("开户行及账号", invoice.get("seller_account", "")),
+        "",
+        "## 金额",
+        _invoice_markdown_row("合计金额", invoice.get("total_amount", "")),
+        _invoice_markdown_row("合计税额", invoice.get("total_tax", "")),
+        _invoice_markdown_row("价税合计", invoice.get("total_with_tax", "")),
+        "",
+        "## 明细",
+        "| 项目名称 | 规格型号 | 单位 | 数量 | 单价 | 金额 | 税率 | 税额 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for goods in invoice.get("goods") or []:
+        lines.append(
+            "| "
+            + " | ".join(
+                [
+                    str(goods.get("item") or ""),
+                    str(goods.get("spec") or ""),
+                    str(goods.get("unit") or ""),
+                    str(goods.get("quantity") or ""),
+                    str(goods.get("price") or ""),
+                    str(goods.get("amount") or ""),
+                    str(goods.get("tax_rate") or ""),
+                    str(goods.get("tax_amount") or ""),
+                ]
+            )
+            + " |"
+        )
+    lines.extend(
+        [
+            "",
+            "## 经办信息",
+            _invoice_markdown_row("收款人", invoice.get("payee", "")),
+            _invoice_markdown_row("复核", invoice.get("checker", "")),
+            _invoice_markdown_row("开票人", invoice.get("clerk", "")),
+        ]
+    )
+    return "\n".join(lines).strip()
+
+
+def try_extract_einvoice_ofd_to_markdown(content: bytes, filename: str) -> str | None:
+    try:
+        with zipfile.ZipFile(BytesIO(content)) as archive:
+            invoice_name = next(
+                (name for name in archive.namelist() if name.endswith("original_invoice.xml")),
+                None,
+            )
+            if not invoice_name:
+                return None
+            invoice_xml = archive.read(invoice_name)
+        invoice = parse_einvoice_xml(invoice_xml)
+        markdown = einvoice_to_markdown(invoice, filename)
+        return markdown if markdown.strip() else None
+    except Exception:
+        logger.exception("电子发票 OFD XML 文本抽取失败，回退通用 OFD 文本抽取")
+        return None
+
+
+def _xml_local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _ofd_text_object_position(element: ET.Element) -> tuple[float, float]:
+    boundary = element.attrib.get("Boundary", "")
+    parts = boundary.split()
+    try:
+        x = float(parts[0])
+        y = float(parts[1])
+    except (IndexError, ValueError):
+        x = 0.0
+        y = 0.0
+    return y, x
+
+
+def _iter_ofd_xml_text_objects(xml_content: bytes):
+    root = ET.fromstring(xml_content)
+    for element in root.iter():
+        if _xml_local_name(element.tag) != "TextObject":
+            continue
+        text_parts = [
+            "".join(text_code.itertext()).strip()
+            for text_code in element.iter()
+            if _xml_local_name(text_code.tag) == "TextCode"
+        ]
+        text = " ".join(part for part in text_parts if part).strip()
+        if not text:
+            continue
+        y, x = _ofd_text_object_position(element)
+        yield y, x, text
+
+
+def _is_ofd_content_xml(name: str) -> bool:
+    normalized = name.replace("\\", "/")
+    return normalized.endswith("/Content.xml") and (
+        "/Pages/" in normalized or "/Tpls/" in normalized
+    )
+
+
+def _dedupe_ordered_lines(lines: list[str]) -> list[str]:
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for line in lines:
+        normalized = re.sub(r"\s+", " ", line).strip()
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        deduped.append(normalized)
+    return deduped
+
+
+def try_extract_generic_ofd_text_to_markdown(content: bytes, filename: str) -> str | None:
+    try:
+        with zipfile.ZipFile(BytesIO(content)) as archive:
+            text_items: list[tuple[float, float, str]] = []
+            for name in archive.namelist():
+                if not _is_ofd_content_xml(name):
+                    continue
+                try:
+                    text_items.extend(_iter_ofd_xml_text_objects(archive.read(name)))
+                except Exception:
+                    logger.debug("跳过无法解析的 OFD Content XML: %s", name, exc_info=True)
+    except zipfile.BadZipFile:
+        return None
+    except Exception:
+        logger.exception("OFD XML 文本抽取失败")
+        return None
+
+    lines = _dedupe_ordered_lines([text for _y, _x, text in sorted(text_items)])
+    if not lines:
+        return None
+    body = "\n".join(lines)
+    signal_count = len(TEXT_SIGNAL_RE.findall(body))
+    if signal_count < 10:
+        return None
+    title = Path(filename).stem or "OFD文档"
+    return f"# {title}\n\n{body}"
+
+
+def parse_ofd_content_to_markdown_sync(content: bytes, filename: str) -> str | None:
+    return (
+        try_extract_einvoice_ofd_to_markdown(content, filename)
+        or try_extract_generic_ofd_text_to_markdown(content, filename)
+    )
+
+
+async def parse_ofd_content_to_markdown(content: bytes, filename: str) -> str | None:
+    return await asyncio.to_thread(parse_ofd_content_to_markdown_sync, content, filename)
+
+
 def draw_einvoice_pdf(invoice: dict, qr_bytes: bytes | None) -> bytes:
     from reportlab.lib.colors import HexColor, black, red
     from reportlab.lib.utils import ImageReader
@@ -1538,6 +1714,12 @@ async def parse_document_content(content: bytes, filename: str) -> str:
         return await parse_ooxml_to_markdown(content, filename)
     if ext in WPS_EXTENSIONS_WITH_NATIVE_MARKDOWN:
         return await parse_wps_to_markdown(content, filename)
+
+    if ext in OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION:
+        markdown = await parse_ofd_content_to_markdown(content, filename)
+        if markdown:
+            return markdown
+        logger.warning("OFD XML 文本抽取无结果，回退 OFD 转 PDF 解析: %s", filename)
 
     if ext in PDF_PIPELINE_EXTENSIONS:
         pdf_content = content

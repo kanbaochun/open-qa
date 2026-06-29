@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+import csv
 from datetime import datetime, timedelta
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,22 @@ ANNOTATIONS_FILE = Path(__file__).resolve().parents[2] / "data" / "annotations.j
 ANNOTATION_TASKS_FILE = Path(__file__).resolve().parents[2] / "data" / "annotation-tasks.json"
 CONSULT_CONFIG_FILE = Path(__file__).resolve().parents[2] / "data" / "consult-page-config.json"
 STATUS_VALUES = {"pending", "correct", "error", "ignore", "new"}
+ANNOTATION_EXPORT_COLUMNS = [
+    ("updated_at", "更新时间"),
+    ("status", "标注状态"),
+    ("user_id", "用户ID"),
+    ("user_type", "用户类型"),
+    ("service_id", "服务ID"),
+    ("user_message_id", "用户消息ID"),
+    ("assistant_message_id", "机器人消息ID"),
+    ("question", "咨询内容"),
+    ("answer", "回复内容"),
+    ("correct_answer", "正确答案"),
+    ("recommended_answer", "推荐答案"),
+    ("note", "备注"),
+    ("annotated_by", "标注人"),
+    ("created_at", "创建时间"),
+]
 AUTO_JUDGE_ALLOWED_DECISIONS = {"correct", "answer_error", "no_knowledge", "unclear_intent"}
 AUTO_JUDGE_TOP_K = 5
 AUTO_JUDGE_MAX_EVIDENCE_CHARS = 7000
@@ -167,6 +185,43 @@ def _normalize_task(item: dict[str, Any]) -> dict[str, Any]:
         "created_at": str(item.get("created_at") or _now()),
         "updated_at": str(item.get("updated_at") or _now()),
     }
+
+
+def _annotation_stats(items: list[dict[str, Any]]) -> dict[str, Any]:
+    total = len(items)
+    correct = sum(1 for item in items if item.get("status") == "correct")
+    error = sum(1 for item in items if item.get("status") == "error")
+    ignore = sum(1 for item in items if item.get("status") == "ignore")
+    pending = sum(1 for item in items if item.get("status") == "pending")
+    new = sum(1 for item in items if item.get("status") == "new")
+    judged = correct + error
+    accuracy = round((correct / judged) * 100, 2) if judged else 0.0
+    return {
+        "total": total,
+        "correct": correct,
+        "error": error,
+        "ignore": ignore,
+        "pending": pending,
+        "new": new,
+        "accuracy": accuracy,
+    }
+
+
+def _filter_annotations(items: list[dict[str, Any]], status: str = "", keyword: str = "") -> list[dict[str, Any]]:
+    filtered = items
+    if status:
+        filtered = [item for item in filtered if item.get("status") == status]
+
+    if keyword:
+        lowered = keyword.lower()
+        filtered = [
+            item for item in filtered
+            if any(
+                lowered in str(item.get(field, "")).lower()
+                for field in ("user_id", "service_id", "user_message_id", "assistant_message_id", "question", "answer")
+            )
+        ]
+    return filtered
 
 
 def _is_unclear_intent(question: str) -> bool:
@@ -724,8 +779,6 @@ async def list_annotations(
     try:
         async with async_session() as session:
             stmt = select(Annotation).where(Annotation.mode == mode, Annotation.task_id == task_id).order_by(desc(Annotation.updated_at), desc(Annotation.id))
-            if status:
-                stmt = stmt.where(Annotation.status == status)
             rows = (await session.execute(stmt)).scalars().all()
             items = [_annotation_to_dict(row) for row in rows]
             _save_file_annotations(await _all_db_annotations())
@@ -736,20 +789,51 @@ async def list_annotations(
             for item in _load_file_annotations()
             if _normalize(item)["mode"] == mode and _normalize(item)["task_id"] == task_id
         ]
-        if status:
-            items = [item for item in items if item["status"] == status]
 
-    if keyword:
-        lowered = keyword.lower()
-        items = [
-            item for item in items
-            if any(
-                lowered in str(item.get(field, "")).lower()
-                for field in ("user_id", "service_id", "user_message_id", "assistant_message_id", "question", "answer")
-            )
-        ]
+    stats = _annotation_stats(items)
+    items = _filter_annotations(items, status=status, keyword=keyword)
     items.sort(key=lambda item: (item.get("updated_at", ""), item.get("id", 0)), reverse=True)
-    return {"items": items[offset: offset + limit], "total": len(items)}
+    return {"items": items[offset: offset + limit], "total": len(items), "stats": stats}
+
+
+async def export_annotations_csv(
+    mode: str,
+    task_id: str,
+    status: str = "",
+    keyword: str = "",
+) -> str:
+    result = await list_annotations(
+        mode=mode,
+        task_id=task_id,
+        status=status,
+        keyword=keyword,
+        limit=200,
+        offset=0,
+    )
+    total = int(result.get("total") or 0)
+    first_items = result.get("items") if isinstance(result, dict) else []
+    rows: list[dict[str, Any]] = list(first_items) if isinstance(first_items, list) else []
+    while len(rows) < total:
+        page = await list_annotations(
+            mode=mode,
+            task_id=task_id,
+            status=status,
+            keyword=keyword,
+            limit=200,
+            offset=len(rows),
+        )
+        page_items = page.get("items") if isinstance(page, dict) else []
+        if not isinstance(page_items, list) or not page_items:
+            break
+        rows.extend(page_items)
+
+    output = StringIO()
+    output.write("\ufeff")
+    writer = csv.writer(output)
+    writer.writerow([label for _key, label in ANNOTATION_EXPORT_COLUMNS])
+    for item in rows:
+        writer.writerow([item.get(key, "") for key, _label in ANNOTATION_EXPORT_COLUMNS])
+    return output.getvalue()
 
 
 async def _all_db_annotations() -> list[dict[str, Any]]:

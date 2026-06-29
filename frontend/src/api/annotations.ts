@@ -40,6 +40,17 @@ export interface AnnotationTaskItem {
 export interface AnnotationListResponse {
   items: AnnotationItem[];
   total: number;
+  stats: AnnotationStats;
+}
+
+export interface AnnotationStats {
+  total: number;
+  correct: number;
+  error: number;
+  ignore: number;
+  pending: number;
+  new: number;
+  accuracy: number;
 }
 
 export interface AnnotationTaskListResponse {
@@ -96,6 +107,20 @@ export async function getAnnotations(params: {
 }): Promise<AnnotationListResponse> {
   const { mode, ...query } = params;
   const res = await client.get<AnnotationListResponse>(`/annotations/${mode}`, { params: query });
+  return res.data;
+}
+
+export async function downloadAnnotations(params: {
+  mode: AnnotationMode;
+  task_id: string;
+  status?: string;
+  keyword?: string;
+}): Promise<Blob> {
+  const { mode, ...query } = params;
+  const res = await client.get(`/annotations/${mode}/export`, {
+    params: query,
+    responseType: "blob",
+  });
   return res.data;
 }
 
