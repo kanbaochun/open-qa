@@ -114,6 +114,8 @@ docker pull --platform linux/arm64 镜像名:tag
 docker tag 镜像名:tag 镜像名:tag-arm64
 docker save 镜像名:tag-arm64 -o image-arm64.tar
 
+111
+
 
 
 
