@@ -34,7 +34,12 @@ docker --version
 
 ```bash
 which soffice || which libreoffice
+soffice --headless --nologo --nofirststartwizard --version
 ```
+
+ARM 或容器环境建议同时安装中文字体，并将 `DOCUMENT_PARSE_WORKER_CONCURRENCY`
+保持在 `1~2`。Office 转 PDF 超时可通过 `DOCUMENT_CONVERT_TIMEOUT_SECONDS`
+调整，默认示例为 `180` 秒。
 
 ## 2. 启动基础服务
 

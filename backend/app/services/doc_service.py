@@ -14,6 +14,7 @@ import mimetypes
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import uuid
@@ -688,33 +689,61 @@ def convert_office_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes, s
     pdf_filename = f"{Path(source_name).stem}.pdf"
 
     with tempfile.TemporaryDirectory(prefix="openqa_doc_convert_") as tmp_dir:
-        source_path = Path(tmp_dir) / source_name
+        source_ext = Path(source_name).suffix or ".docx"
+        source_path = Path(tmp_dir) / f"source{source_ext.lower()}"
+        profile_dir = Path(tmp_dir) / "lo-profile"
+        profile_dir.mkdir(parents=True, exist_ok=True)
         source_path.write_bytes(content)
+        output_path = Path(tmp_dir) / "source.pdf"
+        env = {
+            **os.environ,
+            "HOME": tmp_dir,
+            "LANG": os.environ.get("LANG") or "C.UTF-8",
+            "LC_ALL": os.environ.get("LC_ALL") or "C.UTF-8",
+            "SAL_USE_VCLPLUGIN": "svp",
+        }
+        args = [
+            command,
+            "--headless",
+            "--nologo",
+            "--nofirststartwizard",
+            "--norestore",
+            "--nodefault",
+            "--invisible",
+            "--nolockcheck",
+            f"-env:UserInstallation={profile_dir.as_uri()}",
+            "--convert-to",
+            "pdf",
+            "--outdir",
+            tmp_dir,
+            str(source_path),
+        ]
 
         try:
-            result = subprocess.run(
-                [
-                    command,
-                    "--headless",
-                    "--convert-to",
-                    "pdf",
-                    "--outdir",
-                    tmp_dir,
-                    str(source_path),
-                ],
-                check=False,
-                capture_output=True,
+            process = subprocess.Popen(
+                args,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=settings.DOCUMENT_CONVERT_TIMEOUT_SECONDS,
+                env=env,
+                start_new_session=True,
             )
+            stdout, stderr = process.communicate(timeout=settings.DOCUMENT_CONVERT_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired as exc:
-            raise ValueError("Office 文件转 PDF 超时，请检查文件内容或 LibreOffice 服务状态") from exc
+            if "process" in locals():
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except Exception:
+                    process.kill()
+                process.communicate()
+            raise ValueError(
+                "Office 文件转 PDF 超时，请检查文件内容、LibreOffice 服务状态、字体安装或转换并发配置"
+            ) from exc
 
-        pdf_path = Path(tmp_dir) / pdf_filename
-        if result.returncode != 0 or not pdf_path.exists():
+        if process.returncode != 0 or not output_path.exists():
             details = "\n".join(
                 part.strip()
-                for part in (result.stdout, result.stderr)
+                for part in (stdout, stderr)
                 if part and part.strip()
             )
             message = "Office 文件转 PDF 失败，请检查 LibreOffice 是否可用"
@@ -722,7 +751,7 @@ def convert_office_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes, s
                 message = f"{message}: {details}"
             raise ValueError(message)
 
-        return pdf_path.read_bytes(), pdf_filename
+        return output_path.read_bytes(), pdf_filename
 
 
 def convert_ofd_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes, str]:
