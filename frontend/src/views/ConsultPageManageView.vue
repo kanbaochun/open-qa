@@ -63,7 +63,7 @@
           <div class="robot-card-stats">
             <span>{{ robot.knowledgeBaseIds.length }} 个知识库</span>
             <span>{{ robot.questionsEnabled === false ? "问题已关闭" : `${robot.questions.length} 个常见问题` }}</span>
-            <span>{{ robot.toolsEnabled === false ? "工具已关闭" : `${robot.tools.length} 个工具` }}</span>
+            <span>{{ robot.toolsEnabled === false ? "入口已关闭" : `${robot.tools.length} 个快捷入口` }}</span>
           </div>
           <div class="robot-card-footer">
             <div class="robot-tags">
@@ -132,7 +132,10 @@
                     </div>
                     <div class="form-grid">
                       <el-form-item label="机器人ID">
-                        <el-input :model-value="activeRobot.id" readonly />
+                        <div class="generated-id-display">
+                          <span>{{ activeRobot.id }}</span>
+                          <em>系统生成</em>
+                        </div>
                       </el-form-item>
                       <el-form-item label="机器人名称">
                         <el-input v-model="activeRobot.name" maxlength="40" />
@@ -294,23 +297,23 @@
               </div>
             </el-tab-pane>
 
-            <el-tab-pane label="常用工具" name="tools">
+            <el-tab-pane label="快捷入口" name="tools">
               <div class="tab-page">
                 <div class="tab-intro action-intro">
                   <div>
-                    <h3>常用工具</h3>
-                    <p>工具会展示为快捷入口，点击后可发送预设问题或跳转指定链接。</p>
+                    <h3>快捷入口</h3>
+                    <p>快捷入口会展示在咨询页，点击后可发送预设问题或跳转指定链接。</p>
                   </div>
                   <div class="inline-actions">
                     <el-switch v-model="activeRobot.toolsEnabled" active-text="启用" inactive-text="关闭" />
-                    <el-button :icon="Plus" @click="addTool">新增工具</el-button>
+                    <el-button :icon="Plus" @click="addTool">新增入口</el-button>
                   </div>
                 </div>
                 <div class="tool-editor">
                   <article v-for="(tool, index) in activeRobot.tools" :key="index" class="tool-edit-card">
                     <div class="tool-edit-head">
                       <div>
-                        <strong>{{ tool.title || `工具 ${index + 1}` }}</strong>
+                        <strong>{{ tool.title || `入口 ${index + 1}` }}</strong>
                         <span>快捷入口 {{ index + 1 }}</span>
                       </div>
                       <el-button :icon="Delete" text @click="removeTool(index)" />
@@ -359,13 +362,13 @@
                       </div>
                     </el-form-item>
                     <el-form-item v-if="tool.actionType !== 'link'" label="点击后发送的问题">
-                      <el-input v-model="tool.prompt" maxlength="80" placeholder="用户点击该工具后自动发送的问题" />
+                      <el-input v-model="tool.prompt" maxlength="80" placeholder="用户点击该入口后自动发送的问题" />
                     </el-form-item>
                     <el-form-item v-else label="跳转链接地址">
                       <el-input v-model="tool.linkUrl" maxlength="300" placeholder="例如：https://example.com/help" />
                     </el-form-item>
                   </article>
-                  <div v-if="!activeRobot.tools.length" class="inline-empty">暂无常用工具</div>
+                  <div v-if="!activeRobot.tools.length" class="inline-empty">暂无快捷入口</div>
                 </div>
               </div>
             </el-tab-pane>
@@ -640,7 +643,7 @@
                   <div v-else class="inline-empty">已关闭常见问题</div>
                 </section>
                 <section class="preview-card">
-                  <h3>常用工具</h3>
+                  <h3>快捷入口</h3>
                   <div v-if="activeRobot.toolsEnabled !== false" class="preview-tools">
                     <span v-for="tool in activeRobot.tools.slice(0, 9)" :key="tool.title" :class="tool.tone">
                       <img v-if="tool.iconUrl" :src="tool.iconUrl" :alt="tool.title" />
@@ -653,7 +656,7 @@
                       <em>{{ tool.actionType === "link" ? "跳转" : "消息" }}</em>
                     </span>
                   </div>
-                  <div v-else class="inline-empty">已关闭常用工具</div>
+                  <div v-else class="inline-empty">已关闭快捷入口</div>
                 </section>
               </div>
             </el-tab-pane>
@@ -979,7 +982,7 @@ function removeQuestion(index: number) {
 
 function addTool() {
   activeRobot.value?.tools.push({
-    title: "新工具",
+    title: "新入口",
     iconName: defaultToolIconName,
     iconUrl: "",
     actionType: "message",
@@ -1154,6 +1157,34 @@ function consultUrl(robotId: string) {
 
 .robot-id-text {
   color: #475569;
+}
+
+.generated-id-display {
+  display: flex;
+  min-height: 40px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #475569;
+}
+
+.generated-id-display span {
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.generated-id-display em {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-style: normal;
+  color: #94a3b8;
 }
 
 .consult-link {

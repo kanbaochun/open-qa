@@ -29,6 +29,12 @@ const routes: RouteRecordRaw[] = [
     meta: { public: true },
   },
   {
+    path: "/source-preview/:documentId?",
+    name: "source-preview",
+    component: () => import("@/views/SourcePreviewView.vue"),
+    meta: { public: true },
+  },
+  {
     path: "/skills",
     name: "skills",
     component: () => import("@/views/SkillView.vue"),

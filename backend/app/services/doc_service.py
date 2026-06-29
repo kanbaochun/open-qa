@@ -13,6 +13,10 @@ import json
 import mimetypes
 import os
 import re
+import shutil
+import site
+import subprocess
+import sys
 import tempfile
 import uuid
 import zipfile
@@ -52,6 +56,7 @@ ALLOWED_EXTENSIONS = {
     ".ofd",
     ".ppt",
     ".pptx",
+    ".ods",
     ".wps",
     ".md",
     ".txt",
@@ -71,6 +76,7 @@ TEXT_DIRECT_EXTENSIONS = {".md", ".markdown", ".txt"}
 SPREADSHEET_EXTENSIONS = {".xlsx", ".csv"}
 ACTIVE_PARSE_STATUSES = {"queued", "parsing", "chunking"}
 OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION = {".ofd"}
+OFFICE_EXTENSIONS_REQUIRING_PDF_PREVIEW = {".docx", ".pptx", ".ods"}
 OOXML_EXTENSIONS_WITH_NATIVE_MARKDOWN = {".docx", ".pptx"}
 WPS_EXTENSIONS_WITH_NATIVE_MARKDOWN = {".wps"}
 LEGACY_OFFICE_EXTENSIONS_REQUIRING_UPGRADE = {".doc", ".ppt"}
@@ -1092,6 +1098,115 @@ def convert_ofd_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes, str]
     return bytes(pdf_content), pdf_filename
 
 
+def _find_soffice_binary() -> str | None:
+    env_binary = os.getenv("SOFFICE_BINARY") or os.getenv("LIBREOFFICE_BINARY")
+    runtime_bin_root = Path.home() / ".cache" / "codex-runtimes"
+    candidates = [
+        env_binary,
+        shutil.which("soffice"),
+        shutil.which("libreoffice"),
+        "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+    ]
+    if runtime_bin_root.exists():
+        candidates.extend(str(path) for path in runtime_bin_root.glob("*/dependencies/bin/soffice"))
+    return next((path for path in candidates if path and Path(path).exists()), None)
+
+
+def _office_preview_library_paths() -> list[str]:
+    paths: list[str] = []
+    configured = os.getenv("OFFICE_PREVIEW_LIBRARY_PATH", "")
+    paths.extend(path for path in configured.split(os.pathsep) if path)
+
+    runtime_root = Path.home() / ".cache" / "codex-runtimes"
+    if runtime_root.exists():
+        paths.extend(str(path) for path in runtime_root.glob("*/dependencies/native/*/*/lib"))
+        paths.extend(str(path) for path in runtime_root.glob("*/dependencies/python/lib/python*/site-packages/PIL/.dylibs"))
+
+    python_roots = [Path(sys.prefix), Path(sys.base_prefix)]
+    paths.extend(str(root / "lib") for root in python_roots)
+    try:
+        paths.extend(str(Path(path) / "PIL" / ".dylibs") for path in site.getsitepackages())
+    except Exception:
+        pass
+
+    unique_paths = list(dict.fromkeys(paths))
+    return [path for path in unique_paths if Path(path).exists()]
+
+
+def _office_preview_subprocess_env() -> dict[str, str]:
+    env = os.environ.copy()
+    library_paths = _office_preview_library_paths()
+    for name in ("DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH"):
+        existing = env.get(name)
+        combined_paths = [*library_paths]
+        if existing:
+            combined_paths.extend(path for path in existing.split(os.pathsep) if path)
+        if combined_paths:
+            env[name] = os.pathsep.join(list(dict.fromkeys(combined_paths)))
+    return env
+
+
+def convert_office_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes, str]:
+    soffice = _find_soffice_binary()
+    if not soffice:
+        raise ValueError("Office 原文件预览需要 LibreOffice/soffice，请安装 LibreOffice 或设置 SOFFICE_BINARY")
+
+    source_name = Path(filename or "document").name
+    source_ext = Path(source_name).suffix.lower()
+    if source_ext not in OFFICE_EXTENSIONS_REQUIRING_PDF_PREVIEW:
+        raise ValueError(f"不支持转换为 PDF 预览的 Office 文件类型: {filename}")
+
+    with tempfile.TemporaryDirectory(prefix="openqa_office_preview_") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        source_path = tmp_path / source_name
+        output_dir = tmp_path / "out"
+        profile_dir = tmp_path / "profile"
+        output_dir.mkdir()
+        profile_dir.mkdir()
+        source_path.write_bytes(content)
+
+        command = [
+            soffice,
+            "--headless",
+            "--nologo",
+            "--nofirststartwizard",
+            "--nodefault",
+            "--nolockcheck",
+            f"-env:UserInstallation={profile_dir.as_uri()}",
+            "--convert-to",
+            "pdf",
+            "--outdir",
+            str(output_dir),
+            str(source_path),
+        ]
+        try:
+            result = subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                env=_office_preview_subprocess_env(),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError("Office 文件转 PDF 预览超时") from exc
+
+        pdf_path = output_dir / f"{source_path.stem}.pdf"
+        if result.returncode != 0 or not pdf_path.exists():
+            detail = (result.stderr or result.stdout or "").strip()
+            message = "Office 文件转 PDF 预览失败"
+            if detail:
+                message = f"{message}: {detail[:500]}"
+            if "Library not loaded" in detail or "cannot open shared object file" in detail:
+                message = f"{message}。可通过 OFFICE_PREVIEW_LIBRARY_PATH 指定 LibreOffice 依赖库目录"
+            raise ValueError(message)
+
+        pdf_content = pdf_path.read_bytes()
+        if not pdf_content.startswith(b"%PDF"):
+            raise ValueError("Office 文件转 PDF 预览失败，未生成有效 PDF")
+        return pdf_content, f"{Path(filename).stem or 'document'}.pdf"
+
+
 def try_convert_einvoice_ofd_to_pdf(content: bytes) -> bytes | None:
     try:
         with zipfile.ZipFile(BytesIO(content)) as archive:
@@ -1615,6 +1730,8 @@ def convert_document_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes,
     ext = Path(filename).suffix.lower()
     if ext in OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION:
         return convert_ofd_to_pdf_bytes(content, filename)
+    if ext in OFFICE_EXTENSIONS_REQUIRING_PDF_PREVIEW:
+        return convert_office_to_pdf_bytes(content, filename)
     return content, filename
 
 

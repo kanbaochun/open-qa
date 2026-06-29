@@ -109,7 +109,7 @@
               </section>
 
               <section v-if="toolsEnabled && visibleTools.length" class="content-card tools-card">
-                <div class="card-title"><strong>常用工具</strong></div>
+                <div class="card-title"><strong>快捷入口</strong></div>
                 <div class="tool-grid">
                   <button
                     v-for="tool in visibleTools"
@@ -703,7 +703,7 @@ async function handleToolClick(tool: ConsultToolConfig) {
   if (tool.actionType === "link") {
     const url = normalizeToolUrl(tool.linkUrl || "");
     if (!url) {
-      ElMessage.warning("该工具未配置跳转链接");
+      ElMessage.warning("该入口未配置跳转链接");
       return;
     }
     window.open(url, "_blank", "noopener,noreferrer");
@@ -936,13 +936,23 @@ function parseSourceLinks(content: string): SourceLink[] {
               : "知识库原文";
         return {
           title: fileName,
-          url,
+          url: buildSourcePreviewUrl(fileName, documentId, url),
         };
       })
       .filter(Boolean) as SourceLink[];
   } catch {
     return [];
   }
+}
+
+function buildSourcePreviewUrl(title: string, documentId: unknown, sourceUrl: string): string {
+  const params = new URLSearchParams();
+  params.set("title", title || "来源文件");
+  if (documentId !== undefined && documentId !== null && String(documentId).trim()) {
+    return `/source-preview/${encodeURIComponent(String(documentId))}?${params.toString()}`;
+  }
+  params.set("url", sourceUrl);
+  return `/source-preview?${params.toString()}`;
 }
 
 function mergeSources(current: SourceLink[], incoming: SourceLink[]): SourceLink[] {

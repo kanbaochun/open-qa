@@ -3,7 +3,7 @@
     <section class="home-hero">
       <div class="hero-copy">
         <span class="eyebrow">Robot Service Console</span>
-        <h1>{{ greeting }}，{{ displayName }}</h1>
+        <h1>{{ greeting }}，{{ userNickname }}</h1>
         <p>机器人服务后台已就绪。</p>
       </div>
       <div class="hero-status">
@@ -132,7 +132,10 @@ const visibleEntries = computed(() =>
     item.superAdminOnly ? authStore.user?.isSuperAdmin : item.permission && authStore.hasPermission(item.permission)
   )
 );
-const displayName = computed(() => authStore.user?.displayName || authStore.user?.username || "用户");
+const userNickname = computed(() => {
+  const nickname = authStore.user?.displayName?.trim();
+  return nickname || authStore.user?.username || "用户";
+});
 const greeting = computed(() => {
   const hour = new Date().getHours();
   if (hour < 6) return "夜深了";

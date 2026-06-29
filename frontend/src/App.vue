@@ -30,7 +30,11 @@ import { Expand } from "@element-plus/icons-vue";
 const appStore = useAppStore();
 const route = useRoute();
 const isLoginRoute = computed(() => route.path === "/login");
-const isStandaloneRoute = computed(() => isLoginRoute.value || route.path.startsWith("/consult"));
+const isStandaloneRoute = computed(() =>
+  isLoginRoute.value ||
+  route.path.startsWith("/consult") ||
+  route.path.startsWith("/source-preview")
+);
 </script>
 
 <style>

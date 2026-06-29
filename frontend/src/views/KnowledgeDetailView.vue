@@ -37,7 +37,7 @@
               :show-file-list="false"
               :auto-upload="true"
               :http-request="handleQueuedUpload"
-              accept=".pdf,.doc,.docx,.ofd,.odt,.ppt,.pptx,.rtf,.wps,.md,.txt,.markdown,.xlsx,.csv,.png,.jpg,.jpeg,.gif,.bmp,.webp,.tif,.tiff"
+              accept=".pdf,.doc,.docx,.ofd,.odt,.ods,.ppt,.pptx,.rtf,.wps,.md,.txt,.markdown,.xlsx,.csv,.png,.jpg,.jpeg,.gif,.bmp,.webp,.tif,.tiff"
             >
               <el-button type="primary" :icon="Plus" :loading="store.uploading">
                 {{ uploadButtonText }}
@@ -753,11 +753,22 @@
       destroy-on-close
     >
       <div class="preview-frame-wrap">
+        <div v-if="previewLoading" class="preview-loading-overlay">
+          <div class="preview-loading-spinner" />
+          <strong>正在加载文件预览</strong>
+          <span>{{ previewLoadingHint }}</span>
+        </div>
+        <div v-else-if="previewLoadFailed" class="preview-error-overlay">
+          <strong>预览加载失败</strong>
+          <span>请稍后重试，或下载原文件查看。</span>
+        </div>
         <iframe
           v-if="previewUrl"
           class="preview-frame"
           :src="previewUrl"
           :title="selectedPreviewDoc?.filename || '文件预览'"
+          @load="handlePreviewLoaded"
+          @error="handlePreviewFailed"
         />
       </div>
     </el-dialog>
@@ -2046,16 +2057,68 @@ function downloadFile(doc: DocumentItem) {
 
 const showPreviewDialog = ref(false);
 const selectedPreviewDoc = ref<DocumentItem | null>(null);
+const previewLoading = ref(false);
+const previewLoadFailed = ref(false);
+let previewLoadingTimer: ReturnType<typeof setTimeout> | null = null;
 const previewUrl = computed(() =>
   selectedPreviewDoc.value
     ? getDocumentPreviewUrl(kbId.value, selectedPreviewDoc.value)
     : ""
 );
+const previewLoadingHint = computed(() => {
+  const ext = selectedPreviewDoc.value?.file_type?.replace(/^\./, "").toUpperCase();
+  if (ext === "DOCX" || ext === "PPTX") return "正在转换原文件版式，稍等片刻";
+  if (ext === "OFD") return "正在生成原文件预览，稍等片刻";
+  return "文件内容加载中";
+});
 
 function previewFile(doc: DocumentItem) {
+  resetPreviewLoadingState();
   selectedPreviewDoc.value = doc;
   showPreviewDialog.value = true;
 }
+
+function resetPreviewLoadingState() {
+  if (previewLoadingTimer) {
+    clearTimeout(previewLoadingTimer);
+    previewLoadingTimer = null;
+  }
+  previewLoading.value = true;
+  previewLoadFailed.value = false;
+  previewLoadingTimer = setTimeout(() => {
+    previewLoading.value = false;
+    previewLoadingTimer = null;
+  }, 45000);
+}
+
+function handlePreviewLoaded() {
+  if (previewLoadingTimer) {
+    clearTimeout(previewLoadingTimer);
+    previewLoadingTimer = null;
+  }
+  previewLoading.value = false;
+  previewLoadFailed.value = false;
+}
+
+function handlePreviewFailed() {
+  if (previewLoadingTimer) {
+    clearTimeout(previewLoadingTimer);
+    previewLoadingTimer = null;
+  }
+  previewLoading.value = false;
+  previewLoadFailed.value = true;
+}
+
+watch(showPreviewDialog, (visible) => {
+  if (!visible && previewLoadingTimer) {
+    clearTimeout(previewLoadingTimer);
+    previewLoadingTimer = null;
+  }
+  if (!visible) {
+    previewLoading.value = false;
+    previewLoadFailed.value = false;
+  }
+});
 
 const showChunksDrawer = ref(false);
 const chunksLoading = ref(false);
@@ -3205,9 +3268,11 @@ function rewriteChunkImageUrls(content: string): string {
 }
 
 .preview-frame-wrap {
+  position: relative;
   height: min(68vh, 680px);
   min-height: 420px;
   background: #f5f7fa;
+  overflow: hidden;
 }
 
 .preview-frame {
@@ -3216,6 +3281,50 @@ function rewriteChunkImageUrls(content: string): string {
   height: 100%;
   border: none;
   background: #fff;
+}
+
+.preview-loading-overlay,
+.preview-error-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  background: rgba(248, 250, 252, 0.92);
+  color: #4b5563;
+  text-align: center;
+}
+
+.preview-loading-overlay strong,
+.preview-error-overlay strong {
+  color: #1f2937;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.preview-loading-overlay span,
+.preview-error-overlay span {
+  color: #6b7280;
+  font-size: 13px;
+}
+
+.preview-loading-spinner {
+  width: 34px;
+  height: 34px;
+  border: 3px solid #dbeafe;
+  border-top-color: #409eff;
+  border-radius: 50%;
+  animation: preview-spin 0.8s linear infinite;
+}
+
+@keyframes preview-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .chunks-drawer-header {

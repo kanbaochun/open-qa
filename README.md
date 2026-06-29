@@ -550,7 +550,14 @@ xxx
 | `MINIO_SECURE` | 是否 HTTPS |
 | `MINIO_PUBLIC_BASE_URL` | 对外访问 MinIO 的 base URL |
 
-### 6.3 文档解析配置
+### 6.3 Office 原文件预览配置
+
+| 变量 | 说明 |
+| --- | --- |
+| `SOFFICE_BINARY` | `soffice`/LibreOffice 可执行文件路径，留空时自动查找 |
+| `OFFICE_PREVIEW_LIBRARY_PATH` | LibreOffice 依赖库路径，动态库缺失时配置，多个路径用系统路径分隔符连接 |
+
+### 6.4 文档解析配置
 
 | 变量 | 说明 |
 | --- | --- |
@@ -564,7 +571,7 @@ xxx
 | `DOCUMENT_CHUNK_WORKER_CONCURRENCY` | 文档切片/入库链路并发配置 |
 | `DOCUMENT_PARSE_ENGINE` | 解析引擎，例如 `markitdown` |
 
-### 6.4 LLM 切片配置
+### 6.5 LLM 切片配置
 
 | 变量 | 说明 |
 | --- | --- |
@@ -575,7 +582,7 @@ xxx
 | `LLM_CHUNK_ENABLE_THINKING` | 切片时是否开启 thinking |
 | `LLM_CHUNK_CONCURRENCY` | LLM 切片并发数 |
 
-### 6.5 图谱检索配置
+### 6.6 图谱检索配置
 
 | 变量 | 说明 |
 | --- | --- |

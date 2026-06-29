@@ -140,6 +140,9 @@ MINIO_IMAGE_PREFIX=images
 MINIO_SECURE=false
 MINIO_PUBLIC_BASE_URL=http://你的域名或IP:9000
 
+SOFFICE_BINARY=
+OFFICE_PREVIEW_LIBRARY_PATH=
+
 DOCUMENT_PARSE_ENGINE=markitdown
 DOCUMENT_PARSE_MARKITDOWN_ENABLE_PLUGINS=true
 DOCUMENT_PARSE_MARKITDOWN_ENABLE_THINKING=false
@@ -154,7 +157,10 @@ DOCUMENT_PARSE_MARKITDOWN_ENABLE_THINKING=false
 - `EMBEDDING_DIM`：向量维度，必须与数据库 `Vector(...)` 维度一致，当前默认 1024。
 - `MINIO_ENDPOINT`：后端访问 MinIO 的内网地址，不要带 `http://`。
 - `MINIO_PUBLIC_BASE_URL`：前端或 Markdown 图片最终访问 MinIO 的地址，需要浏览器可访问。
+- `SOFFICE_BINARY`：Office 原文件预览使用的 `soffice` 路径。留空时自动查找 `soffice`/`libreoffice`；ARM 环境需安装对应架构的 LibreOffice。
+- `OFFICE_PREVIEW_LIBRARY_PATH`：LibreOffice 依赖库路径，多个路径用系统路径分隔符连接；通常留空，仅在运行时报动态库缺失时配置。
 - `DOCUMENT_PARSE_ENGINE=markitdown`：文档解析固定使用 MarkItDown；生产环境不依赖 MineU。
+- `.docx`、`.pptx` 原文件预览会通过 LibreOffice 转 PDF 后在浏览器内展示；文档解析入库仍走 MarkItDown/内置解析链路。
 - `.ofd` 文件会先通过 `easyofd` 转成 PDF，再进入 MarkItDown 的 PDF 解析、切片和入库流程。
 - PDF 内嵌图片 OCR 如果必须保留，需要额外增加 PDF 页面渲染 + 多模态 OCR 的补充链路。
 

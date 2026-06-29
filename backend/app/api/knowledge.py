@@ -63,6 +63,7 @@ from app.services.doc_service import (
     validate_file,
     decode_text_content,
     is_direct_text_file,
+    parse_wps_to_markdown,
 )
 from app.services.parse_queue import enqueue_document_parse
 from app.services.graph_retrieval_service import (
@@ -108,15 +109,19 @@ def is_spreadsheet_preview_file(filename: str) -> bool:
     return Path(filename).suffix.lower() in {".csv", ".xlsx"}
 
 
+def is_wps_preview_file(filename: str) -> bool:
+    return Path(filename).suffix.lower() == ".wps"
+
+
 def is_pdf_preview_file(filename: str) -> bool:
     return Path(filename).suffix.lower() in {
         ".pdf",
         ".doc",
         ".docx",
+        ".ods",
         ".ofd",
         ".ppt",
         ".pptx",
-        ".wps",
     }
 
 
@@ -200,6 +205,17 @@ async def render_pdf_style_preview(filename: str, content: bytes) -> Response:
             "Content-Disposition": content_disposition("inline", pdf_filename),
         },
     )
+
+
+async def render_wps_preview(filename: str, content: bytes) -> HTMLResponse:
+    try:
+        markdown = await parse_wps_to_markdown(content, filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=415, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("WPS preview failed: %s", filename)
+        raise HTTPException(status_code=500, detail="WPS 文件预览生成失败") from exc
+    return render_public_text_document(filename, markdown)
 
 
 def content_disposition(disposition_type: str, filename: str) -> str:
@@ -1073,6 +1089,10 @@ async def preview_document(
         content = await load_document_original_bytes(doc)
         return render_spreadsheet_preview(doc.filename, content)
 
+    if is_wps_preview_file(doc.filename):
+        content = await load_document_original_bytes(doc)
+        return await render_wps_preview(doc.filename, content)
+
     if is_pdf_preview_file(doc.filename):
         content = await load_document_original_bytes(doc)
         return await render_pdf_style_preview(doc.filename, content)
@@ -1105,6 +1125,14 @@ async def public_document_original(doc_id: int):
     if is_direct_text_file(doc.filename):
         content = await load_document_original_bytes(doc)
         return render_public_text_document(doc.filename, decode_text_content(content))
+
+    if is_wps_preview_file(doc.filename):
+        content = await load_document_original_bytes(doc)
+        return await render_wps_preview(doc.filename, content)
+
+    if is_pdf_preview_file(doc.filename):
+        content = await load_document_original_bytes(doc)
+        return await render_pdf_style_preview(doc.filename, content)
 
     if doc.minio_url:
         return RedirectResponse(url=doc.minio_url)
