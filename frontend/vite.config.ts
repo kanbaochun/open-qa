@@ -1,4 +1,5 @@
 import { fileURLToPath, URL } from "node:url";
+import fs from "node:fs";
 
 import vue from "@vitejs/plugin-vue";
 import AutoImport from "unplugin-auto-import/vite";
@@ -8,7 +9,13 @@ import { defineConfig, loadEnv } from "vite";
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
-  const useHttps = env.VITE_DEV_HTTPS !== "false";
+  const useHttps = env.VITE_DEV_HTTPS === "true";
+  const httpsConfig = useHttps
+    ? {
+        key: fs.readFileSync(env.VITE_DEV_SSL_KEY || "certs/localhost.key"),
+        cert: fs.readFileSync(env.VITE_DEV_SSL_CERT || "certs/localhost.crt"),
+      }
+    : undefined;
 
   return {
     plugins: [
@@ -29,7 +36,7 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       port: 5173,
-      https: useHttps ? {} : undefined,
+      https: httpsConfig,
       proxy: {
         "/api": {
           target: env.VITE_DEV_API_PROXY_TARGET || "http://localhost:8000",

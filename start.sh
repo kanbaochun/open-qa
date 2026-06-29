@@ -4,6 +4,9 @@ set -e
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BACKEND_DIR="$ROOT_DIR/backend"
 FRONTEND_DIR="$ROOT_DIR/frontend"
+FRONTEND_CERT_DIR="$FRONTEND_DIR/certs"
+FRONTEND_CERT_KEY="$FRONTEND_CERT_DIR/localhost.key"
+FRONTEND_CERT_CRT="$FRONTEND_CERT_DIR/localhost.crt"
 
 cleanup() {
     echo ""
@@ -36,15 +39,24 @@ uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000 &
 BACKEND_PID=$!
 
 # 4. Start frontend
-echo "[4/4] 启动前端 (http://localhost:8001)..."
+echo "[4/4] 启动前端 (https://localhost:8001)..."
 cd "$FRONTEND_DIR"
+if [ ! -f "$FRONTEND_CERT_KEY" ] || [ ! -f "$FRONTEND_CERT_CRT" ]; then
+    echo "   生成本地 HTTPS 自签名证书..."
+    mkdir -p "$FRONTEND_CERT_DIR"
+    openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
+        -keyout "$FRONTEND_CERT_KEY" \
+        -out "$FRONTEND_CERT_CRT" \
+        -subj "/CN=localhost" \
+        -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1" >/dev/null 2>&1
+fi
 npm install --silent 2>/dev/null
-npm run dev -- --host 0.0.0.0 --port 8001 &
+VITE_DEV_HTTPS=true VITE_DEV_SSL_KEY="$FRONTEND_CERT_KEY" VITE_DEV_SSL_CERT="$FRONTEND_CERT_CRT" npm run dev -- --host 0.0.0.0 --port 8001 &
 FRONTEND_PID=$!
 
 echo ""
 echo "=== 服务已启动 ==="
-echo "前端: http://localhost:8001"
+echo "前端: https://localhost:8001"
 echo "后端: http://localhost:8000"
 echo "API文档: http://localhost:8000/docs"
 echo ""

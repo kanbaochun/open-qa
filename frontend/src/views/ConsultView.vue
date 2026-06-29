@@ -151,7 +151,9 @@
               <template v-if="message.role === 'assistant'">
                 <div class="message-bubble markdown-body assistant-card">
                   <div class="assistant-status" :class="`stage-${getAssistantStage(message)}`">
-                    <span class="status-orb" />
+                    <span class="status-orb" aria-hidden="true">
+                      {{ getAssistantStage(message) === "completed" ? "✓" : "" }}
+                    </span>
                     <span class="status-label">
                       {{ getAssistantStageLabel(message) }}
                     </span>
@@ -169,16 +171,17 @@
                       <el-icon :class="{ open: isSourcesOpen(message) }"><ArrowDown /></el-icon>
                     </button>
                     <div v-show="isSourcesOpen(message)" class="message-sources-list">
-                      <a
+                      <article
                         v-for="(source, index) in message.sources"
-                        :key="source.url"
+                        :key="source.key"
                         class="source-reference"
-                        :href="source.url"
-                        target="_blank"
-                        rel="noopener noreferrer"
                       >
                         <span class="source-name">{{ index + 1 }}. {{ source.title }}</span>
-                      </a>
+                        <div
+                          class="source-markdown markdown-body"
+                          v-html="renderMarkdown(source.content)"
+                        />
+                      </article>
                     </div>
                   </div>
                   <div
@@ -350,8 +353,9 @@ type PendingImage = ChatImageInput & {
 };
 
 type SourceLink = {
+  key: string;
   title: string;
-  url: string;
+  content: string;
 };
 
 type Conversation = {
@@ -1072,26 +1076,43 @@ function parseSourceLinks(content: string): SourceLink[] {
     const items = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.results) ? parsed.results : [];
     return items
       .map((item: Record<string, unknown>) => {
-        const documentId = item.document_id ?? item.fileId;
-        const explicitUrl =
-          typeof item.sourceUrl === "string"
-            ? item.sourceUrl
-            : typeof item.source_url === "string"
-              ? item.source_url
-              : "";
-        const url = explicitUrl || (documentId !== undefined && documentId !== null
-          ? `/api/knowledge/public/documents/${String(documentId)}/original`
-          : "");
-        if (!url) return null;
+        const documentId = item.document_id ?? item.documentId ?? item.fileId;
         const fileName =
           typeof item.fileName === "string"
             ? item.fileName
             : typeof item.filename === "string"
               ? item.filename
               : "知识库原文";
+        const summary =
+          typeof item.summary === "string"
+            ? item.summary.trim()
+            : typeof item.title === "string"
+              ? item.title.trim()
+              : "";
+        const chunkIndex = item.chunk_index ?? item.chunkIndex ?? item.chunkId;
+        const chunkId = item.id ?? item.chunk_id ?? item.chunkId;
+        const chunkContent =
+          typeof item.chunk_content === "string"
+            ? item.chunk_content
+            : typeof item.content === "string"
+              ? item.content
+              : typeof item.chunk === "string"
+                ? item.chunk
+                : typeof item.text === "string"
+                  ? item.text
+                  : "";
+        if (!chunkContent.trim()) return null;
+        const titleParts = [
+          fileName,
+          summary,
+          chunkIndex !== undefined && chunkIndex !== null ? `切片 ${String(chunkIndex)}` : "",
+        ].filter(Boolean);
+        const normalizedContentKey = chunkContent.replace(/\s+/g, " ").trim().slice(0, 500);
+        const keyParts = [documentId, chunkIndex, chunkId].filter((value) => value !== undefined && value !== null && String(value).trim());
         return {
-          title: fileName,
-          url: buildSourcePreviewUrl(fileName, documentId, url),
+          key: keyParts.length ? keyParts.join(":") : `${fileName}:${normalizedContentKey}`,
+          title: titleParts.join(" · "),
+          content: chunkContent,
         };
       })
       .filter(Boolean) as SourceLink[];
@@ -1100,25 +1121,15 @@ function parseSourceLinks(content: string): SourceLink[] {
   }
 }
 
-function buildSourcePreviewUrl(title: string, documentId: unknown, sourceUrl: string): string {
-  const params = new URLSearchParams();
-  params.set("title", title || "来源文件");
-  if (documentId !== undefined && documentId !== null && String(documentId).trim()) {
-    return `/source-preview/${encodeURIComponent(String(documentId))}?${params.toString()}`;
-  }
-  params.set("url", sourceUrl);
-  return `/source-preview?${params.toString()}`;
-}
-
 function mergeSources(current: SourceLink[], incoming: SourceLink[]): SourceLink[] {
-  const seen = new Set(current.map((item) => item.url));
+  const seen = new Set(current.map((item) => item.key));
   const next = [...current];
   for (const item of incoming) {
-    if (seen.has(item.url)) continue;
-    seen.add(item.url);
+    if (seen.has(item.key)) continue;
+    seen.add(item.key);
     next.push(item);
   }
-  return next.slice(0, 5);
+  return next;
 }
 
 async function submitFeedback(message: ConsultMessage, feedbackType: QualityFeedbackType) {

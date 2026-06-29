@@ -900,15 +900,34 @@ textarea {
 }
 
 .assistant-status.stage-completed {
-  border-color: rgba(203, 213, 225, 0.72);
-  background: rgba(248, 250, 252, 0.88);
-  color: #64748b;
-  box-shadow: none;
+  border-color: rgba(34, 197, 94, 0.38);
+  background:
+    linear-gradient(135deg, rgba(240, 253, 244, 0.96), rgba(255, 255, 255, 0.9)),
+    #fff;
+  color: #15803d;
+  box-shadow: 0 8px 20px rgba(34, 197, 94, 0.08);
 }
 
 .assistant-status.stage-completed .status-orb {
-  background: #94a3b8;
-  box-shadow: 0 0 0 4px rgba(148, 163, 184, 0.14);
+  display: grid;
+  width: 18px;
+  height: 18px;
+  place-items: center;
+  border: 1px solid rgba(34, 197, 94, 0.58);
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.96) 0 34%, transparent 35%),
+    linear-gradient(135deg, rgba(220, 252, 231, 0.98), rgba(134, 239, 172, 0.76)),
+    #dcfce7;
+  color: #16a34a;
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 1;
+  box-shadow:
+    0 0 0 3px rgba(34, 197, 94, 0.1),
+    0 0 14px rgba(34, 197, 94, 0.18),
+    inset 0 1px 2px rgba(255, 255, 255, 0.8),
+    inset 0 -1px 2px rgba(21, 128, 61, 0.08);
 }
 
 .status-label {
@@ -1043,26 +1062,67 @@ textarea {
 .source-reference {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 5px 6px;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid rgba(191, 219, 254, 0.68);
   border-radius: 7px;
-  color: #2563eb;
-  text-decoration: none;
-}
-
-.source-reference:hover {
-  background: rgba(219, 234, 254, 0.52);
-}
-
-.source-reference:hover .source-name {
-  text-decoration: underline;
+  background: rgba(255, 255, 255, 0.78);
 }
 
 .source-name {
-  color: #3b82f6;
+  color: #1d4ed8;
   font-size: 13.5px;
   font-weight: 700;
   line-height: 1.42;
+}
+
+.source-markdown {
+  max-height: 360px;
+  overflow: auto;
+  padding-top: 7px;
+  border-top: 1px solid rgba(226, 232, 240, 0.9);
+  color: #334155;
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+.source-markdown p {
+  margin: 0 0 8px;
+}
+
+.source-markdown img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 8px 0;
+  border-radius: 6px;
+  border: 1px solid rgba(203, 213, 225, 0.9);
+}
+
+.source-markdown table {
+  width: 100%;
+  margin: 8px 0;
+  border-collapse: collapse;
+}
+
+.source-markdown th,
+.source-markdown td {
+  padding: 7px 8px;
+  border: 1px solid rgba(203, 213, 225, 0.9);
+  text-align: left;
+  vertical-align: top;
+}
+
+.source-markdown th {
+  background: rgba(241, 245, 249, 0.9);
+  font-weight: 800;
+}
+
+.source-markdown pre {
+  overflow: auto;
+  padding: 10px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.06);
 }
 
 .consult-composer {
@@ -1792,6 +1852,11 @@ textarea {
   }
 
   .source-name {
+    font-size: 13px;
+  }
+
+  .source-markdown {
+    max-height: 300px;
     font-size: 13px;
   }
 

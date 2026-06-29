@@ -13,7 +13,7 @@ from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from fastapi.responses import HTMLResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from markdown_it import MarkdownIt
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -113,33 +113,29 @@ def get_preview_media_type(filename: str) -> str:
     return media_type or "application/octet-stream"
 
 
-def get_text_preview_media_type(filename: str) -> str:
-    ext = os.path.splitext(filename)[1].lower()
-    if ext in {".md", ".markdown"}:
-        return "text/markdown; charset=utf-8"
-    return "text/plain; charset=utf-8"
-
-
-def is_spreadsheet_preview_file(filename: str) -> bool:
-    return Path(filename).suffix.lower() in {".csv", ".xlsx"}
-
-
-def is_wps_preview_file(filename: str) -> bool:
-    return Path(filename).suffix.lower() == ".wps"
-
-
-def is_ooxml_preview_file(filename: str) -> bool:
-    return Path(filename).suffix.lower() in {".docx", ".pptx"}
+def is_text_preview_file(filename: str) -> bool:
+    return Path(filename).suffix.lower() in {".txt", ".md", ".markdown"}
 
 
 def is_pdf_preview_file(filename: str) -> bool:
+    return Path(filename).suffix.lower() == ".pdf"
+
+
+def is_image_preview_file(filename: str) -> bool:
     return Path(filename).suffix.lower() in {
-        ".pdf",
-        ".doc",
-        ".ods",
-        ".ofd",
-        ".ppt",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".bmp",
+        ".webp",
+        ".tif",
+        ".tiff",
     }
+
+
+def is_inline_preview_file(filename: str) -> bool:
+    return is_text_preview_file(filename) or is_pdf_preview_file(filename) or is_image_preview_file(filename)
 
 
 def _render_table_preview_page(title: str, tables: list[tuple[str, list[list[str]]]]) -> str:
@@ -253,28 +249,6 @@ def content_disposition(disposition_type: str, filename: str) -> str:
     return f'{disposition_type}; filename="{safe_ascii_name}"; filename*=UTF-8\'\'{encoded_name}'
 
 
-async def load_document_original_bytes(doc: Document) -> bytes:
-    object_name = doc.minio_object_name
-    if not object_name and getattr(doc, "minio_url", None):
-        object_name = object_name_from_public_url(doc.minio_url)
-
-    if object_name:
-        try:
-            return await asyncio.to_thread(download_object_bytes, object_name)
-        except Exception:
-            logger.exception("Failed to download document from MinIO: doc_id=%s object=%s", doc.id, object_name)
-
-    if doc.file_path and os.path.exists(doc.file_path):
-        return await asyncio.to_thread(Path(doc.file_path).read_bytes)
-
-    if doc.file_path:
-        upload_path = Path(UPLOAD_DIR) / Path(doc.file_path).name
-        if upload_path.exists():
-            return await asyncio.to_thread(upload_path.read_bytes)
-
-    raise HTTPException(status_code=404, detail="文件未找到")
-
-
 async def load_document_minio_bytes(doc: Document) -> bytes:
     object_name = doc.minio_object_name
     if not object_name and getattr(doc, "minio_url", None):
@@ -286,14 +260,14 @@ async def load_document_minio_bytes(doc: Document) -> bytes:
     try:
         return await asyncio.to_thread(download_object_bytes, object_name)
     except Exception as exc:
-        logger.exception("Failed to download preview document from MinIO: doc_id=%s object=%s", doc.id, object_name)
-        raise HTTPException(status_code=404, detail="MinIO 源文件读取失败，无法预览") from exc
+        logger.exception("Failed to download document from MinIO: doc_id=%s object=%s", doc.id, object_name)
+        raise HTTPException(status_code=404, detail="MinIO 源文件读取失败") from exc
 
 
 def render_public_text_document(filename: str, content: str) -> HTMLResponse:
     display_title = Path(filename or "知识库原文").stem
     safe_title = html.escape(display_title or filename or "知识库原文")
-    rendered_content = MarkdownIt("commonmark", {"html": False}).enable("table").render(content or "")
+    rendered_content = MarkdownIt("commonmark", {"html": True, "breaks": True}).enable("table").render(content or "")
     safe_content = sanitize_public_html(rendered_content)
     return HTMLResponse(
         f"""<!doctype html>
@@ -488,7 +462,77 @@ def sanitize_public_html(value: str) -> str:
     cleaned = re.sub(r"<\s*(script|style)[^>]*>[\s\S]*?<\s*/\s*\1\s*>", "", value or "", flags=re.I)
     cleaned = re.sub(r"\s+on[a-zA-Z]+\s*=\s*(['\"]).*?\1", "", cleaned)
     cleaned = re.sub(r"\s+href\s*=\s*(['\"])\s*javascript:[\s\S]*?\1", "", cleaned, flags=re.I)
-    return cleaned
+
+    allowed_tags = {
+        "a",
+        "blockquote",
+        "br",
+        "code",
+        "div",
+        "em",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "hr",
+        "img",
+        "li",
+        "ol",
+        "p",
+        "pre",
+        "s",
+        "span",
+        "strong",
+        "table",
+        "tbody",
+        "td",
+        "tfoot",
+        "th",
+        "thead",
+        "tr",
+        "ul",
+    }
+    allowed_attrs = {
+        "a": {"href", "title"},
+        "img": {"src", "alt", "title", "loading"},
+        "td": {"colspan", "rowspan", "align"},
+        "th": {"colspan", "rowspan", "align"},
+    }
+
+    def clean_tag(match: re.Match[str]) -> str:
+        tag = match.group(0)
+        closing = tag.startswith("</")
+        name_match = re.match(r"</?\s*([a-zA-Z0-9]+)", tag)
+        if not name_match:
+            return ""
+        name = name_match.group(1).lower()
+        if name not in allowed_tags:
+            return ""
+        if closing:
+            return f"</{name}>"
+        if tag.endswith("/>") and name in {"br", "hr", "img"}:
+            self_close = " /"
+        else:
+            self_close = ""
+        attrs: list[str] = []
+        for attr_match in re.finditer(r"([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(['\"])(.*?)\2", tag):
+            attr_name = attr_match.group(1).lower()
+            attr_value = attr_match.group(3).strip()
+            if attr_name not in allowed_attrs.get(name, set()):
+                continue
+            if attr_name in {"href", "src"} and re.match(r"(?i)\s*javascript:", attr_value):
+                continue
+            if attr_name in {"colspan", "rowspan"} and not re.fullmatch(r"\d{1,3}", attr_value):
+                continue
+            if attr_name == "align" and attr_value.lower() not in {"left", "center", "right"}:
+                continue
+            attrs.append(f'{attr_name}="{html.escape(attr_value, quote=True)}"')
+        attr_text = f" {' '.join(attrs)}" if attrs else ""
+        return f"<{name}{attr_text}{self_close}>"
+
+    return re.sub(r"</?\s*[a-zA-Z0-9]+(?:\s+[^<>]*)?/?>", clean_tag, cleaned)
 
 
 @router.get("/images/preview")
@@ -1165,35 +1209,26 @@ async def preview_document(
         if not doc or doc.knowledge_base_id != kb_id:
             raise HTTPException(status_code=404, detail="文档不存在")
 
-    if is_direct_text_file(doc.filename):
+    if is_inline_preview_file(doc.filename):
         content = await load_document_minio_bytes(doc)
-        return PlainTextResponse(
-            decode_text_content(content),
-            media_type=get_text_preview_media_type(doc.filename),
+        if is_text_preview_file(doc.filename):
+            return render_public_text_document(doc.filename, decode_text_content(content))
+        if is_pdf_preview_file(doc.filename):
+            return await render_pdf_style_preview(doc.filename, content)
+        return Response(
+            content,
+            media_type=get_preview_media_type(doc.filename),
+            headers={
+                "Content-Disposition": content_disposition("inline", doc.filename),
+            },
         )
-
-    if is_spreadsheet_preview_file(doc.filename):
-        content = await load_document_minio_bytes(doc)
-        return render_spreadsheet_preview(doc.filename, content)
-
-    if is_wps_preview_file(doc.filename):
-        content = await load_document_minio_bytes(doc)
-        return await render_wps_preview(doc.filename, content)
-
-    if is_ooxml_preview_file(doc.filename):
-        content = await load_document_minio_bytes(doc)
-        return await render_ooxml_preview(doc.filename, content)
-
-    if is_pdf_preview_file(doc.filename):
-        content = await load_document_minio_bytes(doc)
-        return await render_pdf_style_preview(doc.filename, content)
 
     content = await load_document_minio_bytes(doc)
     return Response(
         content,
-        media_type=get_preview_media_type(doc.filename),
+        media_type="application/octet-stream",
         headers={
-            "Content-Disposition": content_disposition("inline", doc.filename),
+            "Content-Disposition": content_disposition("attachment", doc.filename),
         },
     )
 
@@ -1205,32 +1240,26 @@ async def public_document_original(doc_id: int):
         if not doc:
             raise HTTPException(status_code=404, detail="文档不存在")
 
-    if is_direct_text_file(doc.filename):
+    if is_inline_preview_file(doc.filename):
         content = await load_document_minio_bytes(doc)
-        return render_public_text_document(doc.filename, decode_text_content(content))
-
-    if is_spreadsheet_preview_file(doc.filename):
-        content = await load_document_minio_bytes(doc)
-        return render_spreadsheet_preview(doc.filename, content)
-
-    if is_wps_preview_file(doc.filename):
-        content = await load_document_minio_bytes(doc)
-        return await render_wps_preview(doc.filename, content)
-
-    if is_ooxml_preview_file(doc.filename):
-        content = await load_document_minio_bytes(doc)
-        return await render_ooxml_preview(doc.filename, content)
-
-    if is_pdf_preview_file(doc.filename):
-        content = await load_document_minio_bytes(doc)
-        return await render_pdf_style_preview(doc.filename, content)
+        if is_text_preview_file(doc.filename):
+            return render_public_text_document(doc.filename, decode_text_content(content))
+        if is_pdf_preview_file(doc.filename):
+            return await render_pdf_style_preview(doc.filename, content)
+        return Response(
+            content,
+            media_type=get_preview_media_type(doc.filename),
+            headers={
+                "Content-Disposition": content_disposition("inline", doc.filename),
+            },
+        )
 
     content = await load_document_minio_bytes(doc)
     return Response(
         content,
-        media_type=get_preview_media_type(doc.filename),
+        media_type="application/octet-stream",
         headers={
-            "Content-Disposition": content_disposition("inline", doc.filename),
+            "Content-Disposition": content_disposition("attachment", doc.filename),
         },
     )
 
@@ -1289,7 +1318,7 @@ async def download_document(
         if not doc or doc.knowledge_base_id != kb_id:
             raise HTTPException(status_code=404, detail="文档不存在")
 
-    content = await load_document_original_bytes(doc)
+    content = await load_document_minio_bytes(doc)
     return Response(
         content,
         media_type="application/octet-stream",

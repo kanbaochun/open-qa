@@ -51,11 +51,8 @@ _llm_chunk_semaphore_limit = 0
 
 ALLOWED_EXTENSIONS = {
     ".pdf",
-    ".doc",
     ".docx",
     ".ofd",
-    ".ppt",
-    ".pptx",
     ".ods",
     ".wps",
     ".md",
@@ -74,10 +71,11 @@ ALLOWED_EXTENSIONS = {
 }
 TEXT_DIRECT_EXTENSIONS = {".md", ".markdown", ".txt"}
 SPREADSHEET_EXTENSIONS = {".xlsx", ".csv"}
+IMAGE_DIRECT_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff"}
 ACTIVE_PARSE_STATUSES = {"queued", "parsing", "chunking"}
 OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION = {".ofd"}
-OFFICE_EXTENSIONS_REQUIRING_PDF_PREVIEW = {".docx", ".pptx", ".ods"}
-OOXML_EXTENSIONS_WITH_NATIVE_MARKDOWN = {".docx", ".pptx"}
+OFFICE_EXTENSIONS_REQUIRING_PDF_PREVIEW = {".docx", ".ods"}
+OOXML_EXTENSIONS_WITH_NATIVE_MARKDOWN = {".docx"}
 WPS_EXTENSIONS_WITH_NATIVE_MARKDOWN = {".wps"}
 LEGACY_OFFICE_EXTENSIONS_REQUIRING_UPGRADE = {".doc", ".ppt"}
 UNSUPPORTED_OFFICE_EXTENSIONS = {".odt", ".rtf"}
@@ -121,6 +119,11 @@ LLM_MARKDOWN_CHUNK_PROMPT = """【任务描述】
 - 上一个段落的结束行号和下一个段落的开始行号一定相等，避免遗漏文字。
 - 结束行号是开区间，切片范围包含开始行号，不包含结束行号；最后一个切片的结束行号必须等于总行数，确保覆盖到最后一行。
 - 只返回 JSON 数组，不要返回 Markdown 代码块或额外解释。"""
+MARKITDOWN_IMAGE_DESCRIPTION_PROMPT = """请用中文详细描述这张图片，要求：
+- 说明图片中的主体、场景、文字、表格、图表、标识和关键细节。
+- 如果图片包含文字，请尽量转写原文。
+- 如果图片是截图、流程图、票据或表格，请按结构化方式描述其中信息。
+- 只输出中文描述，不要使用英文标题。"""
 
 UPLOAD_DIR = Path(__file__).parent.parent.parent / "uploads"
 UPLOAD_DIR.mkdir(exist_ok=True)
@@ -489,6 +492,26 @@ def _office_image_markdown(url: str, alt: str) -> str:
     return f"![{alt}]({url})"
 
 
+def normalize_markitdown_image_markdown(markdown: str) -> str:
+    replacements = {
+        "ImageSize": "图片尺寸",
+        "Title": "标题",
+        "Caption": "图注",
+        "Description": "图片描述",
+        "Keywords": "关键词",
+        "Artist": "创作者",
+        "Author": "作者",
+        "DateTimeOriginal": "原始拍摄时间",
+        "CreateDate": "创建时间",
+        "GPSPosition": "GPS 位置",
+    }
+    normalized = markdown
+    for source, target in replacements.items():
+        normalized = re.sub(rf"(?m)^{re.escape(source)}:", f"{target}：", normalized)
+    normalized = re.sub(r"(?im)^#\s*Description\s*:?\s*$", "# 图片描述", normalized)
+    return normalized
+
+
 def _upload_office_image(
     image_data: bytes,
     extension: str,
@@ -552,7 +575,7 @@ def _docx_paragraph_images(paragraph, filename: str, image_state: dict[str, str]
                 extension,
                 filename,
                 image_counter[0],
-                f"Image {image_counter[0]}",
+                f"图片 {image_counter[0]}",
             )
         refs.append(image_state[rel_id])
     return refs
@@ -585,7 +608,7 @@ def _docx_table_images_to_markdown(
             for paragraph in cell.paragraphs:
                 images = _docx_paragraph_images(paragraph, filename, image_state, image_counter)
                 for image in images:
-                    chunks.append(image.replace("![Image", f"![Table R{row_index}C{col_index} image", 1))
+                    chunks.append(image.replace("![图片", f"![表格第 {row_index} 行第 {col_index} 列图片", 1))
     return chunks
 
 
@@ -695,7 +718,7 @@ def _extract_pptx_shape(
                 extension,
                 filename,
                 image_counter[0],
-                f"Slide {slide_index} image {image_counter[0]}",
+                f"第 {slide_index} 页幻灯片图片 {image_counter[0]}",
             )
         )
         return chunks
@@ -719,7 +742,7 @@ def _parse_pptx_to_markdown_sync(content: bytes, filename: str) -> str:
 
     for slide_index, slide in enumerate(presentation.slides, start=1):
         title = _office_normalize_text(slide.shapes.title.text) if slide.shapes.title else ""
-        header = f"## Slide {slide_index}: {title}" if title else f"## Slide {slide_index}"
+        header = f"## 第 {slide_index} 页幻灯片：{title}" if title else f"## 第 {slide_index} 页幻灯片"
         chunks = [header]
 
         for shape in sorted(slide.shapes, key=_pptx_shape_position):
@@ -732,7 +755,7 @@ def _parse_pptx_to_markdown_sync(content: bytes, filename: str) -> str:
         except Exception:
             notes = ""
         if notes:
-            chunks.append("### Notes\n\n" + notes)
+            chunks.append("### 备注\n\n" + notes)
 
         slide_chunks.append("\n\n".join(chunk for chunk in chunks if chunk.strip()))
 
@@ -918,7 +941,30 @@ def raise_legacy_office_upgrade_required(filename: str) -> None:
 
 def raise_unsupported_office_format(filename: str) -> None:
     ext = Path(filename).suffix.lower()
-    raise ValueError(f"当前不支持解析 {ext} 文件，请转换为 .docx、.pptx、.pdf、.wps、.xlsx、.csv、.md 或 .txt 后重新上传。")
+    raise ValueError(f"当前不支持解析 {ext} 文件，请转换为 .docx、.pdf、.wps、.xlsx、.csv、.md 或 .txt 后重新上传。")
+
+
+def _is_probably_invalid_extracted_pdf_image(image_data: bytes) -> bool:
+    try:
+        from PIL import Image, ImageStat
+
+        with Image.open(BytesIO(image_data)) as image:
+            rgba = image.convert("RGBA")
+            alpha = rgba.getchannel("A")
+            if alpha.getextrema()[1] == 0:
+                return True
+
+            rgb = rgba.convert("RGB")
+            extrema = rgb.getextrema()
+            if all(channel_min <= 3 and channel_max <= 3 for channel_min, channel_max in extrema):
+                return True
+
+            stat = ImageStat.Stat(rgb)
+            if max(stat.mean) <= 3 and max(stat.stddev) <= 1:
+                return True
+    except Exception:
+        return False
+    return False
 
 
 def _upload_pdf_images(content: bytes, filename: str) -> dict[int, list[dict[str, str]]]:
@@ -945,6 +991,9 @@ def _upload_pdf_images(content: bytes, filename: str) -> dict[int, list[dict[str
             content_type = mimetypes.guess_type(output_name)[0] or "application/octet-stream"
             image_data = getattr(image, "data", b"")
             if not image_data:
+                continue
+            if _is_probably_invalid_extracted_pdf_image(image_data):
+                logger.info("Skip invalid PDF image extracted by PdfReader: %s", image_name)
                 continue
             url = upload_image_bytes(
                 image_data,
@@ -1048,25 +1097,25 @@ def _parse_readable_pdf_to_markdown_sync(content: bytes, filename: str) -> str |
 
     with pdfplumber.open(BytesIO(content)) as pdf:
         for page_index, page in enumerate(pdf.pages, start=1):
-            parts.extend([f"## Page {page_index}", ""])
+            parts.extend([f"## 第 {page_index} 页", ""])
 
             tables = [table for table in page.find_tables() if _is_probable_pdf_table(table)]
             text = _normalize_pdf_text(_extract_pdf_text_without_tables(page, tables))
             if text:
                 parts.extend([text, ""])
             else:
-                parts.extend(["_No extractable text found on this page._", ""])
+                parts.extend(["_本页未提取到可识别文本。_", ""])
 
             for table_index, table in enumerate(tables, start=1):
                 table_html = _pdf_table_to_html(table.extract())
                 if table_html:
-                    parts.extend([f"### Table {table_index}", "", table_html, ""])
+                    parts.extend([f"### 表格 {table_index}", "", table_html, ""])
 
             for image_index, image_item in enumerate(page_images.get(page_index, []), start=1):
                 image_url = image_item.get("url", "")
                 if not image_url:
                     continue
-                parts.append(f"![Page {page_index} image {image_index}]({image_url})")
+                parts.append(f"![第 {page_index} 页图片 {image_index}]({image_url})")
                 parts.append("")
 
     markdown = "\n".join(parts).rstrip()
@@ -1818,6 +1867,7 @@ def _parse_document_with_markitdown_sync(content: bytes, filename: str) -> str:
     source_ext = Path(source_filename).suffix.lower()
     if source_ext in DOCUMENT_EXTENSIONS_REQUIRING_PDF_CONVERSION:
         source_content, source_filename = convert_document_to_pdf_bytes(content, source_filename)
+    is_direct_image = source_ext in IMAGE_DIRECT_EXTENSIONS
 
     with tempfile.TemporaryDirectory(prefix="openqa_markitdown_") as tmp_dir:
         source_path = Path(tmp_dir) / source_filename
@@ -1826,12 +1876,15 @@ def _parse_document_with_markitdown_sync(content: bytes, filename: str) -> str:
             enable_plugins=settings.DOCUMENT_PARSE_MARKITDOWN_ENABLE_PLUGINS,
             llm_client=_build_markitdown_llm_client(),
             llm_model=settings.LLM_MODEL,
+            llm_prompt=MARKITDOWN_IMAGE_DESCRIPTION_PROMPT if is_direct_image else None,
         )
         result = converter.convert(str(source_path))
 
     markdown = getattr(result, "text_content", None) or getattr(result, "markdown", None)
     if not isinstance(markdown, str) or not markdown.strip():
         raise ValueError("MarkItDown 未返回 Markdown 内容")
+    if is_direct_image:
+        markdown = normalize_markitdown_image_markdown(markdown)
     return markdown
 
 

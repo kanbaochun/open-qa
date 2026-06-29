@@ -37,7 +37,7 @@
               :show-file-list="false"
               :auto-upload="true"
               :http-request="handleQueuedUpload"
-              accept=".pdf,.doc,.docx,.ofd,.odt,.ods,.ppt,.pptx,.rtf,.wps,.md,.txt,.markdown,.xlsx,.csv,.png,.jpg,.jpeg,.gif,.bmp,.webp,.tif,.tiff"
+              accept=".pdf,.docx,.ofd,.odt,.ods,.rtf,.wps,.md,.txt,.markdown,.xlsx,.csv,.png,.jpg,.jpeg,.gif,.bmp,.webp,.tif,.tiff"
             >
               <el-button type="primary" :icon="Plus" :loading="store.uploading">
                 {{ uploadButtonText }}
@@ -2152,6 +2152,11 @@ function downloadPreviewSource() {
   downloadFile(selectedPreviewDoc.value);
 }
 
+function isPreviewableDocument(doc: DocumentItem): boolean {
+  const ext = (doc.file_type || doc.filename.split(".").pop() || "").replace(/^\./, "").toLowerCase();
+  return ["pdf", "txt", "md", "markdown", "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff"].includes(ext);
+}
+
 const showPreviewDialog = ref(false);
 const selectedPreviewDoc = ref<DocumentItem | null>(null);
 const previewLoading = ref(false);
@@ -2164,12 +2169,17 @@ const previewUrl = computed(() =>
 );
 const previewLoadingHint = computed(() => {
   const ext = selectedPreviewDoc.value?.file_type?.replace(/^\./, "").toUpperCase();
-  if (ext === "DOCX" || ext === "PPTX") return "正在转换原文件版式，稍等片刻";
-  if (ext === "OFD") return "正在生成原文件预览，稍等片刻";
+  if (ext === "PDF") return "正在加载 PDF 文件";
+  if (ext === "TXT" || ext === "MD" || ext === "MARKDOWN") return "正在渲染文本内容";
+  if (selectedPreviewDoc.value && isPreviewableDocument(selectedPreviewDoc.value)) return "正在加载图片文件";
   return "文件内容加载中";
 });
 
 function previewFile(doc: DocumentItem) {
+  if (!isPreviewableDocument(doc)) {
+    downloadFile(doc);
+    return;
+  }
   resetPreviewLoadingState();
   selectedPreviewDoc.value = doc;
   showPreviewDialog.value = true;

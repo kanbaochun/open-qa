@@ -15,6 +15,7 @@ build/
 node_modules/
 dist/
 .vite/
+frontend/certs/
 
 # IDE
 .idea/
