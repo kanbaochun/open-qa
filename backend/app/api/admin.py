@@ -41,7 +41,6 @@ SIDEBAR_PERMISSION_MENU_CODES = {
     "robot_manage",
     "knowledge",
     "data_manage",
-    "skills",
     "sensitive_words",
     "annotation_manage",
     "annotation_auto",

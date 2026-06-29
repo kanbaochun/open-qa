@@ -98,6 +98,9 @@ MARKDOWN_STRUCTURE_CHUNK_CONFIG = {
 }
 MARKDOWN_STRUCTURE_MIN_MAX_CHARS = MARKDOWN_STRUCTURE_CHUNK_CONFIG["max_chars"]
 SHORT_DOCUMENT_SINGLE_CHUNK_MAX_CHARS = 2000
+PDF_HEADER_FOOTER_MARGIN_RATIO = 0.075
+PDF_HEADER_FOOTER_MIN_MARGIN = 32.0
+PDF_HEADER_FOOTER_MAX_MARGIN = 72.0
 LLM_MARKDOWN_CHUNK_PROMPT = """【任务描述】
 你是一个智能文档切分助手，按照【切分原则】对【输入文本】进行切分，严格按照【输出格式】回复。
 
@@ -406,12 +409,24 @@ def _import_pdf_reader():
 
 
 def _normalize_pdf_text(text: str) -> str:
-    lines = [line.rstrip() for line in text.splitlines()]
-    while lines and not lines[0].strip():
-        lines.pop(0)
-    while lines and not lines[-1].strip():
-        lines.pop()
-    return "\n".join(lines)
+    normalized_lines: list[str] = []
+    previous_blank = False
+
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    for raw_line in text.splitlines():
+        line = raw_line.replace("\t", " ").strip()
+        line = re.sub(r"[ \u3000]{2,}", " ", line)
+        if not line:
+            if normalized_lines and not previous_blank:
+                normalized_lines.append("")
+            previous_blank = True
+            continue
+        normalized_lines.append(line)
+        previous_blank = False
+
+    while normalized_lines and not normalized_lines[-1]:
+        normalized_lines.pop()
+    return "\n".join(normalized_lines)
 
 
 def _is_inside_bbox(item: dict, bbox: tuple[float, float, float, float]) -> bool:
@@ -421,6 +436,46 @@ def _is_inside_bbox(item: dict, bbox: tuple[float, float, float, float]) -> bool
     return x0 <= item_x <= x1 and top <= item_y <= bottom
 
 
+def _pdf_header_footer_margin(page) -> float:
+    height = float(getattr(page, "height", 0) or 0)
+    if height <= 0:
+        return 0
+    return min(
+        PDF_HEADER_FOOTER_MAX_MARGIN,
+        max(PDF_HEADER_FOOTER_MIN_MARGIN, height * PDF_HEADER_FOOTER_MARGIN_RATIO),
+    )
+
+
+def _pdf_item_vertical_center(item: dict) -> float | None:
+    try:
+        top = float(item["top"])
+        bottom = float(item["bottom"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (top + bottom) / 2
+
+
+def _is_pdf_header_footer_item(page, item: dict) -> bool:
+    margin = _pdf_header_footer_margin(page)
+    if margin <= 0:
+        return False
+    center = _pdf_item_vertical_center(item)
+    if center is None:
+        return False
+    height = float(getattr(page, "height", 0) or 0)
+    return center <= margin or center >= height - margin
+
+
+def _is_pdf_header_footer_bbox(page, bbox: tuple[float, float, float, float]) -> bool:
+    margin = _pdf_header_footer_margin(page)
+    if margin <= 0:
+        return False
+    _x0, top, _x1, bottom = bbox
+    center = (float(top) + float(bottom)) / 2
+    height = float(getattr(page, "height", 0) or 0)
+    return center <= margin or center >= height - margin
+
+
 def _extract_pdf_text_without_tables(page, tables) -> str:
     from pdfplumber.utils import extract_text
 
@@ -428,7 +483,8 @@ def _extract_pdf_text_without_tables(page, tables) -> str:
     chars = [
         char
         for char in page.chars
-        if not any(_is_inside_bbox(char, bbox) for bbox in table_bboxes)
+        if not _is_pdf_header_footer_item(page, char)
+        and not any(_is_inside_bbox(char, bbox) for bbox in table_bboxes)
     ]
     if not chars:
         return ""
@@ -944,23 +1000,55 @@ def raise_unsupported_office_format(filename: str) -> None:
     raise ValueError(f"当前不支持解析 {ext} 文件，请转换为 .docx、.pdf、.wps、.xlsx、.csv、.md 或 .txt 后重新上传。")
 
 
+def _flatten_pil_image_on_white(image) -> object:
+    from PIL import Image
+
+    if image.mode in {"RGBA", "LA"} or "transparency" in image.info:
+        rgba = image.convert("RGBA")
+        background = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+        background.alpha_composite(rgba)
+        return background.convert("RGB")
+    if image.mode == "CMYK":
+        return image.convert("RGB")
+    if image.mode != "RGB":
+        return image.convert("RGB")
+    return image
+
+
+def _pil_image_to_png_bytes(image) -> bytes:
+    output = BytesIO()
+    _flatten_pil_image_on_white(image).save(output, format="PNG")
+    return output.getvalue()
+
+
+def _normalize_extracted_pdf_image_bytes(image_data: bytes) -> bytes | None:
+    try:
+        from PIL import Image
+
+        with Image.open(BytesIO(image_data)) as image:
+            return _pil_image_to_png_bytes(image)
+    except Exception:
+        logger.exception("Failed to normalize extracted PDF image")
+        return None
+
+
 def _is_probably_invalid_extracted_pdf_image(image_data: bytes) -> bool:
     try:
         from PIL import Image, ImageStat
 
         with Image.open(BytesIO(image_data)) as image:
-            rgba = image.convert("RGBA")
-            alpha = rgba.getchannel("A")
-            if alpha.getextrema()[1] == 0:
-                return True
-
-            rgb = rgba.convert("RGB")
+            rgb = _flatten_pil_image_on_white(image)
             extrema = rgb.getextrema()
             if all(channel_min <= 3 and channel_max <= 3 for channel_min, channel_max in extrema):
                 return True
 
             stat = ImageStat.Stat(rgb)
-            if max(stat.mean) <= 3 and max(stat.stddev) <= 1:
+            pixel_count = max(rgb.width * rgb.height, 1)
+            histogram = rgb.convert("L").histogram()
+            dark_ratio = sum(histogram[:32]) / pixel_count
+            bright_ratio = sum(histogram[224:]) / pixel_count
+            colorfulness = max(stat.stddev)
+            if dark_ratio >= 0.62 and bright_ratio <= 0.28 and colorfulness <= 95:
                 return True
     except Exception:
         return False
@@ -987,18 +1075,20 @@ def _upload_pdf_images(content: bytes, filename: str) -> dict[int, list[dict[str
             if not _is_allowed_markdown_image_extension(suffix):
                 logger.info("Skip PDF image with unsupported extension: %s", image_name)
                 continue
-            output_name = f"p{page_index}-{image_index}{suffix}"
-            content_type = mimetypes.guess_type(output_name)[0] or "application/octet-stream"
             image_data = getattr(image, "data", b"")
             if not image_data:
                 continue
             if _is_probably_invalid_extracted_pdf_image(image_data):
                 logger.info("Skip invalid PDF image extracted by PdfReader: %s", image_name)
                 continue
+            normalized_image = _normalize_extracted_pdf_image_bytes(image_data)
+            if not normalized_image:
+                continue
+            output_name = f"p{page_index}-{image_index}.png"
             url = upload_image_bytes(
-                image_data,
-                suffix,
-                content_type,
+                normalized_image,
+                ".png",
+                "image/png",
                 folder=image_folder,
                 filename=output_name,
                 compact_name=True,
@@ -1018,7 +1108,9 @@ def _upload_pdf_images(content: bytes, filename: str) -> dict[int, list[dict[str
                     continue
                 image_items = []
                 for image_index, image in enumerate(page.images or [], start=1):
-                    image_bytes = _pdfplumber_image_to_png_bytes(image, Image)
+                    if _is_pdf_header_footer_item(page, image):
+                        continue
+                    image_bytes = _pdfplumber_image_crop_to_png_bytes(page, image) or _pdfplumber_image_to_png_bytes(image, Image)
                     if not image_bytes:
                         continue
                     output_name = f"p{page_index}-{image_index}.png"
@@ -1067,13 +1159,25 @@ def _pdfplumber_image_to_png_bytes(image: dict, image_module) -> bytes | None:
             return None
 
         pil_image = image_module.frombytes(mode, (width, height), raw[: expected_lengths[mode]])
-        if pil_image.mode == "CMYK":
-            pil_image = pil_image.convert("RGB")
-        output = BytesIO()
-        pil_image.save(output, format="PNG")
-        return output.getvalue()
+        return _pil_image_to_png_bytes(pil_image)
     except Exception:
         logger.exception("Failed to decode PDF image stream")
+        return None
+
+
+def _pdfplumber_image_crop_to_png_bytes(page, image: dict) -> bytes | None:
+    try:
+        bbox = (
+            float(image["x0"]),
+            float(image["top"]),
+            float(image["x1"]),
+            float(image["bottom"]),
+        )
+        cropped = page.crop(bbox, strict=False)
+        rendered = cropped.to_image(resolution=160, antialias=True)
+        return _pil_image_to_png_bytes(rendered.original)
+    except Exception:
+        logger.exception("Failed to render PDF image crop")
         return None
 
 
@@ -1099,7 +1203,12 @@ def _parse_readable_pdf_to_markdown_sync(content: bytes, filename: str) -> str |
         for page_index, page in enumerate(pdf.pages, start=1):
             parts.extend([f"## 第 {page_index} 页", ""])
 
-            tables = [table for table in page.find_tables() if _is_probable_pdf_table(table)]
+            tables = [
+                table
+                for table in page.find_tables()
+                if _is_probable_pdf_table(table)
+                and not _is_pdf_header_footer_bbox(page, table.bbox)
+            ]
             text = _normalize_pdf_text(_extract_pdf_text_without_tables(page, tables))
             if text:
                 parts.extend([text, ""])

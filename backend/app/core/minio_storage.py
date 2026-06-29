@@ -1,6 +1,7 @@
 """MinIO storage helpers for uploaded files and parsed images."""
 
 from dataclasses import dataclass
+from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
 import re
@@ -97,6 +98,32 @@ def ensure_bucket() -> None:
 def build_public_url(object_name: str) -> str:
     base_url = settings.MINIO_PUBLIC_BASE_URL.rstrip("/")
     return f"{base_url}/{settings.MINIO_BUCKET}/{object_name}"
+
+
+def presigned_download_url(
+    object_name: str,
+    filename: str | None = None,
+    expires_seconds: int = 3600,
+) -> str:
+    response_headers = {}
+    if filename:
+        response_headers["response-content-disposition"] = _content_disposition_attachment(filename)
+    return _client.presigned_get_object(
+        settings.MINIO_BUCKET,
+        object_name,
+        expires=timedelta(seconds=max(60, expires_seconds)),
+        response_headers=response_headers or None,
+    )
+
+
+def _content_disposition_attachment(filename: str) -> str:
+    from urllib.parse import quote
+
+    original_name = Path(filename or "download").name
+    suffix = Path(original_name).suffix
+    ascii_name = f"download{suffix or ''}"
+    encoded_name = quote(original_name)
+    return f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded_name}'
 
 
 def object_name_from_public_url(url: str) -> str | None:

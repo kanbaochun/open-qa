@@ -78,20 +78,6 @@
       </div>
     </div>
 
-    <div v-if="can('skill:list')" class="sidebar-divider" />
-
-    <!-- Skills Navigation -->
-    <div v-if="can('skill:list')" class="section">
-      <div
-        class="nav-item"
-        :class="{ active: route.path === '/skills' }"
-        @click="handleSkillsClick"
-      >
-        <el-icon class="item-icon"><DataAnalysis /></el-icon>
-        <span>技能管理</span>
-      </div>
-    </div>
-
     <div v-if="can('sensitive-word:list')" class="sidebar-divider" />
 
     <!-- Sensitive Words Navigation -->
@@ -201,7 +187,6 @@ import {
   ArrowRight,
   CircleCheck,
   CollectionTag,
-  DataAnalysis,
   EditPen,
   Fold,
   FolderOpened,
@@ -244,13 +229,6 @@ function can(permission: string) {
 
 function canAny(permissions: string[]) {
   return permissions.some((permission) => can(permission));
-}
-
-function handleSkillsClick() {
-  appStore.setMode("chat");
-  if (route.path !== "/skills") {
-    router.push("/skills");
-  }
 }
 
 function handleLogout() {

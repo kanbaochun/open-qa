@@ -63,7 +63,6 @@ import { useRouter } from "vue-router";
 import {
   ArrowRight,
   CollectionTag,
-  DataAnalysis,
   FolderOpened,
   Lock,
   Management,
@@ -96,13 +95,6 @@ const entries = [
     path: "/knowledge",
     permission: "knowledge:list",
     icon: FolderOpened,
-  },
-  {
-    title: "技能管理",
-    subtitle: "维护智能体可调用的业务技能",
-    path: "/skills",
-    permission: "skill:list",
-    icon: DataAnalysis,
   },
   {
     title: "敏感词",

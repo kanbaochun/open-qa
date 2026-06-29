@@ -20,7 +20,12 @@ from sqlalchemy import func, select
 
 from app.core.security import get_current_user, require_admin, require_permission
 from app.core.embedding_config import load_embedding_config, save_embedding_config
-from app.core.minio_storage import download_object_bytes, object_name_from_public_url
+from app.core.minio_storage import (
+    build_public_url,
+    download_object_bytes,
+    object_name_from_public_url,
+    presigned_download_url,
+)
 from app.models.base import async_session
 from app.models.knowledge import Document, DocumentChunk, KnowledgeBase, KnowledgeFaq
 from app.schemas.knowledge import (
@@ -102,6 +107,12 @@ class EmbeddingModelConfigPayload(BaseModel):
     base_url: str = Field(..., min_length=1, max_length=1000)
     model: str = Field(..., min_length=1, max_length=200)
     api_key: str = Field(default="", max_length=1000)
+
+
+class DocumentDownloadLinkResponse(BaseModel):
+    url: str
+    filename: str
+    expires_in: int | None = None
 
 
 def _sse_event(event: str, data: dict) -> str:
@@ -250,9 +261,7 @@ def content_disposition(disposition_type: str, filename: str) -> str:
 
 
 async def load_document_minio_bytes(doc: Document) -> bytes:
-    object_name = doc.minio_object_name
-    if not object_name and getattr(doc, "minio_url", None):
-        object_name = object_name_from_public_url(doc.minio_url)
+    object_name = get_document_minio_object_name(doc)
 
     if not object_name:
         raise HTTPException(status_code=404, detail="文件未上传到 MinIO，无法预览源文件")
@@ -262,6 +271,26 @@ async def load_document_minio_bytes(doc: Document) -> bytes:
     except Exception as exc:
         logger.exception("Failed to download document from MinIO: doc_id=%s object=%s", doc.id, object_name)
         raise HTTPException(status_code=404, detail="MinIO 源文件读取失败") from exc
+
+
+def get_document_minio_object_name(doc: Document) -> str | None:
+    object_name = doc.minio_object_name
+    if not object_name and getattr(doc, "minio_url", None):
+        object_name = object_name_from_public_url(doc.minio_url)
+    return object_name
+
+
+def get_document_minio_download_url(doc: Document) -> tuple[str, int | None]:
+    object_name = get_document_minio_object_name(doc)
+    if not object_name:
+        raise HTTPException(status_code=404, detail="文件未上传到 MinIO，无法下载源文件")
+
+    expires_in = 3600
+    try:
+        return presigned_download_url(object_name, doc.filename, expires_seconds=expires_in), expires_in
+    except Exception:
+        logger.exception("Failed to build MinIO presigned URL: doc_id=%s object=%s", doc.id, object_name)
+        return getattr(doc, "minio_url", None) or build_public_url(object_name), None
 
 
 def render_public_text_document(filename: str, content: str) -> HTMLResponse:
@@ -1318,13 +1347,11 @@ async def download_document(
         if not doc or doc.knowledge_base_id != kb_id:
             raise HTTPException(status_code=404, detail="文档不存在")
 
-    content = await load_document_minio_bytes(doc)
-    return Response(
-        content,
-        media_type="application/octet-stream",
-        headers={
-            "Content-Disposition": content_disposition("attachment", doc.filename),
-        },
+    url, expires_in = get_document_minio_download_url(doc)
+    return DocumentDownloadLinkResponse(
+        url=url,
+        filename=doc.filename,
+        expires_in=expires_in,
     )
 
 

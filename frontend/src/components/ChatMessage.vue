@@ -51,8 +51,45 @@ defineEmits<{
 
 const renderedContent = computed(() => {
   const raw = marked.parse(props.message.content) as string;
-  return DOMPurify.sanitize(raw);
+  const wrapper = document.createElement("div");
+  wrapper.innerHTML = DOMPurify.sanitize(raw);
+  wrapper.querySelectorAll<HTMLAnchorElement>("a[href]").forEach((link) => normalizeRenderedLink(link));
+  return wrapper.innerHTML;
 });
+
+function normalizeRenderedLink(link: HTMLAnchorElement) {
+  const trailingPunctuation = "）)]}，。；、！？,.!?;:";
+  let moved = "";
+  while (link.textContent && trailingPunctuation.includes(link.textContent.slice(-1))) {
+    moved = `${link.textContent.slice(-1)}${moved}`;
+    link.textContent = link.textContent.slice(0, -1);
+  }
+  if (moved) {
+    link.after(document.createTextNode(moved));
+  }
+
+  let href = link.getAttribute("href") || "";
+  while (href) {
+    let changed = false;
+    for (const punctuation of trailingPunctuation) {
+      const encoded = encodeURIComponent(punctuation);
+      if (href.endsWith(encoded)) {
+        href = href.slice(0, -encoded.length);
+        changed = true;
+        break;
+      }
+      if (href.endsWith(punctuation)) {
+        href = href.slice(0, -punctuation.length);
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) break;
+  }
+  if (href) {
+    link.setAttribute("href", href);
+  }
+}
 </script>
 
 <style scoped>

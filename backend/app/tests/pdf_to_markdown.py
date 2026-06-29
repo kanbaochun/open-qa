@@ -33,12 +33,24 @@ def write_images(reader: PdfReader, assets_dir: Path, markdown_path: Path) -> di
 
 
 def normalize_text(text: str) -> str:
-    lines = [line.rstrip() for line in text.splitlines()]
-    while lines and not lines[0].strip():
-        lines.pop(0)
-    while lines and not lines[-1].strip():
-        lines.pop()
-    return "\n".join(lines)
+    normalized_lines: list[str] = []
+    previous_blank = False
+
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    for raw_line in text.splitlines():
+        line = raw_line.replace("\t", " ").strip()
+        line = re.sub(r"[ \u3000]{2,}", " ", line)
+        if not line:
+            if normalized_lines and not previous_blank:
+                normalized_lines.append("")
+            previous_blank = True
+            continue
+        normalized_lines.append(line)
+        previous_blank = False
+
+    while normalized_lines and not normalized_lines[-1]:
+        normalized_lines.pop()
+    return "\n".join(normalized_lines)
 
 
 def is_inside_bbox(item: dict, bbox: tuple[float, float, float, float]) -> bool:

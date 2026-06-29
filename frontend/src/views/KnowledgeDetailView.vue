@@ -851,9 +851,9 @@ import { useKnowledgeStore } from "@/stores/knowledge";
 import { useAuthStore } from "@/stores/auth";
 import {
   buildKnowledgeGraph,
+  getDocumentDownloadLink,
   getDocumentPreviewUrl,
   getFaqImportTemplateUrl,
-  getDownloadUrl,
   getKnowledgeGraphNodeDetail,
   getKnowledgeGraphPreview,
   getKnowledgeGraphStatus,
@@ -2136,15 +2136,20 @@ async function handleFaqImport(options: UploadRequestOptions): Promise<void> {
   }
 }
 
-function downloadFile(doc: DocumentItem) {
-  const url = getDownloadUrl(kbId.value, doc.id);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = doc.filename || "download";
-  link.rel = "noopener";
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+async function downloadFile(doc: DocumentItem) {
+  try {
+    const result = await getDocumentDownloadLink(kbId.value, doc.id);
+    const link = document.createElement("a");
+    link.href = result.url;
+    link.download = result.filename || doc.filename || "download";
+    link.rel = "noopener";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  } catch (error) {
+    console.error(error);
+    ElMessage.error("获取文件下载链接失败");
+  }
 }
 
 function downloadPreviewSource() {

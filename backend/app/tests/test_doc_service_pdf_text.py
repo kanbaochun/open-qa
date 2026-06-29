@@ -1,0 +1,65 @@
+from io import BytesIO
+
+from PIL import Image
+
+from app.services.doc_service import (
+    _is_pdf_header_footer_bbox,
+    _is_pdf_header_footer_item,
+    _normalize_extracted_pdf_image_bytes,
+    _normalize_pdf_text,
+    _pdf_header_footer_margin,
+)
+
+
+def test_normalize_pdf_text_removes_layout_indentation_and_large_blank_areas():
+    text = """
+
+        条件。
+              政采云与该CA公司已完成系统对接。登录平台后，在        CA绑定与解绑        页
+
+
+
+
+
+          面，绑定CA证书的弹窗中，会显示系统已对接可用的CA服务商。
+
+            ○ 如招标文件中有指定CA类型，则需要使用对应的CA。
+    """
+
+    normalized = _normalize_pdf_text(text)
+
+    assert normalized.startswith("条件。")
+    assert "    条件" not in normalized
+    assert "\n\n\n" not in normalized
+    assert "在 CA绑定与解绑 页" in normalized
+    assert "○ 如招标文件中有指定CA类型，则需要使用对应的CA。" in normalized
+
+
+def test_normalize_extracted_pdf_image_flattens_transparency_on_white():
+    image = Image.new("RGBA", (4, 4), (0, 0, 0, 0))
+    image.putpixel((1, 1), (45, 45, 45, 255))
+    source = BytesIO()
+    image.save(source, format="PNG")
+
+    normalized = _normalize_extracted_pdf_image_bytes(source.getvalue())
+
+    assert normalized is not None
+    with Image.open(BytesIO(normalized)) as result:
+        assert result.mode == "RGB"
+        assert result.getpixel((0, 0)) == (255, 255, 255)
+        assert result.getpixel((1, 1)) == (45, 45, 45)
+
+
+def test_pdf_header_footer_detection_uses_page_margins():
+    class Page:
+        height = 800
+
+    page = Page()
+
+    assert _pdf_header_footer_margin(page) == 60
+    assert _is_pdf_header_footer_item(page, {"top": 12, "bottom": 24})
+    assert _is_pdf_header_footer_item(page, {"top": 775, "bottom": 790})
+    assert not _is_pdf_header_footer_item(page, {"top": 120, "bottom": 136})
+    assert _is_pdf_header_footer_bbox(page, (0, 10, 500, 30))
+    assert _is_pdf_header_footer_bbox(page, (0, 760, 500, 790))
+    assert not _is_pdf_header_footer_bbox(page, (0, 100, 500, 140))

@@ -44,6 +44,12 @@ export interface DocumentBatchParseResponse {
   queued: number;
 }
 
+export interface DocumentDownloadLinkResponse {
+  url: string;
+  filename: string;
+  expires_in?: number | null;
+}
+
 export interface EmbeddingModelConfig {
   protocol: string;
   base_url: string;
@@ -546,8 +552,14 @@ export async function buildKnowledgeGraph(
 
 // ── 下载 / 预览 ────────────────────────────────────────
 
-export function getDownloadUrl(kbId: number, docId: number): string {
-  return withToken(apiUrl(`/knowledge/bases/${kbId}/documents/${docId}/download`));
+export async function getDocumentDownloadLink(
+  kbId: number,
+  docId: number
+): Promise<DocumentDownloadLinkResponse> {
+  const res = await client.get<DocumentDownloadLinkResponse>(
+    `/knowledge/bases/${kbId}/documents/${docId}/download`
+  );
+  return res.data;
 }
 
 export function getPreviewUrl(kbId: number, docId: number): string {
