@@ -1,6 +1,8 @@
 import json
 import logging
+import re
 import time
+from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -8,7 +10,7 @@ from sqlalchemy.exc import ProgrammingError
 from starlette.responses import StreamingResponse
 from app.core.agent import stream_agent_response
 from app.core.security import get_current_user
-from app.api.consult_page import get_robot_prompt_config, get_robot_sensitive_word_config
+from app.api.consult_page import get_robot_model_config, get_robot_prompt_config, get_robot_sensitive_word_config
 from app.models.base import async_session
 from app.models.chat import ConsultationMetric
 from app.models.knowledge import KnowledgeBase
@@ -18,6 +20,13 @@ from app.services.sensitive_word_service import find_sensitive_word
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
+
+MAX_IMAGE_COUNT = 5
+MAX_IMAGE_DATA_URL_LENGTH = 12 * 1024 * 1024
+IMAGE_DATA_URL_RE = re.compile(
+    r"^data:image/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\r\n]+$",
+    re.IGNORECASE,
+)
 
 
 def _sse_event(event: str, data: dict) -> str:
@@ -71,6 +80,44 @@ def _parse_history(value) -> list[dict[str, str]]:
     return history
 
 
+def _parse_image_inputs(value) -> list[dict[str, str]]:
+    if value in (None, ""):
+        return []
+    if not isinstance(value, list):
+        raise HTTPException(status_code=400, detail="images 必须是数组")
+    if len(value) > MAX_IMAGE_COUNT:
+        raise HTTPException(status_code=400, detail=f"最多只能上传 {MAX_IMAGE_COUNT} 张图片")
+
+    images: list[dict[str, str]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        data_url = str(item.get("data_url") or item.get("dataUrl") or "").strip()
+        if not data_url:
+            continue
+        if len(data_url) > MAX_IMAGE_DATA_URL_LENGTH or not IMAGE_DATA_URL_RE.match(data_url):
+            raise HTTPException(status_code=400, detail="图片格式不支持，仅支持 png、jpg、jpeg、webp、gif")
+        images.append({"data_url": data_url})
+    return images
+
+
+def _build_user_message(content: str, images: list[dict[str, str]]) -> dict[str, Any]:
+    if not images:
+        return {"role": "user", "content": content}
+
+    blocks: list[dict[str, Any]] = []
+    if content:
+        blocks.append({"type": "text", "text": content})
+    for image in images:
+        blocks.append({"type": "image_url", "image_url": {"url": image["data_url"]}})
+    return {"role": "user", "content": blocks}
+
+
+def _ensure_multimodal_allowed(images: list[dict[str, str]], model_config: dict[str, Any]) -> None:
+    if images and str(model_config.get("modelType") or "").lower() != "multimodal":
+        raise HTTPException(status_code=400, detail="当前机器人未配置多模态模型，不能发送图片")
+
+
 async def _sensitive_block_reply(content: str, robot_id: str | None) -> str | None:
     config = await get_robot_sensitive_word_config(robot_id or None)
     if not config.get("enabled"):
@@ -114,6 +161,7 @@ async def public_direct_stream_chat_endpoint(body: dict):
 
 async def _stream_direct_chat(body: dict, source: str):
     content = str(body.get("content", "")).strip()
+    images = _parse_image_inputs(body.get("images"))
     chat_history = _parse_history(body.get("history"))
     request_source = str(body.get("source") or source).strip()[:50] or source
     service_id = str(body.get("service_id") or "").strip()[:80]
@@ -124,10 +172,12 @@ async def _stream_direct_chat(body: dict, source: str):
     robot_id = str(body.get("robot_id") or "").strip()[:120]
     robot_name = str(body.get("robot_name") or "").strip()[:120]
 
-    if not content:
+    if not content and not images:
         raise HTTPException(status_code=400, detail="Content is required")
 
     prompts = await get_robot_prompt_config(robot_id or None)
+    model_config = await get_robot_model_config(robot_id or None)
+    _ensure_multimodal_allowed(images, model_config)
     blocked_reply = await _sensitive_block_reply(content, robot_id)
 
     async def save_metric(
@@ -143,7 +193,7 @@ async def _stream_direct_chat(body: dict, source: str):
                         source=request_source,
                         robot_id=robot_id,
                         robot_name=robot_name,
-                        question=content,
+                        question=content or "[图片]",
                         answer=answer,
                         response_ms=response_ms,
                         status=status,
@@ -172,7 +222,7 @@ async def _stream_direct_chat(body: dict, source: str):
                 robot_name=robot_name,
                 user_id=user_id,
                 user_type=user_type,
-                question=content,
+                question=content or "[图片]",
                 answer=answer or "",
             )
         except Exception:
@@ -189,11 +239,12 @@ async def _stream_direct_chat(body: dict, source: str):
                 yield _sse_data({"content": blocked_reply})
                 yield _sse_data("[DONE]")
             else:
-                messages = [*chat_history, {"role": "user", "content": content}]
+                messages = [*chat_history, _build_user_message(content, images)]
                 async for event_type, data in stream_agent_response(
                     messages,
                     knowledge_base_ids=[],
                     system_prompt=prompts.get("answer"),
+                    model_config=model_config,
                 ):
                     if event_type == "token":
                         chunk = str(data.get("content", ""))
@@ -235,6 +286,7 @@ async def _stream_direct_chat(body: dict, source: str):
 
 async def _stream_chat(body: dict):
     content = str(body.get("content", "")).strip()
+    images = _parse_image_inputs(body.get("images"))
     knowledge_base_ids = _parse_int_list(body.get("knowledge_base_ids"), "knowledge_base_ids")
     chat_history = _parse_history(body.get("history"))
     source = str(body.get("source") or "consult").strip()[:50] or "consult"
@@ -246,11 +298,13 @@ async def _stream_chat(body: dict):
     robot_id = str(body.get("robot_id") or "").strip()[:120]
     robot_name = str(body.get("robot_name") or "").strip()[:120]
 
-    if not content:
+    if not content and not images:
         raise HTTPException(status_code=400, detail="Content is required")
 
     await _ensure_knowledge_bases(knowledge_base_ids)
     prompts = await get_robot_prompt_config(robot_id or None)
+    model_config = await get_robot_model_config(robot_id or None)
+    _ensure_multimodal_allowed(images, model_config)
     blocked_reply = await _sensitive_block_reply(content, robot_id)
 
     async def save_metric(
@@ -266,7 +320,7 @@ async def _stream_chat(body: dict):
                         source=source,
                         robot_id=robot_id,
                         robot_name=robot_name,
-                        question=content,
+                        question=content or "[图片]",
                         answer=answer,
                         response_ms=response_ms,
                         status=status,
@@ -295,7 +349,7 @@ async def _stream_chat(body: dict):
                 robot_name=robot_name,
                 user_id=user_id,
                 user_type=user_type,
-                question=content,
+                question=content or "[图片]",
                 answer=answer or "",
             )
         except Exception:
@@ -312,11 +366,12 @@ async def _stream_chat(body: dict):
                 yield _sse_event("token", {"content": blocked_reply})
                 yield _sse_event("done", {"content": blocked_reply})
             else:
-                messages = [*chat_history, {"role": "user", "content": content}]
+                messages = [*chat_history, _build_user_message(content, images)]
                 async for event_type, data in stream_agent_response(
                     messages,
                     knowledge_base_ids=knowledge_base_ids,
                     system_prompt=prompts.get("answer"),
+                    model_config=model_config,
                 ):
                     if event_type == "token":
                         answer += str(data.get("content", ""))

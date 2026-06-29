@@ -61,6 +61,23 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     return kb;
   }
 
+  async function refreshKnowledgeBaseCount(id: number) {
+    try {
+      const kb = await knowledgeApi.getKnowledgeBase(id);
+      const exists = knowledgeBases.value.some((item) => item.id === id);
+      if (exists) {
+        knowledgeBases.value = knowledgeBases.value.map((item) =>
+          item.id === id ? kb : item
+        );
+      } else {
+        knowledgeBases.value = [kb, ...knowledgeBases.value];
+      }
+      kbLoaded.value = true;
+    } catch {
+      await loadKnowledgeBases(true);
+    }
+  }
+
   // ── 文档管理 ──────────────────────────────────────────
   const documents = ref<DocumentItem[]>([]);
   const documentTotal = ref(0);
@@ -172,6 +189,7 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
       await knowledgeApi.uploadDocument(kbId, file);
       if (refresh) {
         await loadDocuments(kbId);
+        await refreshKnowledgeBaseCount(kbId);
       }
     } finally {
       uploading.value = false;
@@ -211,6 +229,7 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
       const workerCount = Math.min(Math.max(1, concurrency), files.length);
       await Promise.all(Array.from({ length: workerCount }, () => uploadNext()));
       await loadDocuments(kbId);
+      await refreshKnowledgeBaseCount(kbId);
       return {
         total: uploadTotal.value,
         completed: uploadCompleted.value,
@@ -229,6 +248,7 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     try {
       const doc = await knowledgeApi.createMarkdownDocument(kbId, payload);
       await loadDocuments(kbId, 1, documentPageSize.value, documentSearchKeyword.value);
+      await refreshKnowledgeBaseCount(kbId);
       return doc;
     } finally {
       markdownSaving.value = false;
@@ -240,6 +260,7 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     documents.value = documents.value.filter((d) => d.id !== id);
     documentTotal.value = Math.max(0, documentTotal.value - 1);
     await loadDocuments(kbId);
+    await refreshKnowledgeBaseCount(kbId);
     if (documents.value.length === 0 && documentPage.value > 1) {
       await loadDocuments(kbId, documentPage.value - 1, documentPageSize.value);
     }

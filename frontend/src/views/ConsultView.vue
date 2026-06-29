@@ -1,5 +1,5 @@
 <template>
-  <div class="robot-consult-page">
+  <div class="robot-consult-page" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
     <aside class="consult-sidebar">
       <div class="robot-brand">
         <div class="robot-logo">
@@ -11,12 +11,19 @@
           <strong>{{ pageConfig.brand.name }}</strong>
           <span>{{ pageConfig.brand.subtitle }}</span>
         </div>
-        <el-icon class="side-fold"><Fold /></el-icon>
+        <button
+          class="side-fold"
+          type="button"
+          :title="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
+          @click="sidebarCollapsed = !sidebarCollapsed"
+        >
+          <el-icon><Fold /></el-icon>
+        </button>
       </div>
 
       <button class="new-chat" type="button" @click="startNewConversation">
         <el-icon><ChatDotRound /></el-icon>
-        开启新对话
+        <span>开启新对话</span>
       </button>
 
       <section v-if="questionsEnabled && sidebarQuestions.length" class="side-section hot-section">
@@ -212,19 +219,56 @@
                   </div>
                 </div>
               </template>
-              <div v-else class="message-bubble user-bubble">{{ message.content }}</div>
+              <div v-else class="message-bubble user-bubble">
+                <div v-if="message.images?.length" class="user-message-images">
+                  <img
+                    v-for="(image, index) in message.images"
+                    :key="`${message.messageId}-image-${index}`"
+                    :src="image.data_url"
+                    :alt="image.name || `图片 ${index + 1}`"
+                  />
+                </div>
+                <div v-if="message.content" class="user-message-text">{{ message.content }}</div>
+              </div>
             </div>
           </article>
         </section>
       </div>
 
       <footer class="consult-composer">
-        <div class="input-box">
+        <div class="input-box" :class="{ 'with-images': pendingImages.length > 0, 'image-enabled': supportsImageInput }">
+          <div v-if="pendingImages.length" class="composer-image-list">
+            <div v-for="(image, index) in pendingImages" :key="image.id" class="composer-image-item">
+              <img :src="image.data_url" :alt="image.name || `图片 ${index + 1}`" />
+              <button type="button" title="移除图片" @click="removePendingImage(image.id)">
+                <el-icon><Close /></el-icon>
+              </button>
+            </div>
+          </div>
           <textarea
             v-model="inputValue"
             :placeholder="activePlaceholder"
             @keydown.enter.exact.prevent="handleSend"
+            @paste="handleInputPaste"
           />
+          <input
+            ref="imageInputRef"
+            type="file"
+            accept="image/png,image/jpeg,image/jpg,image/webp,image/gif"
+            multiple
+            hidden
+            @change="handleImageFileChange"
+          />
+          <button
+            v-if="supportsImageInput"
+            class="image-button"
+            type="button"
+            title="添加图片"
+            :disabled="pendingImages.length >= MAX_IMAGE_COUNT"
+            @click="imageInputRef?.click()"
+          >
+            <el-icon><Picture /></el-icon>
+          </button>
           <button
             class="voice-button"
             :class="{ listening: voiceListening }"
@@ -247,7 +291,7 @@
           >
             <span class="stop-icon" />
           </button>
-          <button v-else class="send-button" type="button" :disabled="!inputValue.trim()" @click="handleSend">
+          <button v-else class="send-button" type="button" :disabled="!canSendMessage" @click="handleSend">
             <el-icon><Promotion /></el-icon>
           </button>
         </div>
@@ -267,14 +311,16 @@ import {
   ArrowDown,
   ChatDotRound,
   Clock,
+  Close,
   CopyDocument,
   Delete,
   Fold,
+  Picture,
   Promotion,
   Search,
 } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { streamPublicChat, type ChatHistoryMessage } from "@/api/chat";
+import { streamPublicChat, type ChatHistoryMessage, type ChatImageInput } from "@/api/chat";
 import {
   defaultConsultPageConfig,
   defaultToolIconName,
@@ -293,8 +339,14 @@ type ConsultMessage = {
   messageId: string;
   role: "user" | "assistant";
   content: string;
+  images?: ChatImageInput[];
   sources?: SourceLink[];
   feedbackType?: QualityFeedbackType;
+};
+
+type PendingImage = ChatImageInput & {
+  id: string;
+  size: number;
 };
 
 type SourceLink = {
@@ -314,11 +366,16 @@ const STORAGE_KEY = "openqa.consult.conversations";
 const GUEST_ID_KEY = "openqa.consult.guestId";
 const DEFAULT_DOCUMENT_TITLE = "智能问答后台管理";
 const DEFAULT_FAVICON_HREF = "/favicon.svg";
+const MAX_IMAGE_COUNT = 5;
+const MAX_IMAGE_SIZE = 8 * 1024 * 1024;
+const SUPPORTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"]);
 const marked = new Marked();
 const route = useRoute();
 
 const scrollRef = ref<HTMLElement | null>(null);
+const imageInputRef = ref<HTMLInputElement | null>(null);
 const inputValue = ref("");
+const pendingImages = ref<PendingImage[]>([]);
 const streaming = ref(false);
 const streamingContent = ref("");
 const streamingThinking = ref("");
@@ -334,6 +391,7 @@ const openedSourceMessages = ref(new Set<string>());
 const errorText = ref("");
 const questionPage = ref(0);
 const historyOpen = ref(true);
+const sidebarCollapsed = ref(false);
 const activeMode = ref("platform");
 const activeConversationId = ref<number | null>(null);
 const shouldStickToBottom = ref(true);
@@ -385,11 +443,19 @@ const visibleTools = computed(() => {
 
 const toolsEnabled = computed(() => pageConfig.value.toolsEnabled !== false);
 
+const supportsImageInput = computed(() => pageConfig.value.modelConfig?.modelType === "multimodal");
+
+const canSendMessage = computed(() => {
+  return !streaming.value && Boolean(inputValue.value.trim() || pendingImages.value.length);
+});
+
 const assistantDisplayName = computed(() => {
   return pageConfig.value.brand.assistantName || pageConfig.value.brand.name || defaultConsultPageConfig.brand.assistantName;
 });
 
 const activePlaceholder = computed(() => {
+  const robotPlaceholder = pageConfig.value.inputPlaceholder?.trim();
+  if (robotPlaceholder) return robotPlaceholder;
   return modes.value.find((mode) => mode.value === activeMode.value)?.placeholder || modes.value[0]?.placeholder || "";
 });
 
@@ -452,6 +518,9 @@ async function loadPageConfig() {
   } catch {
     pageConfig.value = structuredClone(defaultConsultPageConfig);
   }
+  if (pageConfig.value.modelConfig?.modelType !== "multimodal") {
+    pendingImages.value = [];
+  }
   applyRobotBrowserBrand(pageConfig.value);
 }
 
@@ -492,6 +561,7 @@ function loadConversations() {
           ? item.messages.map((message: ConsultMessage) => ({
             ...message,
             messageId: message.messageId || createMessageId(message.role),
+            images: Array.isArray(message.images) ? message.images.slice(0, MAX_IMAGE_COUNT) : [],
             sources: Array.isArray(message.sources) ? message.sources : [],
             feedbackType: message.feedbackType,
           }))
@@ -544,6 +614,8 @@ function startNewConversation() {
   openedSourceMessages.value = new Set();
   errorText.value = "";
   inputValue.value = "";
+  pendingImages.value = [];
+  if (imageInputRef.value) imageInputRef.value.value = "";
 }
 
 function selectConversation(id: number) {
@@ -699,6 +771,78 @@ async function sendQuestion(question: string) {
   await handleSend();
 }
 
+async function handleInputPaste(event: ClipboardEvent) {
+  const files = Array.from(event.clipboardData?.files || []).filter((file) => file.type.startsWith("image/"));
+  if (!files.length) return;
+  if (!supportsImageInput.value) {
+    event.preventDefault();
+    ElMessage.warning("当前机器人未配置多模态模型，不能发送图片");
+    return;
+  }
+  event.preventDefault();
+  await addImageFiles(files);
+}
+
+async function handleImageFileChange(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const files = Array.from(input.files || []);
+  input.value = "";
+  await addImageFiles(files);
+}
+
+async function addImageFiles(files: File[]) {
+  if (!supportsImageInput.value) {
+    ElMessage.warning("当前机器人未配置多模态模型，不能发送图片");
+    return;
+  }
+
+  const remain = MAX_IMAGE_COUNT - pendingImages.value.length;
+  if (remain <= 0) {
+    ElMessage.warning(`最多只能添加 ${MAX_IMAGE_COUNT} 张图片`);
+    return;
+  }
+
+  const accepted: File[] = [];
+  for (const file of files) {
+    if (!SUPPORTED_IMAGE_TYPES.has(file.type)) {
+      ElMessage.warning("仅支持 png、jpg、jpeg、webp、gif 图片");
+      continue;
+    }
+    if (file.size > MAX_IMAGE_SIZE) {
+      ElMessage.warning("单张图片不能超过 8MB");
+      continue;
+    }
+    accepted.push(file);
+  }
+
+  const selected = accepted.slice(0, remain);
+  if (accepted.length > remain) {
+    ElMessage.warning(`最多只能添加 ${MAX_IMAGE_COUNT} 张图片`);
+  }
+  const images = await Promise.all(selected.map(readImageAsDataUrl));
+  pendingImages.value = [...pendingImages.value, ...images];
+}
+
+function readImageAsDataUrl(file: File): Promise<PendingImage> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      resolve({
+        id: `img_${crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}_${Math.random()}`}`,
+        data_url: String(reader.result || ""),
+        name: file.name,
+        size: file.size,
+      });
+    };
+    reader.onerror = () => reject(reader.error || new Error("图片读取失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function removePendingImage(id: string) {
+  pendingImages.value = pendingImages.value.filter((image) => image.id !== id);
+}
+
 async function handleToolClick(tool: ConsultToolConfig) {
   if (tool.actionType === "link") {
     const url = normalizeToolUrl(tool.linkUrl || "");
@@ -736,10 +880,17 @@ function buildHistory(): ChatHistoryMessage[] {
 
 async function handleSend() {
   const content = inputValue.value.trim();
-  if (!content || streaming.value) return;
+  if (!canSendMessage.value) return;
+  if (pendingImages.value.length && !supportsImageInput.value) {
+    ElMessage.warning("当前机器人未配置多模态模型，不能发送图片");
+    pendingImages.value = [];
+    return;
+  }
 
   stopVoiceInput();
-  ensureConversation(content);
+  const images = pendingImages.value.map(({ data_url, name }) => ({ data_url, name }));
+  const conversationTitle = content || `图片咨询（${images.length}张）`;
+  ensureConversation(conversationTitle);
   const history = buildHistory();
   const userMessageId = createMessageId("user");
   const assistantMessageId = createMessageId("assistant");
@@ -748,8 +899,11 @@ async function handleSend() {
     messageId: userMessageId,
     role: "user",
     content,
+    images,
   });
   inputValue.value = "";
+  pendingImages.value = [];
+  if (imageInputRef.value) imageInputRef.value.value = "";
   streaming.value = true;
   streamingContent.value = "";
   streamingThinking.value = "";
@@ -814,6 +968,7 @@ async function handleSend() {
     assistantMessageId,
     robotId: pageConfig.value.id || getRouteRobotId() || "default",
     robotName: pageConfig.value.name || pageConfig.value.brand.name || "",
+    images,
     signal: activeAbortController.value.signal,
   });
 }

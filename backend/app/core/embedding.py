@@ -3,6 +3,7 @@ import logging
 from openai import APIConnectionError, APIError, APITimeoutError, OpenAI
 
 from app.config import settings
+from app.core.embedding_config import load_embedding_config
 
 logger = logging.getLogger(__name__)
 MAX_EMBEDDING_BATCH_SIZE = 10
@@ -24,6 +25,9 @@ def truncate_embedding_text(text: str) -> str:
 
 
 def get_embedding_base_url() -> str:
+    config = load_embedding_config()
+    if config["base_url"]:
+        return config["base_url"]
     if settings.EMBEDDING_BASE_URL.strip():
         return settings.EMBEDDING_BASE_URL.strip()
     if settings.LLM_BASE_URL.strip():
@@ -35,7 +39,15 @@ def get_embedding_base_url() -> str:
 
 
 def get_embedding_api_key() -> str:
-    return settings.EMBEDDING_API_KEY.strip() or settings.LLM_API_KEY
+    return load_embedding_config()["api_key"].strip() or settings.EMBEDDING_API_KEY.strip() or settings.LLM_API_KEY
+
+
+def get_embedding_model() -> str:
+    return load_embedding_config()["model"].strip() or settings.EMBEDDING_MODEL
+
+
+def get_embedding_protocol() -> str:
+    return load_embedding_config()["protocol"].strip().lower() or "openai"
 
 
 def get_embedding_batch_size() -> int:
@@ -74,6 +86,9 @@ def get_embeddings(texts: list[str]) -> list[list[float]]:
             batch_size,
         )
     embeddings: list[list[float]] = []
+    protocol = get_embedding_protocol()
+    if protocol not in {"openai", "openai-compatible"}:
+        raise EmbeddingError(f"暂不支持的向量化模型协议: {protocol}")
 
     try:
         client = OpenAI(
@@ -84,7 +99,7 @@ def get_embeddings(texts: list[str]) -> list[list[float]]:
         for start in range(0, len(embedding_texts), batch_size):
             batch = embedding_texts[start : start + batch_size]
             response = client.embeddings.create(
-                model=settings.EMBEDDING_MODEL,
+                model=get_embedding_model(),
                 input=batch,
             )
             embeddings.extend(_parse_embedding_response(response.model_dump(), len(batch)))

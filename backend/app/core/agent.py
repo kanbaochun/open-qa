@@ -9,6 +9,7 @@ from langchain_core.messages import ToolMessage
 from app.config import settings
 from deepagents import create_deep_agent
 from deepagents.backends import LocalShellBackend
+from langchain_anthropic import ChatAnthropic
 from langchain_openai import ChatOpenAI
 from app.schemas.agent_prompt import AGENT_SYSTEM_PROMPT
 from app.services.doc_service import (
@@ -73,17 +74,26 @@ def sync_agent_skill_files(
         )
 
 
-def should_use_llm_wiki_dir(messages: list[dict[str, str]]) -> bool:
+def should_use_llm_wiki_dir(messages: list[dict]) -> bool:
     for message in reversed(messages):
         if message.get("role") != "user":
             continue
-        content = str(message.get("content") or "").lower()
+        raw_content = message.get("content")
+        if isinstance(raw_content, list):
+            content = " ".join(
+                str(item.get("text") or "")
+                for item in raw_content
+                if isinstance(item, dict) and item.get("type") == "text"
+            ).lower()
+        else:
+            content = str(raw_content or "").lower()
         return any(trigger in content for trigger in LLM_WIKI_TRIGGERS)
     return False
 
 
 def create_agent(
     model_name: str | None = None,
+    model_config: dict | None = None,
     knowledge_base_id: int | None = None,
     knowledge_base_ids: list[int] | None = None,
     tool_loop: asyncio.AbstractEventLoop | None = None,
@@ -103,6 +113,13 @@ def create_agent(
     scoped_knowledge_base_ids = list(dict.fromkeys(knowledge_base_ids or []))
     if knowledge_base_id is not None and not scoped_knowledge_base_ids:
         scoped_knowledge_base_ids = [knowledge_base_id]
+
+    llm_protocol = str((model_config or {}).get("protocol") or "openai").strip().lower()
+    if llm_protocol not in {"openai", "openai-compatible", "dashscope-compatible", "anthropic"}:
+        raise ValueError(f"暂不支持的模型协议: {llm_protocol}")
+    llm_model = model_name or str((model_config or {}).get("model") or settings.LLM_MODEL).strip()
+    llm_api_key = str((model_config or {}).get("apiKey") or settings.LLM_API_KEY).strip()
+    llm_base_url = str((model_config or {}).get("baseUrl") or settings.LLM_BASE_URL).strip()
 
     def normalize_top_k(top_k: int) -> int:
         try:
@@ -316,18 +333,28 @@ def create_agent(
                 items.append(item)
         return sorted(items, key=lambda row: float(row.get("score", 0)), reverse=True)[:normalize_top_k(topK)]
 
-    model = ChatOpenAI(
-        model=model_name or settings.LLM_MODEL,
-        api_key=settings.LLM_API_KEY,
-        base_url=settings.LLM_BASE_URL,
-        temperature=0,
-        timeout=settings.LLM_TIMEOUT_SECONDS,
-        max_retries=settings.LLM_MAX_RETRIES,
-        extra_body={
-            "top_k": 20,
-            "chat_template_kwargs": {"enable_thinking": False},
-        },
-    )
+    if llm_protocol == "anthropic":
+        model = ChatAnthropic(
+            model_name=llm_model,
+            api_key=llm_api_key,
+            base_url=llm_base_url or None,
+            temperature=0,
+            timeout=settings.LLM_TIMEOUT_SECONDS,
+            max_retries=settings.LLM_MAX_RETRIES,
+        )
+    else:
+        model = ChatOpenAI(
+            model=llm_model,
+            api_key=llm_api_key,
+            base_url=llm_base_url,
+            temperature=0,
+            timeout=settings.LLM_TIMEOUT_SECONDS,
+            max_retries=settings.LLM_MAX_RETRIES,
+            extra_body={
+                "top_k": 20,
+                "chat_template_kwargs": {"enable_thinking": False},
+            },
+        )
 
     selected_work_dir = work_dir or AGENT_TMP_DIR
     if selected_work_dir == LLM_WIKI_DIR:
@@ -350,10 +377,11 @@ def create_agent(
 
 
 async def stream_agent_response(
-    messages: list[dict[str, str]],
+    messages: list[dict],
     knowledge_base_id: int | None = None,
     knowledge_base_ids: list[int] | None = None,
     system_prompt: str | None = None,
+    model_config: dict | None = None,
 ):
     """Stream agent responses as structured (event_type, data_dict) tuples.
 
@@ -378,6 +406,7 @@ async def stream_agent_response(
         knowledge_base_ids=knowledge_base_ids,
         tool_loop=loop,
         system_prompt=system_prompt,
+        model_config=model_config,
         agent_skill_files=agent_skill_files,
         work_dir=work_dir,
     )

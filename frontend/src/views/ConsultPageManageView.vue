@@ -143,6 +143,14 @@
                       <el-form-item label="启用状态">
                         <el-switch v-model="activeRobot.enabled" active-text="启用" inactive-text="停用" />
                       </el-form-item>
+                      <el-form-item label="输入框引导文案">
+                        <el-input
+                          v-model="activeRobot.inputPlaceholder"
+                          maxlength="80"
+                          placeholder="请输入您需要咨询的问题"
+                          show-word-limit
+                        />
+                      </el-form-item>
                     </div>
                   </section>
 
@@ -271,6 +279,78 @@
                     </div>
                   </el-form>
                 </section>
+              </div>
+            </el-tab-pane>
+
+            <el-tab-pane label="模型配置" name="model">
+              <div class="tab-page">
+                <div class="tab-intro">
+                  <h3>模型配置</h3>
+                  <p>配置当前机器人生成回答时调用的大模型；不同机器人可以使用不同模型服务。</p>
+                </div>
+                <el-form label-position="top">
+                  <section class="config-section">
+                    <div class="config-section-title">
+                      <strong>大模型请求配置</strong>
+                      <span>用于机器人对话生成，支持 OpenAI、DashScope 兼容接口和 Anthropic 协议。</span>
+                    </div>
+                    <div class="form-grid">
+                      <el-form-item label="模型协议">
+                        <el-select v-model="activeRobot.modelConfig.protocol" style="width: 100%" @change="handleModelProtocolChange">
+                          <el-option label="OpenAI 协议" value="openai" />
+                          <el-option label="OpenAI 兼容协议" value="openai-compatible" />
+                          <el-option label="DashScope 兼容协议" value="dashscope-compatible" />
+                          <el-option label="Anthropic 协议" value="anthropic" />
+                        </el-select>
+                      </el-form-item>
+                      <el-form-item label="模型类型">
+                        <el-segmented
+                          v-model="activeRobot.modelConfig.modelType"
+                          :options="[
+                            { label: '文本模型', value: 'text' },
+                            { label: '多模态模型', value: 'multimodal' },
+                          ]"
+                        />
+                      </el-form-item>
+                      <el-form-item label="模型地址">
+                        <el-input
+                          v-model="activeRobot.modelConfig.baseUrl"
+                          maxlength="1000"
+                          :placeholder="activeRobot.modelConfig.protocol === 'anthropic' ? '可留空使用 Anthropic 官方默认地址' : '例如：https://dashscope.aliyuncs.com/compatible-mode/v1'"
+                        />
+                      </el-form-item>
+                      <el-form-item label="模型名称">
+                        <el-input
+                          v-model="activeRobot.modelConfig.model"
+                          maxlength="200"
+                          :placeholder="activeRobot.modelConfig.protocol === 'anthropic' ? '例如：claude-3-5-sonnet-latest' : '例如：deepseek-v4-pro'"
+                        />
+                      </el-form-item>
+                    </div>
+                    <el-form-item label="模型 Key">
+                      <el-input
+                        v-model="activeRobot.modelConfig.apiKey"
+                        type="password"
+                        maxlength="1000"
+                        show-password
+                        placeholder="未填写时使用系统默认 LLM_API_KEY"
+                      />
+                    </el-form-item>
+                  </section>
+
+                  <section class="config-section">
+                    <div class="config-section-title">
+                      <strong>检索向量化模型</strong>
+                      <span>机器人检索知识库时，统一使用知识库管理中的向量化模型配置，确保入库向量和查询向量维度、模型协议保持一致。</span>
+                    </div>
+                    <el-alert
+                      type="info"
+                      show-icon
+                      :closable="false"
+                      title="如需调整检索向量化模型，请到 知识库管理 > 向量化模型配置 中统一修改。"
+                    />
+                  </section>
+                </el-form>
               </div>
             </el-tab-pane>
 
@@ -576,44 +656,6 @@
               </div>
             </el-tab-pane>
 
-            <el-tab-pane label="会话记录" name="history">
-              <div class="tab-page">
-                <div class="tab-intro action-intro">
-                  <div>
-                    <h3>会话记录</h3>
-                    <p>仅展示当前机器人产生的后台测试会话记录。</p>
-                  </div>
-                  <el-button :icon="Plus" @click="startRobotTestConversation">新建测试会话</el-button>
-                </div>
-                <section class="config-section">
-                  <el-table :data="robotConversations" class="robot-history-table" empty-text="暂无会话记录">
-                    <el-table-column prop="title" label="会话标题" min-width="220">
-                      <template #default="{ row }">
-                        <div class="history-title-cell">
-                          <strong>{{ row.title || "新对话" }}</strong>
-                          <span>{{ row.messages.length }} 条消息</span>
-                        </div>
-                      </template>
-                    </el-table-column>
-                    <el-table-column label="知识库" min-width="200">
-                      <template #default="{ row }">
-                        <span>{{ getConversationKnowledgeNames(row.knowledge_base_ids) }}</span>
-                      </template>
-                    </el-table-column>
-                    <el-table-column label="更新时间" width="180">
-                      <template #default="{ row }">{{ formatConvTime(row.updated_at) }}</template>
-                    </el-table-column>
-                    <el-table-column label="操作" width="180" fixed="right">
-                      <template #default="{ row }">
-                        <el-button link type="primary" @click="continueRobotConversation(row.id)">继续测试</el-button>
-                        <el-button link type="danger" @click="deleteRobotConversation(row.id)">删除</el-button>
-                      </template>
-                    </el-table-column>
-                  </el-table>
-                </section>
-              </div>
-            </el-tab-pane>
-
             <el-tab-pane label="预览" name="preview">
               <div class="preview-stack">
                 <section class="preview-brand">
@@ -679,6 +721,7 @@ import ChatMessage from "@/components/ChatMessage.vue";
 import type { Message } from "@/api/chat";
 import {
   defaultPromptConfig,
+  defaultModelConfig,
   defaultRobotConfigCollection,
   defaultConsultPageConfig,
   defaultToolIconName,
@@ -781,6 +824,7 @@ function normalizeRobot(robot: Partial<ConsultPageConfig>): ConsultPageConfig {
     welcome: { ...base.welcome, ...(robot.welcome || {}) },
     questionsEnabled: robot.questionsEnabled !== false,
     toolsEnabled: robot.toolsEnabled !== false,
+    inputPlaceholder: (robot.inputPlaceholder || base.inputPlaceholder).trim().slice(0, 80) || base.inputPlaceholder,
     questions: Array.isArray(robot.questions) ? [...robot.questions] : [...base.questions],
     tools: Array.isArray(robot.tools) ? robot.tools.map(normalizeTool) : base.tools.map(normalizeTool),
     modes: Array.isArray(robot.modes) ? robot.modes.map((item) => ({ ...item })) : base.modes.map((item) => ({ ...item })),
@@ -788,6 +832,11 @@ function normalizeRobot(robot: Partial<ConsultPageConfig>): ConsultPageConfig {
       ...base.sensitiveWord,
       ...(robot.sensitiveWord || {}),
       wordSetIds: Array.isArray(robot.sensitiveWord?.wordSetIds) ? [...robot.sensitiveWord.wordSetIds] : [],
+    },
+    modelConfig: {
+      ...defaultModelConfig,
+      ...(robot.modelConfig || {}),
+      modelType: robot.modelConfig?.modelType === "multimodal" ? "multimodal" : "text",
     },
     prompts: { ...base.prompts, ...(robot.prompts || {}) },
     knowledgeBaseIds: Array.isArray(robot.knowledgeBaseIds) ? [...robot.knowledgeBaseIds] : [],
@@ -901,24 +950,6 @@ function selectRobotConversation(id: number) {
   chatStore.selectConversation(id);
 }
 
-function continueRobotConversation(id: number) {
-  selectRobotConversation(id);
-  activeTab.value = "test";
-}
-
-async function deleteRobotConversation(id: number) {
-  try {
-    await ElMessageBox.confirm("删除该机器人测试会话？", "确认删除", {
-      type: "warning",
-      confirmButtonText: "删除",
-      cancelButtonText: "取消",
-    });
-    chatStore.removeConversation(id);
-  } catch {
-    // cancelled
-  }
-}
-
 function sendRobotTestMessage(content: string) {
   if (!activeRobot.value) return;
   if (!isCurrentRobotConversation.value) {
@@ -944,13 +975,6 @@ function formatConvTime(dateStr: string) {
     month: "short",
     day: "numeric",
   });
-}
-
-function getConversationKnowledgeNames(ids: number[]) {
-  if (!ids.length) return "未绑定知识库";
-  const selected = new Set(ids);
-  const names = knowledgeBases.value.filter((kb) => selected.has(kb.id)).map((kb) => kb.name);
-  return names.length ? names.join("、") : `${ids.length} 个知识库`;
 }
 
 async function setDefaultRobot(robot: ConsultPageConfig) {
@@ -994,6 +1018,27 @@ function addTool() {
 
 function removeTool(index: number) {
   activeRobot.value?.tools.splice(index, 1);
+}
+
+function handleModelProtocolChange() {
+  if (!activeRobot.value) return;
+  const modelConfig = activeRobot.value.modelConfig;
+  if (modelConfig.protocol === "anthropic") {
+    if (!modelConfig.model || modelConfig.model === defaultModelConfig.model) {
+      modelConfig.model = "claude-3-5-sonnet-latest";
+    }
+    if (modelConfig.baseUrl === defaultModelConfig.baseUrl) {
+      modelConfig.baseUrl = "";
+    }
+    return;
+  }
+
+  if (!modelConfig.model || modelConfig.model.startsWith("claude-")) {
+    modelConfig.model = defaultModelConfig.model;
+  }
+  if (!modelConfig.baseUrl) {
+    modelConfig.baseUrl = defaultModelConfig.baseUrl;
+  }
 }
 
 function resetActivePrompt() {
@@ -1733,26 +1778,6 @@ function consultUrl(robotId: string) {
 
 .robot-test-chat :deep(.chat-input-container) {
   max-width: none;
-}
-
-.robot-history-table {
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-}
-
-.history-title-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.history-title-cell strong {
-  color: #0f172a;
-}
-
-.history-title-cell span {
-  color: #64748b;
-  font-size: 12px;
 }
 
 .image-preview {

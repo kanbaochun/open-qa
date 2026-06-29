@@ -14,6 +14,13 @@
         />
         <el-button
           v-if="authStore.isAdmin"
+          :icon="Setting"
+          @click="router.push('/knowledge/embedding-config')"
+        >
+          向量化模型配置
+        </el-button>
+        <el-button
+          v-if="authStore.isAdmin"
           type="primary"
           :icon="Plus"
           @click="showCreateDialog = true"
@@ -151,6 +158,7 @@ import {
   Loading,
   Folder,
   Search,
+  Setting,
 } from "@element-plus/icons-vue";
 import { useKnowledgeStore } from "@/stores/knowledge";
 import { useAuthStore } from "@/stores/auth";

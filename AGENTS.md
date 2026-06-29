@@ -111,7 +111,7 @@ npm run dev
 ```
 
 - 后端: http://localhost:8000 (API 文档: http://localhost:8000/docs)
-- 前端: http://localhost:5173
+- 前端: https://localhost:5173 (开发环境使用自签名证书，首次访问需在浏览器中信任)
 
 ## 架构说明
 

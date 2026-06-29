@@ -91,6 +91,12 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAdmin: true, permission: "knowledge:list" },
   },
   {
+    path: "/knowledge/embedding-config",
+    name: "knowledge-embedding-config",
+    component: () => import("@/views/EmbeddingConfigView.vue"),
+    meta: { requiresAdmin: true, permission: "knowledge:list" },
+  },
+  {
     path: "/knowledge/:id",
     name: "knowledge-detail",
     component: () => import("@/views/KnowledgeDetailView.vue"),

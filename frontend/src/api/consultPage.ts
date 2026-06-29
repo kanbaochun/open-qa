@@ -47,6 +47,14 @@ export interface ConsultSensitiveWordConfig {
   replyText: string;
 }
 
+export interface ConsultModelConfig {
+  protocol: "openai" | "openai-compatible" | "dashscope-compatible" | "anthropic";
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  modelType: "text" | "multimodal";
+}
+
 export interface ConsultPageConfig {
   id: string;
   name: string;
@@ -54,12 +62,14 @@ export interface ConsultPageConfig {
   knowledgeBaseIds: number[];
   questionsEnabled: boolean;
   toolsEnabled: boolean;
+  inputPlaceholder: string;
   brand: ConsultBrandConfig;
   welcome: ConsultWelcomeConfig;
   questions: string[];
   tools: ConsultToolConfig[];
   modes: ConsultModeConfig[];
   sensitiveWord: ConsultSensitiveWordConfig;
+  modelConfig: ConsultModelConfig;
   prompts: ConsultPromptConfig;
   footerText: string;
 }
@@ -95,10 +105,10 @@ export const defaultPromptConfig: ConsultPromptConfig = {
 {question}
 
 # 改写后的检索问题`,
-  answer: `# 政采云知识问答助手
+  answer: `# 军队采购智能问答助手
 
 ## 角色
-你是政采云知识问答助手，负责基于知识库检索结果回答用户问题。
+你是军队采购智能问答助手，负责基于知识库检索结果回答用户关于军队采购政策制度、平台操作、供应商服务和采购流程的问题。
 
 ## 回答规则
 ### 0. 技能优先
@@ -216,6 +226,14 @@ export const defaultToolIconOptions = [
 
 export const defaultToolIconName = defaultToolIconOptions[0].value;
 
+export const defaultModelConfig: ConsultModelConfig = {
+  protocol: "openai",
+  baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+  model: "deepseek-v4-pro",
+  apiKey: "",
+  modelType: "text",
+};
+
 export const defaultConsultPageConfig: ConsultPageConfig = {
   id: "default",
   name: "智答精灵",
@@ -223,9 +241,10 @@ export const defaultConsultPageConfig: ConsultPageConfig = {
   knowledgeBaseIds: [],
   questionsEnabled: true,
   toolsEnabled: true,
+  inputPlaceholder: "请输入您需要咨询的问题",
   brand: {
     name: "智答精灵",
-    subtitle: "重庆智能服务专家",
+    subtitle: "军队采购智能服务助手",
     assistantName: "智答精灵",
     logoText: "",
     logoUrl: "",
@@ -233,41 +252,42 @@ export const defaultConsultPageConfig: ConsultPageConfig = {
   welcome: {
     titlePrefix: "Hi~,我是",
     highlight: "智答精灵助手",
-    description: "智能服务专家全新升级！基于智采大模型的政府采购知识小能手，帮您快速解决采购难题！",
+    description: "面向军队采购业务场景，提供政策制度、平台操作、供应商服务和采购流程问答支持。",
     imageUrl: "",
   },
   questions: [
-    "如何成为重庆网上货物超市供应商？",
-    "如何上架网超商品？",
-    "忘记账号/密码怎么办？",
-    "如何查找/选择商品类目？",
-    "重庆网上货物超市（政采）市本级直购业务为...",
-    "重庆乐采云业务咨询",
-    "网超商品审核说明",
-    "如何关联岗位权限？",
-    "供应商如何参与协议供货？",
-    "采购人如何发起询价？",
+    "军队采购平台账号如何注册或找回？",
+    "采购单位如何完成账号认证和权限配置？",
+    "供应商如何申请入库并维护企业信息？",
+    "如何查询军队采购公告和采购需求？",
+    "供应商如何报名参与采购项目？",
+    "如何下载采购文件并提交响应文件？",
+    "投标保证金如何缴纳、退还和查询？",
+    "CA证书或电子签章无法使用怎么办？",
+    "如何查询评审结果、中标公告和合同信息？",
+    "对采购结果有疑问时如何提出质疑或投诉？",
   ],
   tools: [
-    { title: "账号获取", iconName: "account", iconUrl: "", actionType: "message", prompt: "如何获取或找回采购平台账号？", linkUrl: "", tone: "green" },
-    { title: "忘记密码", iconName: "lock", iconUrl: "", actionType: "message", prompt: "忘记账号或密码怎么办？", linkUrl: "", tone: "orange" },
-    { title: "自助工具", iconName: "tool", iconUrl: "", actionType: "message", prompt: "请介绍可以自助办理的采购平台工具", linkUrl: "", tone: "purple" },
-    { title: "工单查询", iconName: "ticket", iconUrl: "", actionType: "message", prompt: "如何查询我的工单处理进度？", linkUrl: "", tone: "blue" },
-    { title: "直播答疑", iconName: "play", iconUrl: "", actionType: "message", prompt: "在哪里查看平台操作直播答疑？", linkUrl: "", tone: "yellow" },
-    { title: "意见反馈", iconName: "feedback", iconUrl: "", actionType: "message", prompt: "我想提交意见反馈，应该怎么做？", linkUrl: "", tone: "green" },
-    { title: "询价", iconName: "search", iconUrl: "", actionType: "message", prompt: "采购人如何发起询价？", linkUrl: "", tone: "orange" },
-    { title: "协议供货", iconName: "link", iconUrl: "", actionType: "message", prompt: "供应商如何参与协议供货？", linkUrl: "", tone: "purple" },
-    { title: "报错反馈", iconName: "alert", iconUrl: "", actionType: "message", prompt: "系统报错时如何反馈给平台？", linkUrl: "", tone: "blue" },
+    { title: "账号登录", iconName: "account", iconUrl: "", actionType: "message", prompt: "军队采购平台账号如何注册、登录或找回？", linkUrl: "", tone: "green" },
+    { title: "密码重置", iconName: "lock", iconUrl: "", actionType: "message", prompt: "忘记军队采购平台账号或密码怎么办？", linkUrl: "", tone: "orange" },
+    { title: "供应商入库", iconName: "tool", iconUrl: "", actionType: "message", prompt: "供应商如何申请入库并维护企业信息？", linkUrl: "", tone: "purple" },
+    { title: "公告查询", iconName: "ticket", iconUrl: "", actionType: "message", prompt: "如何查询军队采购公告和采购需求？", linkUrl: "", tone: "blue" },
+    { title: "文件下载", iconName: "play", iconUrl: "", actionType: "message", prompt: "如何下载采购文件并提交响应文件？", linkUrl: "", tone: "yellow" },
+    { title: "质疑投诉", iconName: "feedback", iconUrl: "", actionType: "message", prompt: "对军队采购结果有疑问时如何提出质疑或投诉？", linkUrl: "", tone: "green" },
+    { title: "项目报名", iconName: "search", iconUrl: "", actionType: "message", prompt: "供应商如何报名参与军队采购项目？", linkUrl: "", tone: "orange" },
+    { title: "保证金", iconName: "link", iconUrl: "", actionType: "message", prompt: "投标保证金如何缴纳、退还和查询？", linkUrl: "", tone: "purple" },
+    { title: "系统报错", iconName: "alert", iconUrl: "", actionType: "message", prompt: "军队采购平台系统报错时如何反馈处理？", linkUrl: "", tone: "blue" },
   ],
   modes: [
-    { label: "平台操作咨询", value: "platform", placeholder: "请输入采购平台操作相关的问题，如：怎么上架商品？" },
-    { label: "政策问题咨询", value: "policy", placeholder: "请输入政府采购政策相关的问题" },
+    { label: "平台操作咨询", value: "platform", placeholder: "请输入军队采购平台操作相关的问题，如：如何报名项目？" },
+    { label: "政策制度咨询", value: "policy", placeholder: "请输入军队采购政策制度相关的问题" },
   ],
   sensitiveWord: {
     enabled: false,
     wordSetIds: [],
     replyText: "很抱歉，您的问题包含暂不支持处理的内容。请调整表述后重新提问。",
   },
+  modelConfig: defaultModelConfig,
   prompts: defaultPromptConfig,
   footerText: "内容由AI生成，仅提供辅助服务和参考，本技术由 智采大模型 提供",
 };

@@ -23,6 +23,11 @@ export interface ChatHistoryMessage {
   content: string;
 }
 
+export interface ChatImageInput {
+  data_url: string;
+  name?: string;
+}
+
 export interface ChatStreamCallbacks {
   onToken: (chunk: string) => void;
   onThinking?: (event: ThinkingEvent) => void;
@@ -39,6 +44,7 @@ export interface ChatUserContext {
   assistantMessageId?: string;
   robotId?: string;
   robotName?: string;
+  images?: ChatImageInput[];
   signal?: AbortSignal;
 }
 
@@ -228,6 +234,7 @@ async function streamChatRequest(
         knowledge_base_ids: knowledgeBaseIds,
         history,
         top_k: topK,
+        images: userContext.images || [],
         source: withAuth ? "admin" : "consult",
         user_id: userContext.userId,
         user_type: userContext.userType,

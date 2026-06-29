@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from starlette.responses import FileResponse
 
+from app.config import settings
 from app.core.minio_storage import upload_image_bytes
 from app.core.security import require_permission
 from app.models.base import async_session
@@ -33,6 +34,14 @@ ALLOWED_IMAGE_TYPES = {
     "image/svg+xml": ".svg",
 }
 
+DEFAULT_MODEL_CONFIG: dict[str, Any] = {
+    "protocol": "openai",
+    "baseUrl": settings.LLM_BASE_URL,
+    "model": settings.LLM_MODEL,
+    "apiKey": "",
+    "modelType": "text",
+}
+
 DEFAULT_ROBOT_CONFIG: dict[str, Any] = {
     "id": "default",
     "name": "智答精灵",
@@ -40,9 +49,10 @@ DEFAULT_ROBOT_CONFIG: dict[str, Any] = {
     "knowledgeBaseIds": [],
     "questionsEnabled": True,
     "toolsEnabled": True,
+    "inputPlaceholder": "请输入您需要咨询的问题",
     "brand": {
         "name": "智答精灵",
-        "subtitle": "重庆智能服务专家",
+        "subtitle": "军队采购智能服务助手",
         "assistantName": "智答精灵",
         "logoText": "",
         "logoUrl": "",
@@ -50,41 +60,42 @@ DEFAULT_ROBOT_CONFIG: dict[str, Any] = {
     "welcome": {
         "titlePrefix": "Hi~,我是",
         "highlight": "智答精灵助手",
-        "description": "智能服务专家全新升级！基于智采大模型的政府采购知识小能手，帮您快速解决采购难题！",
+        "description": "面向军队采购业务场景，提供政策制度、平台操作、供应商服务和采购流程问答支持。",
         "imageUrl": "",
     },
     "questions": [
-        "如何成为重庆网上货物超市供应商？",
-        "如何上架网超商品？",
-        "忘记账号/密码怎么办？",
-        "如何查找/选择商品类目？",
-        "重庆网上货物超市（政采）市本级直购业务为...",
-        "重庆乐采云业务咨询",
-        "网超商品审核说明",
-        "如何关联岗位权限？",
-        "供应商如何参与协议供货？",
-        "采购人如何发起询价？",
+        "军队采购平台账号如何注册或找回？",
+        "采购单位如何完成账号认证和权限配置？",
+        "供应商如何申请入库并维护企业信息？",
+        "如何查询军队采购公告和采购需求？",
+        "供应商如何报名参与采购项目？",
+        "如何下载采购文件并提交响应文件？",
+        "投标保证金如何缴纳、退还和查询？",
+        "CA证书或电子签章无法使用怎么办？",
+        "如何查询评审结果、中标公告和合同信息？",
+        "对采购结果有疑问时如何提出质疑或投诉？",
     ],
     "tools": [
-        {"title": "账号获取", "iconName": "account", "iconUrl": "", "actionType": "message", "prompt": "如何获取或找回采购平台账号？", "linkUrl": "", "tone": "green"},
-        {"title": "忘记密码", "iconName": "lock", "iconUrl": "", "actionType": "message", "prompt": "忘记账号或密码怎么办？", "linkUrl": "", "tone": "orange"},
-        {"title": "自助工具", "iconName": "tool", "iconUrl": "", "actionType": "message", "prompt": "请介绍可以自助办理的采购平台工具", "linkUrl": "", "tone": "purple"},
-        {"title": "工单查询", "iconName": "ticket", "iconUrl": "", "actionType": "message", "prompt": "如何查询我的工单处理进度？", "linkUrl": "", "tone": "blue"},
-        {"title": "直播答疑", "iconName": "play", "iconUrl": "", "actionType": "message", "prompt": "在哪里查看平台操作直播答疑？", "linkUrl": "", "tone": "yellow"},
-        {"title": "意见反馈", "iconName": "feedback", "iconUrl": "", "actionType": "message", "prompt": "我想提交意见反馈，应该怎么做？", "linkUrl": "", "tone": "green"},
-        {"title": "询价", "iconName": "search", "iconUrl": "", "actionType": "message", "prompt": "采购人如何发起询价？", "linkUrl": "", "tone": "orange"},
-        {"title": "协议供货", "iconName": "link", "iconUrl": "", "actionType": "message", "prompt": "供应商如何参与协议供货？", "linkUrl": "", "tone": "purple"},
-        {"title": "报错反馈", "iconName": "alert", "iconUrl": "", "actionType": "message", "prompt": "系统报错时如何反馈给平台？", "linkUrl": "", "tone": "blue"},
+        {"title": "账号登录", "iconName": "account", "iconUrl": "", "actionType": "message", "prompt": "军队采购平台账号如何注册、登录或找回？", "linkUrl": "", "tone": "green"},
+        {"title": "密码重置", "iconName": "lock", "iconUrl": "", "actionType": "message", "prompt": "忘记军队采购平台账号或密码怎么办？", "linkUrl": "", "tone": "orange"},
+        {"title": "供应商入库", "iconName": "tool", "iconUrl": "", "actionType": "message", "prompt": "供应商如何申请入库并维护企业信息？", "linkUrl": "", "tone": "purple"},
+        {"title": "公告查询", "iconName": "ticket", "iconUrl": "", "actionType": "message", "prompt": "如何查询军队采购公告和采购需求？", "linkUrl": "", "tone": "blue"},
+        {"title": "文件下载", "iconName": "play", "iconUrl": "", "actionType": "message", "prompt": "如何下载采购文件并提交响应文件？", "linkUrl": "", "tone": "yellow"},
+        {"title": "质疑投诉", "iconName": "feedback", "iconUrl": "", "actionType": "message", "prompt": "对军队采购结果有疑问时如何提出质疑或投诉？", "linkUrl": "", "tone": "green"},
+        {"title": "项目报名", "iconName": "search", "iconUrl": "", "actionType": "message", "prompt": "供应商如何报名参与军队采购项目？", "linkUrl": "", "tone": "orange"},
+        {"title": "保证金", "iconName": "link", "iconUrl": "", "actionType": "message", "prompt": "投标保证金如何缴纳、退还和查询？", "linkUrl": "", "tone": "purple"},
+        {"title": "系统报错", "iconName": "alert", "iconUrl": "", "actionType": "message", "prompt": "军队采购平台系统报错时如何反馈处理？", "linkUrl": "", "tone": "blue"},
     ],
     "modes": [
-        {"label": "平台操作咨询", "value": "platform", "placeholder": "请输入采购平台操作相关的问题，如：怎么上架商品？"},
-        {"label": "政策问题咨询", "value": "policy", "placeholder": "请输入政府采购政策相关的问题"},
+        {"label": "平台操作咨询", "value": "platform", "placeholder": "请输入军队采购平台操作相关的问题，如：如何报名项目？"},
+        {"label": "政策制度咨询", "value": "policy", "placeholder": "请输入军队采购政策制度相关的问题"},
     ],
     "sensitiveWord": {
         "enabled": False,
         "wordSetIds": [],
         "replyText": "很抱歉，您的问题包含暂不支持处理的内容。请调整表述后重新提问。",
     },
+    "modelConfig": DEFAULT_MODEL_CONFIG,
     "prompts": DEFAULT_AGENT_PROMPTS,
     "footerText": "内容由AI生成，仅提供辅助服务和参考，本技术由 智采大模型 提供",
 }
@@ -94,6 +105,32 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "robots": [DEFAULT_ROBOT_CONFIG],
 }
 
+LEGACY_DEFAULT_BRAND_SUBTITLE = "重庆智能服务专家"
+LEGACY_DEFAULT_WELCOME_DESCRIPTION = "智能服务专家全新升级！基于智采大模型的政府采购知识小能手，帮您快速解决采购难题！"
+LEGACY_DEFAULT_QUESTIONS = [
+    "如何成为重庆网上货物超市供应商？",
+    "如何上架网超商品？",
+    "忘记账号/密码怎么办？",
+    "如何查找/选择商品类目？",
+    "重庆网上货物超市（政采）市本级直购业务为...",
+    "重庆乐采云业务咨询",
+    "网超商品审核说明",
+    "如何关联岗位权限？",
+    "供应商如何参与协议供货？",
+    "采购人如何发起询价？",
+]
+LEGACY_DEFAULT_TOOL_TITLES = [
+    "账号获取",
+    "忘记密码",
+    "自助工具",
+    "工单查询",
+    "直播答疑",
+    "意见反馈",
+    "询价",
+    "协议供货",
+    "报错反馈",
+]
+
 
 class ConsultPageConfigPayload(BaseModel):
     id: str = ""
@@ -102,12 +139,14 @@ class ConsultPageConfigPayload(BaseModel):
     knowledgeBaseIds: list[int] = Field(default_factory=list)
     questionsEnabled: bool = True
     toolsEnabled: bool = True
+    inputPlaceholder: str = "请输入您需要咨询的问题"
     brand: dict[str, Any] = Field(default_factory=dict)
     welcome: dict[str, Any] = Field(default_factory=dict)
     questions: list[str] = Field(default_factory=list)
     tools: list[dict[str, Any]] = Field(default_factory=list)
     modes: list[dict[str, Any]] = Field(default_factory=list)
     sensitiveWord: dict[str, Any] = Field(default_factory=dict)
+    modelConfig: dict[str, Any] = Field(default_factory=dict)
     prompts: dict[str, str] = Field(default_factory=dict)
     footerText: str = ""
 
@@ -129,7 +168,51 @@ def _merge_robot_config(raw: dict[str, Any] | None) -> dict[str, Any]:
             config[key] = value
     config["prompts"] = _merge_prompt_config(config.get("prompts"))
     config["sensitiveWord"] = _merge_sensitive_word_config(config.get("sensitiveWord"))
+    config["modelConfig"] = _merge_model_config(config.get("modelConfig"))
+    _upgrade_legacy_default_copy(config)
     return config
+
+
+def _upgrade_legacy_default_copy(config: dict[str, Any]) -> None:
+    brand = config.get("brand")
+    if isinstance(brand, dict) and brand.get("subtitle") == LEGACY_DEFAULT_BRAND_SUBTITLE:
+        brand["subtitle"] = DEFAULT_ROBOT_CONFIG["brand"]["subtitle"]
+
+    welcome = config.get("welcome")
+    if isinstance(welcome, dict) and welcome.get("description") == LEGACY_DEFAULT_WELCOME_DESCRIPTION:
+        welcome["description"] = DEFAULT_ROBOT_CONFIG["welcome"]["description"]
+
+    questions = config.get("questions")
+    if questions == LEGACY_DEFAULT_QUESTIONS or any("重庆" in str(item) or "乐采云" in str(item) for item in questions or []):
+        config["questions"] = deepcopy(DEFAULT_ROBOT_CONFIG["questions"])
+
+    tools = config.get("tools")
+    if isinstance(tools, list) and [str(item.get("title") or "") for item in tools if isinstance(item, dict)] == LEGACY_DEFAULT_TOOL_TITLES:
+        config["tools"] = deepcopy(DEFAULT_ROBOT_CONFIG["tools"])
+
+    modes = config.get("modes")
+    if isinstance(modes, list):
+        for item in modes:
+            if not isinstance(item, dict):
+                continue
+            placeholder = str(item.get("placeholder") or "")
+            if "政府采购" in placeholder or "怎么上架商品" in placeholder:
+                value = str(item.get("value") or "")
+                replacement = next(
+                    (mode for mode in DEFAULT_ROBOT_CONFIG["modes"] if mode["value"] == value),
+                    None,
+                )
+                if replacement:
+                    item.update(replacement)
+
+    prompts = config.get("prompts")
+    if isinstance(prompts, dict):
+        answer = str(prompts.get("answer") or "")
+        if "政采云知识问答助手" in answer:
+            prompts["answer"] = answer.replace("政采云知识问答助手", "军队采购智能问答助手").replace(
+                "你是军队采购智能问答助手，负责基于知识库检索结果回答用户问题。",
+                "你是军队采购智能问答助手，负责基于知识库检索结果回答用户关于军队采购政策制度、平台操作、供应商服务和采购流程的问题。",
+            )
 
 
 def _merge_prompt_config(raw: dict[str, Any] | None) -> dict[str, str]:
@@ -163,6 +246,36 @@ def _merge_sensitive_word_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     return base
 
 
+def _merge_model_config(raw: dict[str, Any] | None) -> dict[str, Any]:
+    base = deepcopy(DEFAULT_MODEL_CONFIG)
+    if not isinstance(raw, dict):
+        return base
+
+    protocol = str(raw.get("protocol") or base["protocol"]).strip().lower()
+    if protocol not in {"openai", "openai-compatible", "dashscope-compatible", "anthropic"}:
+        protocol = base["protocol"]
+    base["protocol"] = protocol
+
+    base_url = str(raw.get("baseUrl") or raw.get("base_url") or base["baseUrl"]).strip()
+    model = str(raw.get("model") or raw.get("modelName") or base["model"]).strip()
+    api_key = str(raw.get("apiKey") or raw.get("api_key") or "").strip()
+    model_type = str(raw.get("modelType") or raw.get("model_type") or base["modelType"]).strip().lower()
+
+    base["baseUrl"] = base_url[:1000] if protocol == "anthropic" else (base_url[:1000] or DEFAULT_MODEL_CONFIG["baseUrl"])
+    base["model"] = model[:200] or DEFAULT_MODEL_CONFIG["model"]
+    base["apiKey"] = api_key[:1000]
+    base["modelType"] = model_type if model_type in {"text", "multimodal"} else DEFAULT_MODEL_CONFIG["modelType"]
+    return base
+
+
+def _public_robot_config(config: dict[str, Any]) -> dict[str, Any]:
+    public_config = deepcopy(config)
+    model_config = public_config.get("modelConfig")
+    if isinstance(model_config, dict):
+        model_config["apiKey"] = ""
+    return public_config
+
+
 def _normalize_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     if not raw:
         return deepcopy(DEFAULT_CONFIG)
@@ -193,6 +306,10 @@ def _clean_robot_config(payload: ConsultPageConfigPayload, fallback_id: str = ""
     config["enabled"] = bool(config.get("enabled", True))
     config["questionsEnabled"] = bool(config.get("questionsEnabled", True))
     config["toolsEnabled"] = bool(config.get("toolsEnabled", True))
+    config["inputPlaceholder"] = (
+        str(config.get("inputPlaceholder") or DEFAULT_ROBOT_CONFIG["inputPlaceholder"]).strip()
+        or DEFAULT_ROBOT_CONFIG["inputPlaceholder"]
+    )[:80]
     knowledge_base_ids = []
     for item in config.get("knowledgeBaseIds", []):
         try:
@@ -243,6 +360,7 @@ def _clean_robot_config(payload: ConsultPageConfigPayload, fallback_id: str = ""
     config["modes"] = modes
     config["prompts"] = _merge_prompt_config(config.get("prompts"))
     config["sensitiveWord"] = _merge_sensitive_word_config(config.get("sensitiveWord"))
+    config["modelConfig"] = _merge_model_config(config.get("modelConfig"))
     footer_text = str(config.get("footerText", "")).strip()[:100]
     merged = _merge_robot_config(config)
     merged["footerText"] = footer_text
@@ -315,6 +433,19 @@ async def get_robot_sensitive_word_config(robot_id: str | None = None) -> dict[s
     return _merge_sensitive_word_config(robot.get("sensitiveWord"))
 
 
+async def get_robot_model_config(robot_id: str | None = None) -> dict[str, Any]:
+    try:
+        db_config = await _load_db_config()
+        if db_config:
+            robot = _select_robot_config(db_config, robot_id)
+            return _merge_model_config(robot.get("modelConfig"))
+    except Exception:
+        logger.warning("Database unavailable for robot model config, using file fallback")
+
+    robot = _select_robot_config(_normalize_config(_load_file_config()), robot_id)
+    return _merge_model_config(robot.get("modelConfig"))
+
+
 def _asset_path(filename: str) -> Path:
     if "/" in filename or "\\" in filename:
         raise HTTPException(status_code=400, detail="文件名不合法")
@@ -368,11 +499,11 @@ async def get_consult_page_config(robot_id: str | None = None):
         if db_config:
             config = _normalize_config(db_config)
             _save_file_config(config)
-            return _select_robot_config(config, robot_id)
+            return _public_robot_config(_select_robot_config(config, robot_id))
     except Exception:
         logger.warning("Database unavailable for consult page config, using file fallback")
 
-    return _select_robot_config(_normalize_config(_load_file_config()), robot_id)
+    return _public_robot_config(_select_robot_config(_normalize_config(_load_file_config()), robot_id))
 
 
 @router.get("/robots-config")

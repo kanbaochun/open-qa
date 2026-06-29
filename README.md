@@ -625,7 +625,7 @@ npm run dev
 
 前端地址：
 
-- `http://localhost:5173`
+- `https://localhost:5173`（开发环境使用自签名证书，首次访问需在浏览器中信任）
 
 ### 7.4 常用检查
 

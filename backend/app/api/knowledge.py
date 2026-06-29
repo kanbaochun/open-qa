@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from app.core.security import get_current_user, require_admin, require_permission
+from app.core.embedding_config import load_embedding_config, save_embedding_config
 from app.core.minio_storage import download_object_bytes, object_name_from_public_url
 from app.models.base import async_session
 from app.models.knowledge import Document, DocumentChunk, KnowledgeBase, KnowledgeFaq
@@ -94,6 +95,13 @@ class GraphSearchPayload(BaseModel):
 class MarkdownDocumentCreate(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     content: str = Field(..., min_length=1, max_length=5_000_000)
+
+
+class EmbeddingModelConfigPayload(BaseModel):
+    protocol: str = Field(default="openai", max_length=50)
+    base_url: str = Field(..., min_length=1, max_length=1000)
+    model: str = Field(..., min_length=1, max_length=200)
+    api_key: str = Field(default="", max_length=1000)
 
 
 def _sse_event(event: str, data: dict) -> str:
@@ -507,6 +515,31 @@ async def preview_minio_image(
         content=content,
         media_type=get_preview_media_type(object_name),
         headers={"Cache-Control": "private, max-age=300"},
+    )
+
+
+# ── 向量化模型配置 ──────────────────────────────────────
+
+@router.get("/embedding-model-config", response_model=EmbeddingModelConfigPayload)
+async def get_embedding_model_config(user: dict = Depends(require_permission("knowledge:list"))):
+    return load_embedding_config()
+
+
+@router.put("/embedding-model-config", response_model=EmbeddingModelConfigPayload)
+async def update_embedding_model_config(
+    body: EmbeddingModelConfigPayload,
+    user: dict = Depends(require_permission("knowledge:list")),
+):
+    protocol = body.protocol.strip().lower() or "openai"
+    if protocol not in {"openai", "openai-compatible"}:
+        raise HTTPException(status_code=400, detail="当前仅支持 OpenAI 兼容协议")
+    return save_embedding_config(
+        {
+            "protocol": protocol,
+            "base_url": body.base_url.strip(),
+            "model": body.model.strip(),
+            "api_key": body.api_key.strip(),
+        }
     )
 
 

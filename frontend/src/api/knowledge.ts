@@ -44,6 +44,13 @@ export interface DocumentBatchParseResponse {
   queued: number;
 }
 
+export interface EmbeddingModelConfig {
+  protocol: string;
+  base_url: string;
+  model: string;
+  api_key: string;
+}
+
 export interface MarkdownDocumentPayload {
   title: string;
   content: string;
@@ -250,6 +257,21 @@ export async function renameKnowledgeBase(
     name,
     description,
   });
+  return res.data;
+}
+
+export async function getEmbeddingModelConfig(): Promise<EmbeddingModelConfig> {
+  const res = await client.get<EmbeddingModelConfig>("/knowledge/embedding-model-config");
+  return res.data;
+}
+
+export async function updateEmbeddingModelConfig(
+  payload: EmbeddingModelConfig
+): Promise<EmbeddingModelConfig> {
+  const res = await client.put<EmbeddingModelConfig>(
+    "/knowledge/embedding-model-config",
+    payload
+  );
   return res.data;
 }
 

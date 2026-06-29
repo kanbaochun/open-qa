@@ -8,6 +8,7 @@ import { defineConfig, loadEnv } from "vite";
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
+  const useHttps = env.VITE_DEV_HTTPS !== "false";
 
   return {
     plugins: [
@@ -28,6 +29,7 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       port: 5173,
+      https: useHttps ? {} : undefined,
       proxy: {
         "/api": {
           target: env.VITE_DEV_API_PROXY_TARGET || "http://localhost:8000",
