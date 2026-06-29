@@ -39,6 +39,11 @@ class Settings(BaseSettings):
     MINIO_IMAGE_PREFIX: str = "images"
     MINIO_SECURE: bool = False
     MINIO_PUBLIC_BASE_URL: str = "http://10.200.3.128:9000"
+    MINIO_CONNECT_TIMEOUT_SECONDS: float = 5.0
+    MINIO_READ_TIMEOUT_SECONDS: float = 600.0
+    MINIO_MAX_RETRIES: int = 3
+    MINIO_SINGLE_PUT_MAX_MB: int = 256
+    MINIO_MULTIPART_PART_SIZE_MB: int = 64
 
     # 文档解析服务配置
     DOCUMENT_PARSE_URL: str = ""
@@ -59,7 +64,6 @@ class Settings(BaseSettings):
     DOCUMENT_PARSE_RETURN_ORIGINAL_FILE: bool = False
     DOCUMENT_PARSE_FORMULA_ENABLE: bool = True
     DOCUMENT_PARSE_TIMEOUT_SECONDS: float = 300.0
-    DOCUMENT_CONVERT_TIMEOUT_SECONDS: float = 120.0
     DOCUMENT_PARSE_WORKER_CONCURRENCY: int = 2
     DOCUMENT_CHUNK_WORKER_CONCURRENCY: int = 10
     DOCUMENT_PARSE_ENGINE: str = "markitdown"

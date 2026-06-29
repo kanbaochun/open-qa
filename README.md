@@ -224,7 +224,7 @@ SSE 事件：
 上传限制：
 
 - 当前允许扩展名由 `backend/app/services/doc_service.py` 中的 `ALLOWED_EXTENSIONS` 控制，常用类型包含 PDF、Word、PPT、Markdown、TXT、OFD 和 Excel。
-- `.doc` 和 `.ppt` 解析前会通过 LibreOffice 转换为 PDF，部署环境需要安装 `soffice` 或 `libreoffice` 并加入 `PATH`。
+- `.doc` 和 `.ppt` 老格式不支持直接解析，请先转换为 `.docx` 和 `.pptx` 后上传；`.odt` 和 `.rtf` 当前不支持。
 - Excel 会按工作表和行记录转换为可检索文本片段，适合作为结构化问答资料导入。
 
 ### 3.5 主要响应模型
@@ -560,7 +560,6 @@ xxx
 | `DOCUMENT_PARSE_TABLE_ENABLE` | 是否启用表格解析 |
 | `DOCUMENT_PARSE_FORMULA_ENABLE` | 是否启用公式解析 |
 | `DOCUMENT_PARSE_TIMEOUT_SECONDS` | 解析超时时间 |
-| `DOCUMENT_CONVERT_TIMEOUT_SECONDS` | Office 旧格式转 PDF 超时时间 |
 | `DOCUMENT_PARSE_WORKER_CONCURRENCY` | 后台解析任务并发数 |
 | `DOCUMENT_CHUNK_WORKER_CONCURRENCY` | 文档切片/入库链路并发配置 |
 | `DOCUMENT_PARSE_ENGINE` | 解析引擎，例如 `markitdown` |

@@ -13,9 +13,6 @@ import json
 import mimetypes
 import os
 import re
-import shutil
-import signal
-import subprocess
 import tempfile
 import uuid
 import zipfile
@@ -53,10 +50,8 @@ ALLOWED_EXTENSIONS = {
     ".doc",
     ".docx",
     ".ofd",
-    ".odt",
     ".ppt",
     ".pptx",
-    ".rtf",
     ".wps",
     ".md",
     ".txt",
@@ -76,11 +71,15 @@ TEXT_DIRECT_EXTENSIONS = {".md", ".markdown", ".txt"}
 SPREADSHEET_EXTENSIONS = {".xlsx", ".csv"}
 ACTIVE_PARSE_STATUSES = {"queued", "parsing", "chunking"}
 OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION = {".ofd"}
-OFFICE_EXTENSIONS_REQUIRING_PDF_CONVERSION = {".doc", ".docx", ".odt", ".ppt", ".pptx", ".rtf", ".wps"}
-DOCUMENT_EXTENSIONS_REQUIRING_PDF_CONVERSION = (
-    OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION | OFFICE_EXTENSIONS_REQUIRING_PDF_CONVERSION
-)
+OOXML_EXTENSIONS_WITH_NATIVE_MARKDOWN = {".docx", ".pptx"}
+WPS_EXTENSIONS_WITH_NATIVE_MARKDOWN = {".wps"}
+LEGACY_OFFICE_EXTENSIONS_REQUIRING_UPGRADE = {".doc", ".ppt"}
+UNSUPPORTED_OFFICE_EXTENSIONS = {".odt", ".rtf"}
+DOCUMENT_EXTENSIONS_REQUIRING_PDF_CONVERSION = OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION
 PDF_PIPELINE_EXTENSIONS = {".pdf"} | DOCUMENT_EXTENSIONS_REQUIRING_PDF_CONVERSION
+MIN_LEGACY_TEXT_LENGTH = 4
+TEXT_SIGNAL_RE = re.compile(r"[A-Za-z0-9\u4e00-\u9fff]")
+NOISY_LEGACY_CHAR_RE = re.compile(r"[\u0590-\u08ff\u1000-\u2fff\ua000-\ud7ff\ue000-\uf8ff\ufff0-\uffff]")
 DEFAULT_DOCUMENT_CHUNK_STRATEGY = "markdown_llm"
 DEFAULT_DOCUMENT_CHUNK_CONFIG = {
     "max_char": 10000,
@@ -447,56 +446,447 @@ def _is_readable_pdf(content: bytes) -> bool:
     return False
 
 
-IMAGE_DESCRIPTION_PROMPT = """请分析这张图片，并用中文输出。
-
-要求：
-1. 如果图片中包含较多文字，请优先做OCR，尽量完整还原图片中的文字内容和层级。
-2. 如果图片中文字很少或没有文字，请描述图片本身的主要内容、对象、关系和含义。
-3. 不要编造图片中不存在的信息。
-4. 输出控制在200个中文字符以内。
-5. 只输出结果正文，不要输出标题、Markdown格式、解释或前后缀。
-"""
-
-
-def _normalize_image_description(description: str) -> str:
-    text = _normalize_pdf_text(description)
-    text = re.sub(r"(?im)^#*\s*description\s*:?\s*", "", text).strip()
-    text = re.sub(r"(?im)^#*\s*图片描述\s*:?\s*", "", text).strip()
-    text = re.sub(r"\s+", " ", text).strip()
-    if len(text) > 200:
-        return text[:197].rstrip() + "..."
-    return text
-
-
-def _describe_image_with_markitdown(image_content: bytes, extension: str) -> str:
-    try:
-        from markitdown import MarkItDown
-    except ModuleNotFoundError:
-        return ""
-
-    try:
-        ext = extension if extension.startswith(".") else f".{extension}"
-        with tempfile.TemporaryDirectory(prefix="openqa_pdf_image_") as tmp_dir:
-            image_path = Path(tmp_dir) / f"image{ext.lower()}"
-            image_path.write_bytes(image_content)
-            converter = MarkItDown(
-                enable_plugins=settings.DOCUMENT_PARSE_MARKITDOWN_ENABLE_PLUGINS,
-                llm_client=_build_markitdown_llm_client(),
-                llm_model=settings.LLM_MODEL,
-            )
-            result = converter.convert(str(image_path), llm_prompt=IMAGE_DESCRIPTION_PROMPT)
-        description = getattr(result, "text_content", None) or getattr(result, "markdown", None) or ""
-        return _normalize_image_description(str(description))
-    except Exception:
-        logger.exception("Failed to describe PDF image with MarkItDown")
-        return ""
-
-
-def _pdf_image_markdown_item(url: str, description: str) -> dict[str, str]:
+def _pdf_image_markdown_item(url: str) -> dict[str, str]:
     return {
         "url": url,
-        "description": description.strip(),
     }
+
+
+def _office_normalize_text(text: str) -> str:
+    return re.sub(r"\n{3,}", "\n\n", text.strip())
+
+
+def _office_image_markdown(url: str, alt: str) -> str:
+    return f"![{alt}]({url})"
+
+
+def _upload_office_image(
+    image_data: bytes,
+    extension: str,
+    filename: str,
+    image_index: int,
+    alt: str,
+) -> str:
+    extension = extension if extension.startswith(".") else f".{extension}"
+    content_type = mimetypes.guess_type(f"image{extension}")[0] or "application/octet-stream"
+    image_folder = make_image_folder(filename)
+    output_name = f"i{image_index}{extension.lower()}"
+    url = upload_image_bytes(
+        image_data,
+        extension,
+        content_type,
+        folder=image_folder,
+        filename=output_name,
+        compact_name=True,
+    )
+    return _office_image_markdown(url, alt)
+
+
+def _office_table_to_html(rows: list[list[str]]) -> str:
+    return _pdf_table_to_html(rows)
+
+
+def _iter_docx_blocks(document):
+    from docx.document import Document as DocxDocument
+    from docx.oxml.ns import qn
+    from docx.table import Table, _Cell
+    from docx.text.paragraph import Paragraph
+
+    parent = document.element.body if isinstance(document, DocxDocument) else document._tc
+    for child in parent.iterchildren():
+        if child.tag == qn("w:p"):
+            yield Paragraph(child, document)
+        elif child.tag == qn("w:tbl"):
+            yield Table(child, document)
+
+
+def _docx_paragraph_images(paragraph, filename: str, image_state: dict[str, str], image_counter: list[int]) -> list[str]:
+    from docx.oxml.ns import qn
+
+    refs: list[str] = []
+    blips = paragraph._p.xpath(".//a:blip")
+    for blip in blips:
+        rel_id = blip.get(qn("r:embed")) or blip.get(qn("r:link"))
+        if not rel_id:
+            continue
+        if rel_id not in image_state:
+            image_part = paragraph.part.related_parts.get(rel_id)
+            if not image_part:
+                continue
+            extension = Path(image_part.partname).suffix or ".png"
+            image_counter[0] += 1
+            image_state[rel_id] = _upload_office_image(
+                image_part.blob,
+                extension,
+                filename,
+                image_counter[0],
+                f"Image {image_counter[0]}",
+            )
+        refs.append(image_state[rel_id])
+    return refs
+
+
+def _docx_table_to_rows(table) -> list[list[str]]:
+    rows: list[list[str]] = []
+    for row in table.rows:
+        cells: list[str] = []
+        for cell in row.cells:
+            parts = [
+                _office_normalize_text(paragraph.text)
+                for paragraph in cell.paragraphs
+                if _office_normalize_text(paragraph.text)
+            ]
+            cells.append("<br>".join(parts))
+        rows.append(cells)
+    return rows
+
+
+def _docx_table_images_to_markdown(
+    table,
+    filename: str,
+    image_state: dict[str, str],
+    image_counter: list[int],
+) -> list[str]:
+    chunks: list[str] = []
+    for row_index, row in enumerate(table.rows, start=1):
+        for col_index, cell in enumerate(row.cells, start=1):
+            for paragraph in cell.paragraphs:
+                images = _docx_paragraph_images(paragraph, filename, image_state, image_counter)
+                for image in images:
+                    chunks.append(image.replace("![Image", f"![Table R{row_index}C{col_index} image", 1))
+    return chunks
+
+
+def _docx_paragraph_to_markdown(
+    paragraph,
+    filename: str,
+    image_state: dict[str, str],
+    image_counter: list[int],
+) -> str:
+    text = _office_normalize_text(paragraph.text)
+    style_name = (paragraph.style.name if paragraph.style is not None else "").lower()
+    lines: list[str] = []
+
+    if text:
+        heading_match = re.match(r"heading\s+([1-6])", style_name)
+        if heading_match:
+            level = int(heading_match.group(1))
+            lines.append(f"{'#' * level} {text}")
+        elif style_name == "title":
+            lines.append(f"# {text}")
+        elif "list bullet" in style_name:
+            lines.append(f"- {text}")
+        elif "list number" in style_name:
+            lines.append(f"1. {text}")
+        else:
+            lines.append(text)
+
+    lines.extend(_docx_paragraph_images(paragraph, filename, image_state, image_counter))
+    return "\n".join(lines)
+
+
+def _parse_docx_to_markdown_sync(content: bytes, filename: str) -> str:
+    try:
+        from docx import Document
+        from docx.table import Table
+        from docx.text.paragraph import Paragraph
+    except ModuleNotFoundError as exc:
+        raise ValueError("python-docx 未安装，无法解析 docx 文件") from exc
+
+    document = Document(BytesIO(content))
+    image_state: dict[str, str] = {}
+    image_counter = [0]
+    chunks: list[str] = []
+
+    for block in _iter_docx_blocks(document):
+        if isinstance(block, Paragraph):
+            chunk = _docx_paragraph_to_markdown(block, filename, image_state, image_counter)
+        elif isinstance(block, Table):
+            table_chunks = [_office_table_to_html(_docx_table_to_rows(block))]
+            table_chunks.extend(_docx_table_images_to_markdown(block, filename, image_state, image_counter))
+            chunk = "\n\n".join(item for item in table_chunks if item.strip())
+        else:
+            chunk = ""
+
+        if chunk.strip():
+            chunks.append(chunk.strip())
+
+    markdown = "\n\n".join(chunks).strip()
+    if not markdown:
+        raise ValueError("docx 文件未提取到 Markdown 内容")
+    return markdown
+
+
+def _pptx_shape_position(shape) -> tuple[int, int]:
+    return (int(getattr(shape, "top", 0) or 0), int(getattr(shape, "left", 0) or 0))
+
+
+def _pptx_shape_text(shape) -> str:
+    if not getattr(shape, "has_text_frame", False):
+        return ""
+    return _office_normalize_text(shape.text)
+
+
+def _pptx_table_to_rows(shape) -> list[list[str]]:
+    rows: list[list[str]] = []
+    for row in shape.table.rows:
+        rows.append([_office_normalize_text(cell.text) for cell in row.cells])
+    return rows
+
+
+def _extract_pptx_shape(
+    shape,
+    filename: str,
+    slide_index: int,
+    image_counter: list[int],
+    picture_shape_type,
+) -> list[str]:
+    chunks: list[str] = []
+
+    if hasattr(shape, "shapes"):
+        for child in sorted(shape.shapes, key=_pptx_shape_position):
+            chunks.extend(_extract_pptx_shape(child, filename, slide_index, image_counter, picture_shape_type))
+        return chunks
+
+    if getattr(shape, "has_table", False):
+        table_html = _office_table_to_html(_pptx_table_to_rows(shape))
+        if table_html:
+            chunks.append(table_html)
+        return chunks
+
+    if getattr(shape, "shape_type", None) == picture_shape_type:
+        image_counter[0] += 1
+        extension = f".{shape.image.ext or 'png'}"
+        chunks.append(
+            _upload_office_image(
+                shape.image.blob,
+                extension,
+                filename,
+                image_counter[0],
+                f"Slide {slide_index} image {image_counter[0]}",
+            )
+        )
+        return chunks
+
+    text = _pptx_shape_text(shape)
+    if text:
+        chunks.append(text)
+    return chunks
+
+
+def _parse_pptx_to_markdown_sync(content: bytes, filename: str) -> str:
+    try:
+        from pptx import Presentation
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+    except ModuleNotFoundError as exc:
+        raise ValueError("python-pptx 未安装，无法解析 pptx 文件") from exc
+
+    presentation = Presentation(BytesIO(content))
+    slide_chunks: list[str] = []
+    image_counter = [0]
+
+    for slide_index, slide in enumerate(presentation.slides, start=1):
+        title = _office_normalize_text(slide.shapes.title.text) if slide.shapes.title else ""
+        header = f"## Slide {slide_index}: {title}" if title else f"## Slide {slide_index}"
+        chunks = [header]
+
+        for shape in sorted(slide.shapes, key=_pptx_shape_position):
+            if slide.shapes.title is not None and shape == slide.shapes.title:
+                continue
+            chunks.extend(_extract_pptx_shape(shape, filename, slide_index, image_counter, MSO_SHAPE_TYPE.PICTURE))
+
+        try:
+            notes = _office_normalize_text(slide.notes_slide.notes_text_frame.text)
+        except Exception:
+            notes = ""
+        if notes:
+            chunks.append("### Notes\n\n" + notes)
+
+        slide_chunks.append("\n\n".join(chunk for chunk in chunks if chunk.strip()))
+
+    markdown = "\n\n---\n\n".join(slide_chunks).strip()
+    if not markdown:
+        raise ValueError("pptx 文件未提取到 Markdown 内容")
+    return markdown
+
+
+async def parse_ooxml_to_markdown(content: bytes, filename: str) -> str:
+    ext = Path(filename).suffix.lower()
+    if ext == ".docx":
+        return await asyncio.to_thread(_parse_docx_to_markdown_sync, content, filename)
+    if ext == ".pptx":
+        return await asyncio.to_thread(_parse_pptx_to_markdown_sync, content, filename)
+    raise ValueError(f"不支持的 OOXML 文件类型: {filename}")
+
+
+def _zip_members_from_bytes(content: bytes) -> set[str]:
+    try:
+        with zipfile.ZipFile(BytesIO(content)) as archive:
+            return set(archive.namelist())
+    except zipfile.BadZipFile:
+        return set()
+
+
+def _cleanup_legacy_line(value: str) -> str:
+    value = value.strip()
+    matches = list(TEXT_SIGNAL_RE.finditer(value))
+    if not matches:
+        return ""
+
+    value = value[matches[0].start():matches[-1].end()].strip()
+    cjk_count = len(re.findall(r"[\u4e00-\u9fff]", value))
+    ascii_word_count = len(re.findall(r"[A-Za-z0-9]", value))
+    if cjk_count < 2 and ascii_word_count < 6:
+        return ""
+    if NOISY_LEGACY_CHAR_RE.search(value):
+        return ""
+
+    signal_count = len(TEXT_SIGNAL_RE.findall(value))
+    if signal_count / max(len(value), 1) < 0.35:
+        return ""
+    return value
+
+
+def _cleanup_legacy_text(value: str) -> str:
+    value = value.replace("\x00", "")
+    value = value.replace("\x0b", "\n").replace("\x0c", "\n")
+    value = value.replace("\r\n", "\n").replace("\r", "\n")
+    value = re.sub(r"[\u0000-\u0008\u000e-\u001f\u007f-\u009f]", "", value)
+    value = re.sub(r"[ \t]{2,}", " ", value)
+    value = re.sub(r"\n[ \t]+", "\n", value)
+    value = re.sub(r"\n{3,}", "\n\n", value)
+    lines = [_cleanup_legacy_line(line) for line in value.splitlines()]
+    return "\n".join(line for line in lines if line).strip()
+
+
+def _is_useful_legacy_text(value: str) -> bool:
+    value = _cleanup_legacy_text(value)
+    if not value or not TEXT_SIGNAL_RE.search(value):
+        return False
+    signal_chars = TEXT_SIGNAL_RE.findall(value)
+    return len(signal_chars) / max(len(value), 1) >= 0.25
+
+
+def _iter_utf16le_legacy_strings(content: bytes):
+    for start_offset in (0, 1):
+        start: int | None = None
+        chars = bytearray()
+        for index in range(start_offset, len(content) - 1, 2):
+            codepoint = int.from_bytes(content[index:index + 2], "little", signed=False)
+            is_printable = (
+                codepoint in (9, 10, 11, 12, 13)
+                or codepoint == 0x3000
+                or 0x20 <= codepoint <= 0xD7FF
+                or 0xE000 <= codepoint <= 0xFFFD
+            )
+            if is_printable:
+                if start is None:
+                    start = index
+                chars.extend(content[index:index + 2])
+                continue
+            if start is not None and len(chars) >= MIN_LEGACY_TEXT_LENGTH * 2:
+                text = chars.decode("utf-16le", errors="ignore")
+                if _is_useful_legacy_text(text):
+                    yield start, _cleanup_legacy_text(text)
+            start = None
+            chars.clear()
+        if start is not None and len(chars) >= MIN_LEGACY_TEXT_LENGTH * 2:
+            text = chars.decode("utf-16le", errors="ignore")
+            if _is_useful_legacy_text(text):
+                yield start, _cleanup_legacy_text(text)
+
+
+def _iter_ascii_legacy_strings(content: bytes):
+    start: int | None = None
+    chars = bytearray()
+    for index, byte in enumerate(content):
+        is_printable = byte in (9, 10, 11, 12, 13) or 0x20 <= byte <= 0x7E
+        if is_printable:
+            if start is None:
+                start = index
+            chars.append(byte)
+            continue
+        if start is not None and len(chars) >= MIN_LEGACY_TEXT_LENGTH:
+            text = chars.decode("utf-8", errors="ignore")
+            if _is_useful_legacy_text(text):
+                yield start, _cleanup_legacy_text(text)
+        start = None
+        chars.clear()
+    if start is not None and len(chars) >= MIN_LEGACY_TEXT_LENGTH:
+        text = chars.decode("utf-8", errors="ignore")
+        if _is_useful_legacy_text(text):
+            yield start, _cleanup_legacy_text(text)
+
+
+def _extract_legacy_text_chunks(content: bytes) -> list[str]:
+    candidates = [
+        *_iter_utf16le_legacy_strings(content),
+        *_iter_ascii_legacy_strings(content),
+    ]
+    chunks: list[str] = []
+    seen: set[str] = set()
+    for _position, text in sorted(candidates, key=lambda item: (item[0], -len(item[1]))):
+        normalized_key = re.sub(r"\s+", " ", text).strip().lower()
+        if not normalized_key or normalized_key in seen:
+            continue
+        if any(normalized_key in existing or existing in normalized_key for existing in seen):
+            continue
+        seen.add(normalized_key)
+        chunks.append(text)
+    return chunks
+
+
+def _legacy_chunks_to_markdown(filename: str, chunks: list[str]) -> str:
+    body = [f"# {Path(filename).stem or 'document'}"]
+    previous = ""
+    for chunk in chunks:
+        chunk = _cleanup_legacy_text(chunk)
+        if not chunk or chunk == previous:
+            continue
+        lines = [line.strip() for line in chunk.splitlines() if line.strip()]
+        if lines:
+            body.append("\n".join(lines))
+        previous = chunk
+    return "\n\n".join(body).strip()
+
+
+def _parse_legacy_wps_to_markdown_sync(content: bytes, filename: str, zip_checked: bool) -> str:
+    chunks = _extract_legacy_text_chunks(content)
+    if not chunks:
+        zip_note = "不是 docx-like ZIP 结构" if zip_checked else "无法读取 ZIP 结构"
+        raise ValueError(
+            f"WPS 文件无法解析：{zip_note}，且老格式文本抽取未找到有效文本。"
+            "文件可能是扫描图片、加密文档，或内容被复杂二进制结构压缩。"
+        )
+    markdown = _legacy_chunks_to_markdown(filename, chunks)
+    if not markdown.strip():
+        raise ValueError("WPS 文件无法解析：老格式文本抽取结果为空")
+    return markdown
+
+
+def _parse_wps_to_markdown_sync(content: bytes, filename: str) -> str:
+    members = _zip_members_from_bytes(content)
+    if "word/document.xml" in members:
+        return _parse_docx_to_markdown_sync(content, filename)
+    return _parse_legacy_wps_to_markdown_sync(content, filename, zip_checked=bool(members))
+
+
+async def parse_wps_to_markdown(content: bytes, filename: str) -> str:
+    return await asyncio.to_thread(_parse_wps_to_markdown_sync, content, filename)
+
+
+def raise_legacy_office_upgrade_required(filename: str) -> None:
+    ext = Path(filename).suffix.lower()
+    if ext == ".doc":
+        raise ValueError("当前不支持直接解析.doc ，请先转换为 .docx 格式后重新上传")
+    if ext == ".ppt":
+        raise ValueError("当前不支持直接解析.ppt ，请先转换为 .pptx 格式后重新上传")
+    raise ValueError(f"当前不支持直接解析 {ext or '该'} 老格式文件，请先转换为新版 Office 格式后重新上传。")
+
+
+def raise_unsupported_office_format(filename: str) -> None:
+    ext = Path(filename).suffix.lower()
+    raise ValueError(f"当前不支持解析 {ext} 文件，请转换为 .docx、.pptx、.pdf、.wps、.xlsx、.csv、.md 或 .txt 后重新上传。")
 
 
 def _upload_pdf_images(content: bytes, filename: str) -> dict[int, list[dict[str, str]]]:
@@ -530,10 +920,7 @@ def _upload_pdf_images(content: bytes, filename: str) -> dict[int, list[dict[str
                 compact_name=True,
             )
             image_items.append(
-                _pdf_image_markdown_item(
-                    url,
-                    _describe_image_with_markitdown(image_data, suffix),
-                )
+                _pdf_image_markdown_item(url)
             )
         page_images[page_index] = image_items
 
@@ -560,10 +947,7 @@ def _upload_pdf_images(content: bytes, filename: str) -> dict[int, list[dict[str
                         compact_name=True,
                     )
                     image_items.append(
-                        _pdf_image_markdown_item(
-                            url,
-                            _describe_image_with_markitdown(image_bytes, ".png"),
-                        )
+                        _pdf_image_markdown_item(url)
                     )
                 if image_items:
                     page_images[page_index] = image_items
@@ -648,9 +1032,6 @@ def _parse_readable_pdf_to_markdown_sync(content: bytes, filename: str) -> str |
                 if not image_url:
                     continue
                 parts.append(f"![Page {page_index} image {image_index}]({image_url})")
-                description = image_item.get("description", "").strip()
-                if description:
-                    parts.extend(["", f"图片描述：{description}"])
                 parts.append("")
 
     markdown = "\n".join(parts).rstrip()
@@ -674,84 +1055,6 @@ async def parse_document_with_remote_service(file_path: str, filename: str) -> d
     async with get_document_parse_semaphore():
         markdown = await parse_document_content(content, filename)
         return {"md": markdown}
-
-
-def find_libreoffice_command() -> str:
-    command = shutil.which("soffice") or shutil.which("libreoffice")
-    if not command:
-        raise ValueError("Office 旧格式解析需要安装 LibreOffice，并确保 soffice 或 libreoffice 在 PATH 中")
-    return command
-
-
-def convert_office_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes, str]:
-    command = find_libreoffice_command()
-    source_name = Path(filename).name or "document"
-    pdf_filename = f"{Path(source_name).stem}.pdf"
-
-    with tempfile.TemporaryDirectory(prefix="openqa_doc_convert_") as tmp_dir:
-        source_ext = Path(source_name).suffix or ".docx"
-        source_path = Path(tmp_dir) / f"source{source_ext.lower()}"
-        profile_dir = Path(tmp_dir) / "lo-profile"
-        profile_dir.mkdir(parents=True, exist_ok=True)
-        source_path.write_bytes(content)
-        output_path = Path(tmp_dir) / "source.pdf"
-        env = {
-            **os.environ,
-            "HOME": tmp_dir,
-            "LANG": os.environ.get("LANG") or "C.UTF-8",
-            "LC_ALL": os.environ.get("LC_ALL") or "C.UTF-8",
-            "SAL_USE_VCLPLUGIN": "svp",
-        }
-        args = [
-            command,
-            "--headless",
-            "--nologo",
-            "--nofirststartwizard",
-            "--norestore",
-            "--nodefault",
-            "--invisible",
-            "--nolockcheck",
-            f"-env:UserInstallation={profile_dir.as_uri()}",
-            "--convert-to",
-            "pdf",
-            "--outdir",
-            tmp_dir,
-            str(source_path),
-        ]
-
-        try:
-            process = subprocess.Popen(
-                args,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                env=env,
-                start_new_session=True,
-            )
-            stdout, stderr = process.communicate(timeout=settings.DOCUMENT_CONVERT_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired as exc:
-            if "process" in locals():
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except Exception:
-                    process.kill()
-                process.communicate()
-            raise ValueError(
-                "Office 文件转 PDF 超时，请检查文件内容、LibreOffice 服务状态、字体安装或转换并发配置"
-            ) from exc
-
-        if process.returncode != 0 or not output_path.exists():
-            details = "\n".join(
-                part.strip()
-                for part in (stdout, stderr)
-                if part and part.strip()
-            )
-            message = "Office 文件转 PDF 失败，请检查 LibreOffice 是否可用"
-            if details:
-                message = f"{message}: {details}"
-            raise ValueError(message)
-
-        return output_path.read_bytes(), pdf_filename
 
 
 def convert_ofd_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes, str]:
@@ -1136,8 +1439,6 @@ def convert_document_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes,
     ext = Path(filename).suffix.lower()
     if ext in OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION:
         return convert_ofd_to_pdf_bytes(content, filename)
-    if ext in OFFICE_EXTENSIONS_REQUIRING_PDF_CONVERSION:
-        return convert_office_to_pdf_bytes(content, filename)
     return content, filename
 
 
@@ -1229,6 +1530,15 @@ async def parse_document_content(content: bytes, filename: str) -> str:
         logger.warning("DOCUMENT_PARSE_ENGINE=%s is ignored; document parsing uses MarkItDown only", engine)
 
     ext = Path(filename).suffix.lower()
+    if ext in UNSUPPORTED_OFFICE_EXTENSIONS:
+        raise_unsupported_office_format(filename)
+    if ext in LEGACY_OFFICE_EXTENSIONS_REQUIRING_UPGRADE:
+        raise_legacy_office_upgrade_required(filename)
+    if ext in OOXML_EXTENSIONS_WITH_NATIVE_MARKDOWN:
+        return await parse_ooxml_to_markdown(content, filename)
+    if ext in WPS_EXTENSIONS_WITH_NATIVE_MARKDOWN:
+        return await parse_wps_to_markdown(content, filename)
+
     if ext in PDF_PIPELINE_EXTENSIONS:
         pdf_content = content
         pdf_filename = filename
@@ -2295,6 +2605,7 @@ async def save_uploaded_document(file, kb_id: int) -> DocumentResponse:
             minio_object_name=stored_object.object_name,
             minio_url=stored_object.url,
             status="uploaded",
+            error_message=None,
             chunk_count=0,
             chunk_strategy=DEFAULT_DOCUMENT_CHUNK_STRATEGY,
             chunk_config=DEFAULT_DOCUMENT_CHUNK_CONFIG.copy(),
@@ -2312,11 +2623,15 @@ async def start_document_parse(doc_id: int, kb_id: int) -> DocumentResponse | No
         if not doc or doc.knowledge_base_id != kb_id:
             return None
         if not doc.minio_object_name:
+            doc.status = "failed"
+            doc.error_message = "文档缺少 MinIO 对象信息，请重新上传后解析"
+            await session.commit()
             raise ValueError("文档缺少 MinIO 对象信息，请重新上传后解析")
         if doc.status in ACTIVE_PARSE_STATUSES:
             return DocumentResponse.model_validate(doc)
 
         doc.status = "queued"
+        doc.error_message = None
         doc.chunk_count = 0
         await session.commit()
         await session.refresh(doc)
@@ -2348,6 +2663,7 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
             doc = await session.get(Document, doc_id)
             if doc:
                 doc.status = "failed"
+                doc.error_message = "文档缺少 MinIO 对象信息，请重新上传后解析"
                 await session.commit()
         raise ValueError("文档缺少 MinIO 对象信息，请重新上传后解析")
 
@@ -2418,11 +2734,12 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
             await session.refresh(doc)
             return DocumentResponse.model_validate(doc)
 
-    except Exception:
+    except Exception as exc:
         async with async_session() as session:
             doc = await session.get(Document, doc_id)
             if doc:
                 doc.status = "failed"
+                doc.error_message = str(exc) or "文档解析失败"
                 await session.commit()
         raise
 
@@ -2480,6 +2797,7 @@ async def ingest_document_to_kb(
             file_type=ext.lstrip("."),
             file_path=save_path,
             status="processing",
+            error_message=None,
             chunk_strategy=chunk_strategy,
             chunk_config=chunk_config,
         )
@@ -2503,6 +2821,7 @@ async def ingest_document_to_kb(
             async with async_session() as session:
                 doc = await session.get(Document, doc_id)
                 doc.status = "failed"
+                doc.error_message = "文档解析为空"
                 await session.commit()
             raise ValueError("文档解析为空")
 
@@ -2527,6 +2846,7 @@ async def ingest_document_to_kb(
             async with async_session() as session:
                 doc = await session.get(Document, doc_id)
                 doc.status = "failed"
+                doc.error_message = "文档切片为空"
                 await session.commit()
             raise ValueError("文档切片为空")
 
@@ -2565,11 +2885,12 @@ async def ingest_document_to_kb(
 
             return DocumentResponse.model_validate(doc)
 
-    except Exception:
+    except Exception as exc:
         async with async_session() as session:
             doc = await session.get(Document, doc_id)
             if doc:
                 doc.status = "failed"
+                doc.error_message = str(exc) or "文档解析失败"
                 await session.commit()
         raise
 

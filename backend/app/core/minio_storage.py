@@ -21,12 +21,22 @@ _client = Minio(
     secret_key=settings.MINIO_SECRET_KEY,
     secure=settings.MINIO_SECURE,
     http_client=urllib3.PoolManager(
-        timeout=urllib3.Timeout(connect=3.0, read=8.0),
-        retries=urllib3.Retry(total=1, backoff_factor=0.2),
+        timeout=urllib3.Timeout(
+            connect=settings.MINIO_CONNECT_TIMEOUT_SECONDS,
+            read=settings.MINIO_READ_TIMEOUT_SECONDS,
+        ),
+        retries=urllib3.Retry(
+            total=settings.MINIO_MAX_RETRIES,
+            connect=settings.MINIO_MAX_RETRIES,
+            read=settings.MINIO_MAX_RETRIES,
+            backoff_factor=0.5,
+        ),
+        maxsize=10,
     ),
 )
 
 MAX_MINIO_OBJECT_BASENAME_LENGTH = 100
+MIN_MULTIPART_PART_SIZE = 5 * 1024 * 1024
 _upload_lock = threading.Lock()
 
 
@@ -132,6 +142,17 @@ def make_image_folder(filename: str) -> str:
     return f"{_clean_prefix(settings.MINIO_IMAGE_PREFIX)}/{object_id}"
 
 
+def _upload_part_size(content_length: int) -> int:
+    single_put_limit = max(1, settings.MINIO_SINGLE_PUT_MAX_MB) * 1024 * 1024
+    if content_length <= single_put_limit:
+        return max(MIN_MULTIPART_PART_SIZE, content_length + 1)
+    configured_part_size = max(
+        MIN_MULTIPART_PART_SIZE,
+        settings.MINIO_MULTIPART_PART_SIZE_MB * 1024 * 1024,
+    )
+    return configured_part_size
+
+
 def upload_bytes(
     content: bytes,
     prefix: str,
@@ -149,6 +170,8 @@ def upload_bytes(
             data=BytesIO(content),
             length=len(content),
             content_type=content_type,
+            part_size=_upload_part_size(len(content)),
+            num_parallel_uploads=1,
         )
     return StoredObject(object_name=object_name, url=build_public_url(object_name))
 

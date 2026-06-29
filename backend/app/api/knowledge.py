@@ -114,10 +114,8 @@ def is_pdf_preview_file(filename: str) -> bool:
         ".doc",
         ".docx",
         ".ofd",
-        ".odt",
         ".ppt",
         ".pptx",
-        ".rtf",
         ".wps",
     }
 

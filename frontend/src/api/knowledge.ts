@@ -23,6 +23,7 @@ export interface DocumentItem {
   minio_object_name?: string | null;
   minio_url?: string | null;
   status: string;
+  error_message?: string | null;
   chunk_count: number;
   chunk_strategy: string;
   chunk_config: Record<string, any>;

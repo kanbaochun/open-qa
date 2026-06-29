@@ -55,6 +55,7 @@ class Document(Base):
     minio_object_name: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     minio_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     status: Mapped[str] = mapped_column(String(50), default="uploaded")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     chunk_count: Mapped[int] = mapped_column(Integer, default=0)
     chunk_strategy: Mapped[str] = mapped_column(String(50), default="markdown_llm")
     chunk_config: Mapped[dict] = mapped_column(

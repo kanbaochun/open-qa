@@ -49,6 +49,7 @@ class DocumentResponse(BaseModel):
     minio_object_name: str | None = None
     minio_url: str | None = None
     status: str
+    error_message: str | None = None
     chunk_count: int
     chunk_strategy: str
     chunk_config: dict

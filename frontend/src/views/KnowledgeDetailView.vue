@@ -120,11 +120,20 @@
               <span class="muted-text">{{ formatTime(row.created_at) }}</span>
             </template>
           </el-table-column>
-          <el-table-column prop="status" label="解析状态" width="180">
+          <el-table-column prop="status" label="解析状态" width="300">
             <template #default="{ row }">
-              <span class="status-pill" :class="`status-${row.status}`">
-                {{ statusLabel(row.status) }}
-              </span>
+              <div class="status-cell">
+                <span class="status-pill" :class="`status-${row.status}`">
+                  {{ statusLabel(row.status) }}
+                </span>
+                <span
+                  v-if="row.status === 'failed' && row.error_message"
+                  class="status-error-message"
+                  :title="row.error_message"
+                >
+                  {{ row.error_message }}
+                </span>
+              </div>
             </template>
           </el-table-column>
           <el-table-column label="动作" width="220" align="left" fixed="right">
@@ -3014,6 +3023,23 @@ function rewriteChunkImageUrls(content: string): string {
   color: #1f6fff;
   font-size: 12px;
   line-height: 1;
+}
+
+.status-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.status-error-message {
+  min-width: 0;
+  overflow: hidden;
+  color: #f56c6c;
+  font-size: 12px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .status-failed {
