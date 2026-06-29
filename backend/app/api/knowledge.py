@@ -13,7 +13,7 @@ from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response, StreamingResponse
 from markdown_it import MarkdownIt
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -52,6 +52,7 @@ from app.services.doc_service import (
     get_chunks_by_document_and_indices,
     list_kb_documents,
     list_kb_faqs,
+    save_markdown_document,
     save_uploaded_document,
     search_chunks_by_bm25,
     search_chunks_by_embedding,
@@ -63,6 +64,7 @@ from app.services.doc_service import (
     validate_file,
     decode_text_content,
     is_direct_text_file,
+    parse_ooxml_to_markdown,
     parse_wps_to_markdown,
 )
 from app.services.parse_queue import enqueue_document_parse
@@ -89,6 +91,11 @@ class GraphSearchPayload(BaseModel):
     return_trace: bool = False
 
 
+class MarkdownDocumentCreate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    content: str = Field(..., min_length=1, max_length=5_000_000)
+
+
 def _sse_event(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
@@ -113,15 +120,17 @@ def is_wps_preview_file(filename: str) -> bool:
     return Path(filename).suffix.lower() == ".wps"
 
 
+def is_ooxml_preview_file(filename: str) -> bool:
+    return Path(filename).suffix.lower() in {".docx", ".pptx"}
+
+
 def is_pdf_preview_file(filename: str) -> bool:
     return Path(filename).suffix.lower() in {
         ".pdf",
         ".doc",
-        ".docx",
         ".ods",
         ".ofd",
         ".ppt",
-        ".pptx",
     }
 
 
@@ -174,9 +183,8 @@ def render_spreadsheet_preview(filename: str, content: bytes, max_rows: int = 20
 
         workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
         try:
-            for sheet in workbook.worksheets:
-                if sheet.sheet_state != "visible":
-                    continue
+            sheet = workbook.worksheets[0] if workbook.worksheets else None
+            if sheet is not None:
                 rows: list[list[str]] = []
                 for index, row in enumerate(sheet.iter_rows(values_only=True)):
                     if index >= max_rows:
@@ -218,6 +226,17 @@ async def render_wps_preview(filename: str, content: bytes) -> HTMLResponse:
     return render_public_text_document(filename, markdown)
 
 
+async def render_ooxml_preview(filename: str, content: bytes) -> HTMLResponse:
+    try:
+        markdown = await parse_ooxml_to_markdown(content, filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=415, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("OOXML preview failed: %s", filename)
+        raise HTTPException(status_code=500, detail="Office 文件预览生成失败") from exc
+    return render_public_text_document(filename, markdown)
+
+
 def content_disposition(disposition_type: str, filename: str) -> str:
     original_name = Path(filename or "download").name
     suffix = Path(original_name).suffix
@@ -246,6 +265,21 @@ async def load_document_original_bytes(doc: Document) -> bytes:
             return await asyncio.to_thread(upload_path.read_bytes)
 
     raise HTTPException(status_code=404, detail="文件未找到")
+
+
+async def load_document_minio_bytes(doc: Document) -> bytes:
+    object_name = doc.minio_object_name
+    if not object_name and getattr(doc, "minio_url", None):
+        object_name = object_name_from_public_url(doc.minio_url)
+
+    if not object_name:
+        raise HTTPException(status_code=404, detail="文件未上传到 MinIO，无法预览源文件")
+
+    try:
+        return await asyncio.to_thread(download_object_bytes, object_name)
+    except Exception as exc:
+        logger.exception("Failed to download preview document from MinIO: doc_id=%s object=%s", doc.id, object_name)
+        raise HTTPException(status_code=404, detail="MinIO 源文件读取失败，无法预览") from exc
 
 
 def render_public_text_document(filename: str, content: str) -> HTMLResponse:
@@ -774,6 +808,26 @@ async def upload_document(
         raise HTTPException(status_code=500, detail=f"Upload failed: {e}")
 
 
+@router.post("/bases/{kb_id}/documents/markdown", response_model=DocumentResponse)
+async def create_markdown_document(
+    kb_id: int,
+    body: MarkdownDocumentCreate,
+    user: dict = Depends(require_permission("knowledge:list")),
+):
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+
+    try:
+        return await save_markdown_document(kb_id, body.title, body.content)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.exception("Markdown document creation failed")
+        raise HTTPException(status_code=500, detail=f"Create markdown failed: {e}")
+
+
 @router.get("/bases/{kb_id}/documents", response_model=DocumentListResponse)
 async def get_kb_documents(
     kb_id: int,
@@ -1079,39 +1133,35 @@ async def preview_document(
             raise HTTPException(status_code=404, detail="文档不存在")
 
     if is_direct_text_file(doc.filename):
-        content = await load_document_original_bytes(doc)
+        content = await load_document_minio_bytes(doc)
         return PlainTextResponse(
             decode_text_content(content),
             media_type=get_text_preview_media_type(doc.filename),
         )
 
     if is_spreadsheet_preview_file(doc.filename):
-        content = await load_document_original_bytes(doc)
+        content = await load_document_minio_bytes(doc)
         return render_spreadsheet_preview(doc.filename, content)
 
     if is_wps_preview_file(doc.filename):
-        content = await load_document_original_bytes(doc)
+        content = await load_document_minio_bytes(doc)
         return await render_wps_preview(doc.filename, content)
 
+    if is_ooxml_preview_file(doc.filename):
+        content = await load_document_minio_bytes(doc)
+        return await render_ooxml_preview(doc.filename, content)
+
     if is_pdf_preview_file(doc.filename):
-        content = await load_document_original_bytes(doc)
+        content = await load_document_minio_bytes(doc)
         return await render_pdf_style_preview(doc.filename, content)
 
-    if not doc.file_path or not os.path.exists(doc.file_path):
-        content = await load_document_original_bytes(doc)
-        return Response(
-            content,
-            media_type=get_preview_media_type(doc.filename),
-            headers={
-                "Content-Disposition": content_disposition("inline", doc.filename),
-            },
-        )
-
-    return FileResponse(
-        doc.file_path,
-        filename=doc.filename,
+    content = await load_document_minio_bytes(doc)
+    return Response(
+        content,
         media_type=get_preview_media_type(doc.filename),
-        content_disposition_type="inline",
+        headers={
+            "Content-Disposition": content_disposition("inline", doc.filename),
+        },
     )
 
 
@@ -1123,35 +1173,32 @@ async def public_document_original(doc_id: int):
             raise HTTPException(status_code=404, detail="文档不存在")
 
     if is_direct_text_file(doc.filename):
-        content = await load_document_original_bytes(doc)
+        content = await load_document_minio_bytes(doc)
         return render_public_text_document(doc.filename, decode_text_content(content))
 
+    if is_spreadsheet_preview_file(doc.filename):
+        content = await load_document_minio_bytes(doc)
+        return render_spreadsheet_preview(doc.filename, content)
+
     if is_wps_preview_file(doc.filename):
-        content = await load_document_original_bytes(doc)
+        content = await load_document_minio_bytes(doc)
         return await render_wps_preview(doc.filename, content)
 
+    if is_ooxml_preview_file(doc.filename):
+        content = await load_document_minio_bytes(doc)
+        return await render_ooxml_preview(doc.filename, content)
+
     if is_pdf_preview_file(doc.filename):
-        content = await load_document_original_bytes(doc)
+        content = await load_document_minio_bytes(doc)
         return await render_pdf_style_preview(doc.filename, content)
 
-    if doc.minio_url:
-        return RedirectResponse(url=doc.minio_url)
-
-    if not doc.file_path or not os.path.exists(doc.file_path):
-        content = await load_document_original_bytes(doc)
-        return Response(
-            content,
-            media_type=get_preview_media_type(doc.filename),
-            headers={
-                "Content-Disposition": content_disposition("inline", doc.filename),
-            },
-        )
-
-    return FileResponse(
-        doc.file_path,
-        filename=doc.filename,
+    content = await load_document_minio_bytes(doc)
+    return Response(
+        content,
         media_type=get_preview_media_type(doc.filename),
-        content_disposition_type="inline",
+        headers={
+            "Content-Disposition": content_disposition("inline", doc.filename),
+        },
     )
 
 

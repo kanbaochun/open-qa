@@ -7,6 +7,7 @@ import type {
   ChunkItem,
   FaqKnowledgeItem,
   FaqKnowledgePayload,
+  MarkdownDocumentPayload,
 } from "@/api/knowledge";
 
 export const useKnowledgeStore = defineStore("knowledge", () => {
@@ -72,6 +73,7 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
   const uploadTotal = ref(0);
   const uploadCompleted = ref(0);
   const uploadFailed = ref(0);
+  const markdownSaving = ref(false);
   const batchParsing = ref(false);
   const parseSubmittingIds = ref<Set<number>>(new Set());
   let parsePollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -216,6 +218,20 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
       };
     } finally {
       uploading.value = false;
+    }
+  }
+
+  async function createMarkdownDocument(
+    kbId: number,
+    payload: MarkdownDocumentPayload
+  ) {
+    markdownSaving.value = true;
+    try {
+      const doc = await knowledgeApi.createMarkdownDocument(kbId, payload);
+      await loadDocuments(kbId, 1, documentPageSize.value, documentSearchKeyword.value);
+      return doc;
+    } finally {
+      markdownSaving.value = false;
     }
   }
 
@@ -406,11 +422,13 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     uploadTotal,
     uploadCompleted,
     uploadFailed,
+    markdownSaving,
     batchParsing,
     parseSubmittingIds,
     loadDocuments,
     uploadDocument,
     uploadDocumentsBatch,
+    createMarkdownDocument,
     removeDocument,
     parseDocument,
     parseDocumentsBatch,

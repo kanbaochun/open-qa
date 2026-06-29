@@ -45,6 +45,14 @@
             </el-upload>
             <el-button
               v-if="authStore.isAdmin"
+              :icon="EditPen"
+              :loading="store.markdownSaving"
+              @click="openMarkdownCreateDialog"
+            >
+              创建知识
+            </el-button>
+            <el-button
+              v-if="authStore.isAdmin"
               :icon="Refresh"
               :loading="store.batchParsing"
               :disabled="batchParseAllDisabled"
@@ -761,6 +769,14 @@
         <div v-else-if="previewLoadFailed" class="preview-error-overlay">
           <strong>预览加载失败</strong>
           <span>请稍后重试，或下载原文件查看。</span>
+          <el-button
+            v-if="selectedPreviewDoc"
+            type="primary"
+            :icon="Download"
+            @click="downloadPreviewSource"
+          >
+            下载原文件
+          </el-button>
         </div>
         <iframe
           v-if="previewUrl"
@@ -771,6 +787,45 @@
           @error="handlePreviewFailed"
         />
       </div>
+    </el-dialog>
+
+    <el-dialog
+      v-model="showMarkdownCreateDialog"
+      title="创建知识"
+      width="840px"
+      class="markdown-create-dialog"
+      destroy-on-close
+      @closed="resetMarkdownCreateForm"
+    >
+      <el-form class="markdown-create-form" label-position="top" @submit.prevent>
+        <el-form-item label="知识名称">
+          <el-input
+            v-model="markdownCreateForm.title"
+            maxlength="200"
+            show-word-limit
+            placeholder="请输入知识名称"
+          />
+        </el-form-item>
+        <el-form-item label="Markdown 内容">
+          <el-input
+            v-model="markdownCreateForm.content"
+            type="textarea"
+            :autosize="{ minRows: 16, maxRows: 26 }"
+            maxlength="5000000"
+            placeholder="# 标题&#10;&#10;在这里直接编写 Markdown 知识内容"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="showMarkdownCreateDialog = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="store.markdownSaving"
+          @click="handleCreateMarkdownKnowledge"
+        >
+          保存
+        </el-button>
+      </template>
     </el-dialog>
   </div>
 </template>
@@ -898,6 +953,11 @@ const batchParseAllDisabled = computed(() =>
 const uploadButtonText = computed(() => {
   if (!store.uploading) return "新增文件";
   return `上传 ${store.uploadCompleted}/${store.uploadTotal}`;
+});
+const showMarkdownCreateDialog = ref(false);
+const markdownCreateForm = reactive({
+  title: "",
+  content: "",
 });
 const documentStatusStats = computed(() => {
   const counts = store.documentStatusCounts;
@@ -1873,6 +1933,38 @@ function handleQueuedUpload(options: UploadRequestOptions): Promise<void> {
   return Promise.resolve();
 }
 
+function openMarkdownCreateDialog() {
+  if (!authStore.isAdmin) return;
+  showMarkdownCreateDialog.value = true;
+}
+
+function resetMarkdownCreateForm() {
+  markdownCreateForm.title = "";
+  markdownCreateForm.content = "";
+}
+
+async function handleCreateMarkdownKnowledge() {
+  if (!authStore.isAdmin) return;
+  const title = markdownCreateForm.title.trim();
+  const content = markdownCreateForm.content.trim();
+  if (!title) {
+    ElMessage.warning("请输入知识名称");
+    return;
+  }
+  if (!content) {
+    ElMessage.warning("请输入 Markdown 内容");
+    return;
+  }
+
+  try {
+    await store.createMarkdownDocument(kbId.value, { title, content });
+    ElMessage.success("知识已创建，等待解析");
+    showMarkdownCreateDialog.value = false;
+  } catch {
+    ElMessage.error("创建知识失败");
+  }
+}
+
 async function handleParseDoc(doc: DocumentItem) {
   if (!authStore.isAdmin) return;
   if (isParseBusy(doc)) return;
@@ -2053,6 +2145,11 @@ function downloadFile(doc: DocumentItem) {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+}
+
+function downloadPreviewSource() {
+  if (!selectedPreviewDoc.value) return;
+  downloadFile(selectedPreviewDoc.value);
 }
 
 const showPreviewDialog = ref(false);
@@ -3265,6 +3362,19 @@ function rewriteChunkImageUrls(content: string): string {
 
 .preview-dialog :deep(.el-dialog__body) {
   padding: 0;
+}
+
+.markdown-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.markdown-create-form :deep(.el-textarea__inner) {
+  min-height: 360px !important;
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  line-height: 1.65;
+  resize: vertical;
 }
 
 .preview-frame-wrap {

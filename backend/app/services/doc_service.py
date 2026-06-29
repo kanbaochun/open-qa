@@ -83,6 +83,7 @@ LEGACY_OFFICE_EXTENSIONS_REQUIRING_UPGRADE = {".doc", ".ppt"}
 UNSUPPORTED_OFFICE_EXTENSIONS = {".odt", ".rtf"}
 DOCUMENT_EXTENSIONS_REQUIRING_PDF_CONVERSION = OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION
 PDF_PIPELINE_EXTENSIONS = {".pdf"} | DOCUMENT_EXTENSIONS_REQUIRING_PDF_CONVERSION
+MARKDOWN_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".svg"}
 MIN_LEGACY_TEXT_LENGTH = 4
 TEXT_SIGNAL_RE = re.compile(r"[A-Za-z0-9\u4e00-\u9fff]")
 NOISY_LEGACY_CHAR_RE = re.compile(r"[\u0590-\u08ff\u1000-\u2fff\ua000-\ud7ff\ue000-\uf8ff\ufff0-\uffff]")
@@ -273,6 +274,23 @@ def _image_extension_from_media_type(media_type: str) -> str:
     return extension or ".jpg"
 
 
+def _normalize_image_extension(extension: str) -> str:
+    extension = extension.lower().strip()
+    if extension and not extension.startswith("."):
+        extension = f".{extension}"
+    if extension == ".jpe":
+        return ".jpg"
+    return extension
+
+
+def _is_allowed_markdown_image_extension(extension: str) -> bool:
+    return _normalize_image_extension(extension) in MARKDOWN_IMAGE_EXTENSIONS
+
+
+def _image_extension_from_name(name: str) -> str:
+    return _normalize_image_extension(Path(str(name or "")).suffix)
+
+
 def decode_base64_image(value: str) -> tuple[bytes, str, str]:
     media_type = "image/jpeg"
     data = value.strip()
@@ -316,6 +334,12 @@ def upload_parse_images(images: dict | list | None, filename: str) -> dict[str, 
 
     for idx, (name, value) in enumerate(items, start=1):
         content, media_type, extension = decode_base64_image(value)
+        name_extension = _image_extension_from_name(name)
+        if name_extension:
+            extension = name_extension
+        if not _is_allowed_markdown_image_extension(extension):
+            logger.info("Skip parsed image with unsupported extension: %s", name)
+            continue
         compact_filename = f"i{idx}{extension}"
         image_urls[name] = upload_image_bytes(
             content,
@@ -330,9 +354,6 @@ def upload_parse_images(images: dict | list | None, filename: str) -> dict[str, 
 
 
 def replace_markdown_images(markdown: str, image_urls: dict[str, str]) -> str:
-    if not image_urls:
-        return markdown
-
     refs = _markdown_image_refs(markdown)
     basename_urls = {Path(name).name: url for name, url in image_urls.items()}
     sequential_urls = list(image_urls.values())
@@ -349,6 +370,8 @@ def replace_markdown_images(markdown: str, image_urls: dict[str, str]) -> str:
         if not url and len(refs) == len(sequential_urls):
             url = sequential_urls[current_ref_index]
         if not url:
+            if not _is_allowed_markdown_image_extension(_image_extension_from_name(src)):
+                return ""
             return match.group(0)
         return f"![{alt}]({url})"
 
@@ -473,7 +496,10 @@ def _upload_office_image(
     image_index: int,
     alt: str,
 ) -> str:
-    extension = extension if extension.startswith(".") else f".{extension}"
+    extension = _normalize_image_extension(extension)
+    if not _is_allowed_markdown_image_extension(extension):
+        logger.info("Skip office image with unsupported extension: %s", extension)
+        return ""
     content_type = mimetypes.guess_type(f"image{extension}")[0] or "application/octet-stream"
     image_folder = make_image_folder(filename)
     output_name = f"i{image_index}{extension.lower()}"
@@ -912,6 +938,9 @@ def _upload_pdf_images(content: bytes, filename: str) -> dict[int, list[dict[str
         for image_index, image in enumerate(images, start=1):
             image_name = getattr(image, "name", None) or f"p{page_index}-{image_index}.bin"
             suffix = Path(image_name).suffix or ".bin"
+            if not _is_allowed_markdown_image_extension(suffix):
+                logger.info("Skip PDF image with unsupported extension: %s", image_name)
+                continue
             output_name = f"p{page_index}-{image_index}{suffix}"
             content_type = mimetypes.guess_type(output_name)[0] or "application/octet-stream"
             image_data = getattr(image, "data", b"")
@@ -1446,10 +1475,7 @@ def try_extract_generic_ofd_text_to_markdown(content: bytes, filename: str) -> s
 
 
 def parse_ofd_content_to_markdown_sync(content: bytes, filename: str) -> str | None:
-    return (
-        try_extract_einvoice_ofd_to_markdown(content, filename)
-        or try_extract_generic_ofd_text_to_markdown(content, filename)
-    )
+    return try_extract_einvoice_ofd_to_markdown(content, filename)
 
 
 async def parse_ofd_content_to_markdown(content: bytes, filename: str) -> str | None:
@@ -1836,7 +1862,7 @@ async def parse_document_content(content: bytes, filename: str) -> str:
         markdown = await parse_ofd_content_to_markdown(content, filename)
         if markdown:
             return markdown
-        logger.warning("OFD XML 文本抽取无结果，回退 OFD 转 PDF 解析: %s", filename)
+        logger.warning("OFD 非发票或发票解析无结果，回退 OFD 转 PDF 解析: %s", filename)
 
     if ext in PDF_PIPELINE_EXTENSIONS:
         pdf_content = content
@@ -2875,30 +2901,51 @@ async def save_uploaded_document(file, kb_id: int) -> DocumentResponse:
         if not kb:
             raise ValueError(f"知识库 {kb_id} 不存在")
 
-    ext = Path(file.filename).suffix.lower()
+    content = await file.read()
+    return await save_document_bytes(
+        kb_id=kb_id,
+        filename=file.filename,
+        content=content,
+        content_type=mimetypes.guess_type(file.filename)[0] or "application/octet-stream",
+    )
+
+
+async def save_document_bytes(
+    kb_id: int,
+    filename: str,
+    content: bytes,
+    content_type: str = "application/octet-stream",
+) -> DocumentResponse:
+    """Save document bytes and create a document record without parsing."""
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            raise ValueError(f"知识库 {kb_id} 不存在")
+
+    validate_file(filename)
+    ext = Path(filename).suffix.lower()
     saved_name = f"{uuid.uuid4().hex}{ext}"
     save_path = str(UPLOAD_DIR / saved_name)
 
-    content = await file.read()
     with open(save_path, "wb") as f:
         f.write(content)
     try:
         stored_object = await asyncio.to_thread(
             upload_file_bytes,
             content,
-            file.filename,
-            mimetypes.guess_type(file.filename)[0] or "application/octet-stream",
+            filename,
+            content_type,
         )
     except Exception as e:
         if os.path.exists(save_path):
             os.remove(save_path)
-        logger.exception("Failed to upload document to MinIO: %s", file.filename)
+        logger.exception("Failed to upload document to MinIO: %s", filename)
         raise ValueError("对象存储上传失败，请检查 MinIO 配置或服务连通性") from e
 
     async with async_session() as session:
         doc = Document(
             knowledge_base_id=kb_id,
-            filename=file.filename,
+            filename=filename,
             file_type=ext.lstrip("."),
             file_path=save_path,
             minio_object_name=stored_object.object_name,
@@ -2913,6 +2960,24 @@ async def save_uploaded_document(file, kb_id: int) -> DocumentResponse:
         await session.commit()
         await session.refresh(doc)
         return DocumentResponse.model_validate(doc)
+
+
+def markdown_document_filename(title: str) -> str:
+    safe_title = re.sub(r"[\\/:*?\"<>|\s]+", "_", title.strip())
+    safe_title = safe_title.strip("._") or "新建知识"
+    if not safe_title.lower().endswith((".md", ".markdown")):
+        safe_title = f"{safe_title}.md"
+    return safe_title
+
+
+async def save_markdown_document(kb_id: int, title: str, content: str) -> DocumentResponse:
+    filename = markdown_document_filename(title)
+    return await save_document_bytes(
+        kb_id=kb_id,
+        filename=filename,
+        content=content.encode("utf-8"),
+        content_type="text/markdown; charset=utf-8",
+    )
 
 
 async def start_document_parse(doc_id: int, kb_id: int) -> DocumentResponse | None:

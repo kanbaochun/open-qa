@@ -49,7 +49,7 @@ docker exec -it openqa-backend bash
 # 数据库迁移
 # 方式一
 cd /path/to/open-qa/backend
-uv run alembic upgrade head
+uv run  --no-project --python "$(which python3)" alembic upgrade head
 
 # 方式二（测试可行）
 cd /path/to/open-qa/backend

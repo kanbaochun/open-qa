@@ -44,6 +44,11 @@ export interface DocumentBatchParseResponse {
   queued: number;
 }
 
+export interface MarkdownDocumentPayload {
+  title: string;
+  content: string;
+}
+
 export interface FaqKnowledgeItem {
   id: number;
   knowledge_base_id: number;
@@ -262,6 +267,17 @@ export async function uploadDocument(
     {
       headers: { "Content-Type": "multipart/form-data" },
     }
+  );
+  return res.data;
+}
+
+export async function createMarkdownDocument(
+  kbId: number,
+  payload: MarkdownDocumentPayload
+): Promise<DocumentItem> {
+  const res = await client.post<DocumentItem>(
+    `/knowledge/bases/${kbId}/documents/markdown`,
+    payload
   );
   return res.data;
 }
