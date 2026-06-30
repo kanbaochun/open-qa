@@ -529,7 +529,7 @@ const visibleTools = computed(() => {
 
 const toolsEnabled = computed(() => pageConfig.value.toolsEnabled !== false);
 
-const supportsImageInput = computed(() => pageConfig.value.modelConfig?.modelType === "multimodal");
+const supportsImageInput = computed(() => Boolean(pageConfig.value.modelConfig?.multimodal?.model?.trim()));
 
 const voiceInputVisible = computed(() => pageConfig.value.voiceInputEnabled !== false);
 
@@ -672,7 +672,7 @@ async function loadPageConfig() {
     setBrowserBrand(robotUnavailableTitle.value, DEFAULT_FAVICON_HREF);
     return;
   }
-  if (pageConfig.value.modelConfig?.modelType !== "multimodal") {
+  if (!supportsImageInput.value) {
     pendingImages.value = [];
   }
   if (pageConfig.value.voiceInputEnabled === false) {

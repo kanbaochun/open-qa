@@ -60,6 +60,11 @@ export interface ConsultModelConfig {
   modelType: "text" | "multimodal";
 }
 
+export interface ConsultModelConfigGroup {
+  text: ConsultModelConfig;
+  multimodal: ConsultModelConfig;
+}
+
 export interface ConsultPageConfig {
   id: string;
   name: string;
@@ -80,7 +85,7 @@ export interface ConsultPageConfig {
   tools: ConsultToolConfig[];
   modes: ConsultModeConfig[];
   sensitiveWord: ConsultSensitiveWordConfig;
-  modelConfig: ConsultModelConfig;
+  modelConfig: ConsultModelConfigGroup;
   prompts: ConsultPromptConfig;
   footerText: string;
 }
@@ -261,6 +266,11 @@ export const defaultModelConfig: ConsultModelConfig = {
   modelType: "text",
 };
 
+export const defaultModelConfigGroup: ConsultModelConfigGroup = {
+  text: { ...defaultModelConfig, modelType: "text" },
+  multimodal: { ...defaultModelConfig, modelType: "multimodal" },
+};
+
 export const defaultConsultPageConfig: ConsultPageConfig = {
   id: "default",
   name: "智答精灵",
@@ -327,7 +337,7 @@ export const defaultConsultPageConfig: ConsultPageConfig = {
     wordSetIds: [],
     replyText: "很抱歉，您的问题包含暂不支持处理的内容。请调整表述后重新提问。",
   },
-  modelConfig: defaultModelConfig,
+  modelConfig: defaultModelConfigGroup,
   prompts: defaultPromptConfig,
   footerText: "内容由AI生成，仅提供辅助服务和参考，本技术由 智采大模型 提供",
 };

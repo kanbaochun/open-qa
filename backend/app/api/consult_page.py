@@ -57,7 +57,8 @@ def _settings_model_config(model_type: str = "text", include_api_key: bool = Fal
 
 
 DEFAULT_MODEL_CONFIG: dict[str, Any] = {
-    **_settings_model_config("text"),
+    "text": _settings_model_config("text"),
+    "multimodal": _settings_model_config("multimodal"),
 }
 
 DEFAULT_ROBOT_CONFIG: dict[str, Any] = {
@@ -208,7 +209,7 @@ def _merge_robot_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     config["hotQuestions"] = _normalize_hot_questions(config.get("hotQuestions"))
     config["prompts"] = _merge_prompt_config(config.get("prompts"))
     config["sensitiveWord"] = _merge_sensitive_word_config(config.get("sensitiveWord"))
-    config["modelConfig"] = _merge_model_config(config.get("modelConfig"))
+    config["modelConfig"] = _merge_model_configs(config.get("modelConfig"))
     config["visibilityMode"] = "custom" if config.get("visibilityMode") == "custom" else "all"
     config["visibleUserIds"] = (
         _normalize_visible_user_ids(config.get("visibleUserIds", []))
@@ -379,10 +380,7 @@ def _merge_model_config(
         return base
 
     raw_model_type = str(raw.get("modelType") or raw.get("model_type") or "").strip().lower()
-    raw_has_model = bool(str(raw.get("model") or raw.get("modelName") or "").strip())
     if preferred_model_type and raw_model_type and raw_model_type != requested_type:
-        return base
-    if preferred_model_type and not raw_has_model:
         return base
 
     base = _settings_model_config(
@@ -409,11 +407,52 @@ def _merge_model_config(
     return base
 
 
+def _merge_model_configs(
+    raw: dict[str, Any] | None,
+    include_settings_api_key: bool = False,
+) -> dict[str, Any]:
+    base = {
+        "text": _settings_model_config("text", include_settings_api_key),
+        "multimodal": _settings_model_config("multimodal", include_settings_api_key),
+    }
+    if not isinstance(raw, dict) or not raw:
+        return base
+
+    has_nested_config = isinstance(raw.get("text"), dict) or isinstance(raw.get("multimodal"), dict)
+    if has_nested_config:
+        base["text"] = _merge_model_config(raw.get("text"), "text", include_settings_api_key)
+        base["multimodal"] = _merge_model_config(raw.get("multimodal"), "multimodal", include_settings_api_key)
+        return base
+
+    legacy_type = str(raw.get("modelType") or raw.get("model_type") or "text").strip().lower()
+    if legacy_type == "multimodal":
+        base["multimodal"] = _merge_model_config(raw, "multimodal", include_settings_api_key)
+    else:
+        base["text"] = _merge_model_config(raw, "text", include_settings_api_key)
+    return base
+
+
+def _select_model_config(
+    raw: dict[str, Any] | None,
+    model_type: str = "text",
+    include_settings_api_key: bool = False,
+) -> dict[str, Any]:
+    normalized_type = "multimodal" if model_type == "multimodal" else "text"
+    if isinstance(raw, dict) and (isinstance(raw.get("text"), dict) or isinstance(raw.get("multimodal"), dict)):
+        return _merge_model_config(raw.get(normalized_type), normalized_type, include_settings_api_key)
+    return _merge_model_config(raw, normalized_type, include_settings_api_key)
+
+
 def _public_robot_config(config: dict[str, Any]) -> dict[str, Any]:
     public_config = deepcopy(config)
     model_config = public_config.get("modelConfig")
     if isinstance(model_config, dict):
-        model_config["apiKey"] = ""
+        if isinstance(model_config.get("text"), dict) or isinstance(model_config.get("multimodal"), dict):
+            for item in (model_config.get("text"), model_config.get("multimodal")):
+                if isinstance(item, dict):
+                    item["apiKey"] = ""
+        else:
+            model_config["apiKey"] = ""
     return public_config
 
 
@@ -512,7 +551,7 @@ def _clean_robot_config(payload: ConsultPageConfigPayload, fallback_id: str = ""
     config["modes"] = modes
     config["prompts"] = _merge_prompt_config(config.get("prompts"))
     config["sensitiveWord"] = _merge_sensitive_word_config(config.get("sensitiveWord"))
-    config["modelConfig"] = _merge_model_config(config.get("modelConfig"))
+    config["modelConfig"] = _merge_model_configs(config.get("modelConfig"))
     footer_text = str(config.get("footerText", "")).strip()[:100]
     merged = _merge_robot_config(config)
     merged["footerText"] = footer_text
@@ -636,12 +675,12 @@ async def get_robot_model_config(robot_id: str | None = None, model_type: str = 
         db_config = await _load_db_config()
         if db_config:
             robot = _select_robot_config(db_config, robot_id)
-            return _merge_model_config(robot.get("modelConfig"), model_type, include_settings_api_key=True)
+            return _select_model_config(robot.get("modelConfig"), model_type, include_settings_api_key=True)
     except Exception:
         logger.warning("Database unavailable for robot model config, using file fallback")
 
     robot = _select_robot_config(_normalize_config(_load_file_config()), robot_id)
-    return _merge_model_config(robot.get("modelConfig"), model_type, include_settings_api_key=True)
+    return _select_model_config(robot.get("modelConfig"), model_type, include_settings_api_key=True)
 
 
 def _asset_path(filename: str) -> Path:

@@ -326,50 +326,57 @@
                   <section class="config-section">
                     <div class="config-section-title">
                       <strong>大模型请求配置</strong>
-                      <span>用于机器人对话生成，支持 OpenAI、DashScope 兼容接口和 Anthropic 协议。</span>
+                      <span>分别配置文本问答和图片问答调用的模型服务，支持 OpenAI、DashScope 兼容接口和 Anthropic 协议。</span>
                     </div>
-                    <div class="form-grid">
-                      <el-form-item label="模型协议">
-                        <el-select v-model="activeRobot.modelConfig.protocol" style="width: 100%" @change="handleModelProtocolChange">
-                          <el-option label="OpenAI 协议" value="openai" />
-                          <el-option label="OpenAI 兼容协议" value="openai-compatible" />
-                          <el-option label="DashScope 兼容协议" value="dashscope-compatible" />
-                          <el-option label="Anthropic 协议" value="anthropic" />
-                        </el-select>
-                      </el-form-item>
-                      <el-form-item label="模型类型">
-                        <el-segmented
-                          v-model="activeRobot.modelConfig.modelType"
-                          :options="[
-                            { label: '文本模型', value: 'text' },
-                            { label: '多模态模型', value: 'multimodal' },
-                          ]"
-                        />
-                      </el-form-item>
-                      <el-form-item label="模型地址">
-                        <el-input
-                          v-model="activeRobot.modelConfig.baseUrl"
-                          maxlength="1000"
-                          :placeholder="activeRobot.modelConfig.protocol === 'anthropic' ? '可留空使用 Anthropic 官方默认地址' : '留空时使用 config.py 中对应类型的模型地址'"
-                        />
-                      </el-form-item>
-                      <el-form-item label="模型名称">
-                        <el-input
-                          v-model="activeRobot.modelConfig.model"
-                          maxlength="200"
-                          :placeholder="activeRobot.modelConfig.modelType === 'multimodal' ? '留空时使用 config.py 中的多模态模型' : '留空时使用 config.py 中的文本模型'"
-                        />
-                      </el-form-item>
+                    <div class="model-config-stack">
+                      <article
+                        v-for="item in modelConfigSections"
+                        :key="item.type"
+                        class="model-config-card"
+                      >
+                        <div class="model-config-head">
+                          <strong>{{ item.title }}</strong>
+                          <span>{{ item.description }}</span>
+                        </div>
+                        <div class="form-grid">
+                          <el-form-item label="模型协议">
+                            <el-select
+                              v-model="activeRobot.modelConfig[item.type].protocol"
+                              style="width: 100%"
+                              @change="handleModelProtocolChange(item.type)"
+                            >
+                              <el-option label="OpenAI 协议" value="openai" />
+                              <el-option label="OpenAI 兼容协议" value="openai-compatible" />
+                              <el-option label="DashScope 兼容协议" value="dashscope-compatible" />
+                              <el-option label="Anthropic 协议" value="anthropic" />
+                            </el-select>
+                          </el-form-item>
+                          <el-form-item label="模型地址">
+                            <el-input
+                              v-model="activeRobot.modelConfig[item.type].baseUrl"
+                              maxlength="1000"
+                              :placeholder="modelBaseUrlPlaceholder(item.type)"
+                            />
+                          </el-form-item>
+                          <el-form-item label="模型名称">
+                            <el-input
+                              v-model="activeRobot.modelConfig[item.type].model"
+                              maxlength="200"
+                              :placeholder="item.type === 'multimodal' ? '留空时使用 config.py 中的多模态模型' : '留空时使用 config.py 中的文本模型'"
+                            />
+                          </el-form-item>
+                        </div>
+                        <el-form-item label="模型 Key">
+                          <el-input
+                            v-model="activeRobot.modelConfig[item.type].apiKey"
+                            type="password"
+                            maxlength="1000"
+                            show-password
+                            placeholder="未填写时使用系统默认 LLM_API_KEY"
+                          />
+                        </el-form-item>
+                      </article>
                     </div>
-                    <el-form-item label="模型 Key">
-                      <el-input
-                        v-model="activeRobot.modelConfig.apiKey"
-                        type="password"
-                        maxlength="1000"
-                        show-password
-                        placeholder="未填写时使用系统默认 LLM_API_KEY"
-                      />
-                    </el-form-item>
                   </section>
 
                   <section class="config-section">
@@ -801,6 +808,7 @@ import type { Message } from "@/api/chat";
 import {
   defaultPromptConfig,
   defaultModelConfig,
+  defaultModelConfigGroup,
   defaultRobotConfigCollection,
   defaultConsultPageConfig,
   defaultToolIconName,
@@ -809,6 +817,8 @@ import {
   updateRobotConfigCollection,
   uploadConsultAsset,
   type ConsultHotQuestionConfig,
+  type ConsultModelConfig,
+  type ConsultModelConfigGroup,
   type ConsultPageConfig,
   type ConsultToolConfig,
   type RobotConfigCollection,
@@ -840,6 +850,18 @@ const visibilityForm = ref<{ mode: ConsultPageConfig["visibilityMode"]; userIds:
   mode: "all",
   userIds: [],
 });
+const modelConfigSections = [
+  {
+    type: "text",
+    title: "文本模型",
+    description: "用于纯文本对话、知识库检索后的回答生成。",
+  },
+  {
+    type: "multimodal",
+    title: "多模态模型",
+    description: "用于用户上传图片后的视觉理解和图文回答。",
+  },
+] as const;
 const form = reactive<RobotConfigCollection>(cloneConfig(defaultRobotConfigCollection));
 const knowledgeStore = useKnowledgeStore();
 const chatStore = useChatStore();
@@ -933,14 +955,45 @@ function normalizeRobot(robot: Partial<ConsultPageConfig>): ConsultPageConfig {
       ...(robot.sensitiveWord || {}),
       wordSetIds: Array.isArray(robot.sensitiveWord?.wordSetIds) ? [...robot.sensitiveWord.wordSetIds] : [],
     },
-    modelConfig: {
-      ...defaultModelConfig,
-      ...(robot.modelConfig || {}),
-      modelType: robot.modelConfig?.modelType === "multimodal" ? "multimodal" : "text",
-    },
+    modelConfig: normalizeModelConfigGroup(robot.modelConfig),
     prompts: { ...base.prompts, ...(robot.prompts || {}) },
     knowledgeBaseIds: Array.isArray(robot.knowledgeBaseIds) ? [...robot.knowledgeBaseIds] : [],
   };
+}
+
+function normalizeSingleModelConfig(
+  config: Partial<ConsultModelConfig> | undefined,
+  modelType: ConsultModelConfig["modelType"],
+): ConsultModelConfig {
+  const protocol = config?.protocol;
+  return {
+    ...defaultModelConfig,
+    ...(config || {}),
+    protocol: protocol && ["openai", "openai-compatible", "dashscope-compatible", "anthropic"].includes(protocol)
+      ? protocol
+      : defaultModelConfig.protocol,
+    modelType,
+  };
+}
+
+function normalizeModelConfigGroup(raw: Partial<ConsultModelConfigGroup> | ConsultModelConfig | undefined): ConsultModelConfigGroup {
+  const config = raw as Partial<ConsultModelConfigGroup> & Partial<ConsultModelConfig> | undefined;
+  const hasNestedConfig = Boolean(config && ("text" in config || "multimodal" in config));
+  if (hasNestedConfig) {
+    return {
+      text: normalizeSingleModelConfig(config?.text, "text"),
+      multimodal: normalizeSingleModelConfig(config?.multimodal, "multimodal"),
+    };
+  }
+
+  const legacy = config as Partial<ConsultModelConfig> | undefined;
+  const group = cloneConfig(defaultModelConfigGroup);
+  if (legacy?.modelType === "multimodal") {
+    group.multimodal = normalizeSingleModelConfig(legacy, "multimodal");
+  } else if (legacy) {
+    group.text = normalizeSingleModelConfig(legacy, "text");
+  }
+  return group;
 }
 
 function normalizeHotQuestions(items: Array<ConsultHotQuestionConfig | string>): ConsultHotQuestionConfig[] {
@@ -1185,9 +1238,17 @@ function removeTool(index: number) {
   activeRobot.value?.tools.splice(index, 1);
 }
 
-function handleModelProtocolChange() {
+function modelBaseUrlPlaceholder(modelType: ConsultModelConfig["modelType"]) {
+  const config = activeRobot.value?.modelConfig[modelType];
+  if (config?.protocol === "anthropic") return "可留空使用 Anthropic 官方默认地址";
+  return modelType === "multimodal"
+    ? "留空时使用 config.py 中的多模态模型地址"
+    : "留空时使用 config.py 中的文本模型地址";
+}
+
+function handleModelProtocolChange(modelType: ConsultModelConfig["modelType"]) {
   if (!activeRobot.value) return;
-  const modelConfig = activeRobot.value.modelConfig;
+  const modelConfig = activeRobot.value.modelConfig[modelType];
   if (modelConfig.protocol === "anthropic") {
     if (!modelConfig.model || modelConfig.model === defaultModelConfig.model) {
       modelConfig.model = "claude-3-5-sonnet-latest";
@@ -1796,6 +1857,44 @@ function consultUrl(robotId: string) {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 2px 24px;
+}
+
+.model-config-stack {
+  display: grid;
+  gap: 16px;
+}
+
+.model-config-card {
+  padding: 16px;
+  border: 1px solid #e8edf5;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.model-config-head {
+  margin-bottom: 16px;
+}
+
+.model-config-head strong,
+.model-config-head span {
+  display: block;
+}
+
+.model-config-head strong {
+  color: #1f2937;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.model-config-head span {
+  margin-top: 4px;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.model-config-card :deep(.el-form-item:last-child) {
+  margin-bottom: 0;
 }
 
 .upload-row,
