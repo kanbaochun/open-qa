@@ -33,6 +33,11 @@ export interface ConsultModeConfig {
   placeholder: string;
 }
 
+export interface ConsultHotQuestionConfig {
+  text: string;
+  recommended: boolean;
+}
+
 export interface ConsultPromptConfig {
   intentRecognition: string;
   answer: string;
@@ -60,11 +65,15 @@ export interface ConsultPageConfig {
   name: string;
   enabled: boolean;
   knowledgeBaseIds: number[];
+  hotQuestionsEnabled: boolean;
+  hotQuestionsAutoRecommend: boolean;
   questionsEnabled: boolean;
   toolsEnabled: boolean;
+  voiceInputEnabled: boolean;
   inputPlaceholder: string;
   brand: ConsultBrandConfig;
   welcome: ConsultWelcomeConfig;
+  hotQuestions: ConsultHotQuestionConfig[];
   questions: string[];
   tools: ConsultToolConfig[];
   modes: ConsultModeConfig[];
@@ -77,6 +86,22 @@ export interface ConsultPageConfig {
 export interface RobotConfigCollection {
   defaultRobotId: string;
   robots: ConsultPageConfig[];
+}
+
+export interface ConsultHotQuestionMetric {
+  question: string;
+  count: number;
+  last_asked_at?: string | null;
+}
+
+export class ApiRequestError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiRequestError";
+    this.status = status;
+  }
 }
 
 export const defaultPromptConfig: ConsultPromptConfig = {
@@ -239,8 +264,11 @@ export const defaultConsultPageConfig: ConsultPageConfig = {
   name: "智答精灵",
   enabled: true,
   knowledgeBaseIds: [],
+  hotQuestionsEnabled: true,
+  hotQuestionsAutoRecommend: false,
   questionsEnabled: true,
   toolsEnabled: true,
+  voiceInputEnabled: true,
   inputPlaceholder: "请输入您需要咨询的问题",
   brand: {
     name: "智答精灵",
@@ -266,6 +294,14 @@ export const defaultConsultPageConfig: ConsultPageConfig = {
     "CA证书或电子签章无法使用怎么办？",
     "如何查询评审结果、中标公告和合同信息？",
     "对采购结果有疑问时如何提出质疑或投诉？",
+  ],
+  hotQuestions: [
+    { text: "军队采购平台账号如何注册或找回？", recommended: false },
+    { text: "供应商如何申请入库并维护企业信息？", recommended: false },
+    { text: "如何查询军队采购公告和采购需求？", recommended: false },
+    { text: "供应商如何报名参与采购项目？", recommended: false },
+    { text: "投标保证金如何缴纳、退还和查询？", recommended: false },
+    { text: "对采购结果有疑问时如何提出质疑或投诉？", recommended: false },
   ],
   tools: [
     { title: "账号登录", iconName: "account", iconUrl: "", actionType: "message", prompt: "军队采购平台账号如何注册、登录或找回？", linkUrl: "", tone: "green" },
@@ -305,7 +341,14 @@ export async function getConsultPageConfig(robotId?: string): Promise<ConsultPag
     headers: { Accept: "application/json" },
   });
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status}`);
+    let message = `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      message = String(data?.detail || message);
+    } catch {
+      // keep HTTP status message
+    }
+    throw new ApiRequestError(res.status, message);
   }
   return res.json();
 }
@@ -313,6 +356,19 @@ export async function getConsultPageConfig(robotId?: string): Promise<ConsultPag
 export async function getRobotConfigCollection(): Promise<RobotConfigCollection> {
   const res = await client.get<RobotConfigCollection>("/consult-page/robots-config");
   return res.data;
+}
+
+export async function getConsultHotQuestions(robotId?: string, limit = 48): Promise<ConsultHotQuestionMetric[]> {
+  const params = new URLSearchParams();
+  if (robotId) params.set("robot_id", robotId);
+  params.set("limit", String(limit));
+  const res = await fetch(apiUrl(`/consult-page/hot-questions?${params}`), {
+    headers: { Accept: "application/json" },
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  return res.json();
 }
 
 export async function updateConsultPageConfig(config: ConsultPageConfig): Promise<ConsultPageConfig> {

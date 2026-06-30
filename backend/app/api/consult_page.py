@@ -9,13 +9,14 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import desc, func, or_, select
 from starlette.responses import FileResponse
 
 from app.config import settings
 from app.core.minio_storage import upload_image_bytes
 from app.core.security import require_permission
 from app.models.base import async_session
+from app.models.chat import ConsultationMetric
 from app.models.consult_page import ConsultPageConfig
 from app.schemas.agent_prompt import DEFAULT_AGENT_PROMPTS
 
@@ -47,8 +48,11 @@ DEFAULT_ROBOT_CONFIG: dict[str, Any] = {
     "name": "智答精灵",
     "enabled": True,
     "knowledgeBaseIds": [],
+    "hotQuestionsEnabled": True,
+    "hotQuestionsAutoRecommend": False,
     "questionsEnabled": True,
     "toolsEnabled": True,
+    "voiceInputEnabled": True,
     "inputPlaceholder": "请输入您需要咨询的问题",
     "brand": {
         "name": "智答精灵",
@@ -74,6 +78,14 @@ DEFAULT_ROBOT_CONFIG: dict[str, Any] = {
         "CA证书或电子签章无法使用怎么办？",
         "如何查询评审结果、中标公告和合同信息？",
         "对采购结果有疑问时如何提出质疑或投诉？",
+    ],
+    "hotQuestions": [
+        {"text": "军队采购平台账号如何注册或找回？", "recommended": False},
+        {"text": "供应商如何申请入库并维护企业信息？", "recommended": False},
+        {"text": "如何查询军队采购公告和采购需求？", "recommended": False},
+        {"text": "供应商如何报名参与采购项目？", "recommended": False},
+        {"text": "投标保证金如何缴纳、退还和查询？", "recommended": False},
+        {"text": "对采购结果有疑问时如何提出质疑或投诉？", "recommended": False},
     ],
     "tools": [
         {"title": "账号登录", "iconName": "account", "iconUrl": "", "actionType": "message", "prompt": "军队采购平台账号如何注册、登录或找回？", "linkUrl": "", "tone": "green"},
@@ -137,11 +149,15 @@ class ConsultPageConfigPayload(BaseModel):
     name: str = ""
     enabled: bool = True
     knowledgeBaseIds: list[int] = Field(default_factory=list)
+    hotQuestionsEnabled: bool = True
+    hotQuestionsAutoRecommend: bool = False
     questionsEnabled: bool = True
     toolsEnabled: bool = True
+    voiceInputEnabled: bool = True
     inputPlaceholder: str = "请输入您需要咨询的问题"
     brand: dict[str, Any] = Field(default_factory=dict)
     welcome: dict[str, Any] = Field(default_factory=dict)
+    hotQuestions: list[Any] = Field(default_factory=list)
     questions: list[str] = Field(default_factory=list)
     tools: list[dict[str, Any]] = Field(default_factory=list)
     modes: list[dict[str, Any]] = Field(default_factory=list)
@@ -166,11 +182,36 @@ def _merge_robot_config(raw: dict[str, Any] | None) -> dict[str, Any]:
             config[key].update(value)
         elif value not in (None, ""):
             config[key] = value
+    if "hotQuestions" not in raw and isinstance(raw.get("questions"), list):
+        config["hotQuestions"] = deepcopy(raw["questions"])
+    config["hotQuestions"] = _normalize_hot_questions(config.get("hotQuestions"))
     config["prompts"] = _merge_prompt_config(config.get("prompts"))
     config["sensitiveWord"] = _merge_sensitive_word_config(config.get("sensitiveWord"))
     config["modelConfig"] = _merge_model_config(config.get("modelConfig"))
     _upgrade_legacy_default_copy(config)
     return config
+
+
+def _normalize_hot_questions(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        raw = DEFAULT_ROBOT_CONFIG["hotQuestions"]
+
+    result: list[dict[str, Any]] = []
+    for item in raw:
+        if isinstance(item, str):
+            text = item.strip()
+            recommended = False
+        elif isinstance(item, dict):
+            text = str(item.get("text") or item.get("question") or item.get("title") or "").strip()
+            recommended = item.get("recommended") is True
+        else:
+            continue
+        if not text:
+            continue
+        result.append({"text": text[:80], "recommended": recommended})
+        if len(result) >= 48:
+            break
+    return result
 
 
 def _upgrade_legacy_default_copy(config: dict[str, Any]) -> None:
@@ -304,8 +345,11 @@ def _clean_robot_config(payload: ConsultPageConfigPayload, fallback_id: str = ""
     config["id"] = str(config.get("id") or fallback_id).strip() or uuid4().hex[:12]
     config["name"] = str(config.get("name") or config.get("brand", {}).get("name") or "未命名机器人").strip()[:40]
     config["enabled"] = bool(config.get("enabled", True))
+    config["hotQuestionsEnabled"] = bool(config.get("hotQuestionsEnabled", True))
+    config["hotQuestionsAutoRecommend"] = bool(config.get("hotQuestionsAutoRecommend", False))
     config["questionsEnabled"] = bool(config.get("questionsEnabled", True))
     config["toolsEnabled"] = bool(config.get("toolsEnabled", True))
+    config["voiceInputEnabled"] = bool(config.get("voiceInputEnabled", True))
     config["inputPlaceholder"] = (
         str(config.get("inputPlaceholder") or DEFAULT_ROBOT_CONFIG["inputPlaceholder"]).strip()
         or DEFAULT_ROBOT_CONFIG["inputPlaceholder"]
@@ -319,6 +363,7 @@ def _clean_robot_config(payload: ConsultPageConfigPayload, fallback_id: str = ""
         if parsed > 0 and parsed not in knowledge_base_ids:
             knowledge_base_ids.append(parsed)
     config["knowledgeBaseIds"] = knowledge_base_ids
+    config["hotQuestions"] = _normalize_hot_questions(config.get("hotQuestions"))
     config["questions"] = [item.strip() for item in config["questions"] if item.strip()]
 
     tools = []
@@ -405,6 +450,52 @@ def _select_robot_config(config: dict[str, Any], robot_id: str | None = None) ->
     if not target or not target.get("enabled", True):
         target = next((robot for robot in robots if robot.get("enabled", True)), None) or robots[0]
     return _merge_robot_config(target)
+
+
+def _select_public_robot_config(config: dict[str, Any], robot_id: str | None = None) -> dict[str, Any]:
+    normalized = _normalize_config(config)
+    robots = normalized["robots"]
+    target_id = str(robot_id or normalized["defaultRobotId"] or "").strip()
+    target = next((robot for robot in robots if robot.get("id") == target_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="机器人不存在")
+    if not target.get("enabled", True):
+        raise HTTPException(status_code=403, detail="机器人已停用")
+    return _merge_robot_config(target)
+
+
+async def ensure_public_robot_enabled(robot_id: str | None = None) -> dict[str, Any]:
+    try:
+        db_config = await _load_db_config()
+        if db_config:
+            return _select_public_robot_config(db_config, robot_id)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.warning("Database unavailable for robot enabled check, using file fallback")
+
+    return _select_public_robot_config(_normalize_config(_load_file_config()), robot_id)
+
+
+def _metric_robot_filter(robot_id: str, default_robot_id: str):
+    if robot_id and robot_id == default_robot_id:
+        return or_(
+            ConsultationMetric.robot_id == robot_id,
+            ConsultationMetric.robot_id == "",
+            ConsultationMetric.robot_id.is_(None),
+        )
+    if robot_id:
+        return ConsultationMetric.robot_id == robot_id
+    return None
+
+
+async def _current_default_robot_id() -> str:
+    try:
+        config = _normalize_config(await _load_db_config() or _load_file_config())
+        return str(config.get("defaultRobotId") or "").strip()
+    except Exception:
+        logger.warning("Failed to resolve default robot id for hot questions")
+        return ""
 
 
 async def get_robot_prompt_config(robot_id: str | None = None) -> dict[str, str]:
@@ -499,11 +590,52 @@ async def get_consult_page_config(robot_id: str | None = None):
         if db_config:
             config = _normalize_config(db_config)
             _save_file_config(config)
-            return _public_robot_config(_select_robot_config(config, robot_id))
+            return _public_robot_config(_select_public_robot_config(config, robot_id))
+    except HTTPException:
+        raise
     except Exception:
         logger.warning("Database unavailable for consult page config, using file fallback")
 
-    return _public_robot_config(_select_robot_config(_normalize_config(_load_file_config()), robot_id))
+    return _public_robot_config(_select_public_robot_config(_normalize_config(_load_file_config()), robot_id))
+
+
+@router.get("/hot-questions")
+async def get_public_hot_questions(robot_id: str = "", limit: int = 48):
+    robot_id = robot_id.strip()[:120]
+    limit = max(1, min(int(limit or 48), 48))
+    default_robot_id = await _current_default_robot_id()
+
+    filters = [
+        ConsultationMetric.source == "consult",
+        ConsultationMetric.question != "",
+        ConsultationMetric.question != "[图片]",
+    ]
+    robot_filter = _metric_robot_filter(robot_id, default_robot_id)
+    if robot_filter is not None:
+        filters.append(robot_filter)
+
+    async with async_session() as session:
+        stmt = (
+            select(
+                ConsultationMetric.question.label("question"),
+                func.count(ConsultationMetric.id).label("count"),
+                func.max(ConsultationMetric.created_at).label("last_asked_at"),
+            )
+            .where(*filters)
+            .group_by(ConsultationMetric.question)
+            .order_by(desc("count"), desc("last_asked_at"))
+            .limit(limit)
+        )
+        rows = (await session.execute(stmt)).all()
+
+    return [
+        {
+            "question": row.question,
+            "count": int(row.count or 0),
+            "last_asked_at": row.last_asked_at.isoformat() if row.last_asked_at else None,
+        }
+        for row in rows
+    ]
 
 
 @router.get("/robots-config")

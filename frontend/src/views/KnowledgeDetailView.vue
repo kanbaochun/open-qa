@@ -852,6 +852,7 @@ import { useAuthStore } from "@/stores/auth";
 import {
   buildKnowledgeGraph,
   getDocumentDownloadLink,
+  getDocumentDownloadProxyUrl,
   getDocumentPreviewUrl,
   getFaqImportTemplateUrl,
   getKnowledgeGraphNodeDetail,
@@ -2139,17 +2140,69 @@ async function handleFaqImport(options: UploadRequestOptions): Promise<void> {
 async function downloadFile(doc: DocumentItem) {
   try {
     const result = await getDocumentDownloadLink(kbId.value, doc.id);
-    const link = document.createElement("a");
-    link.href = result.url;
-    link.download = result.filename || doc.filename || "download";
-    link.rel = "noopener";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const downloadUrl = result.public_url || result.url || doc.minio_url || "";
+    const proxyUrl = result.proxy_url
+      ? withApiToken(apiUrl(result.proxy_url.replace(/^\/api/, "")))
+      : getDocumentDownloadProxyUrl(kbId.value, doc.id);
+    const filename = result.filename || doc.filename || "download";
+    const blob = await fetchDownloadBlob(downloadUrl, proxyUrl);
+    triggerBrowserDownload(blob, filename);
   } catch (error) {
     console.error(error);
-    ElMessage.error("获取文件下载链接失败");
+    ElMessage.error("文件下载失败，请确认 MinIO 文件地址或后端代理可访问");
   }
+}
+
+async function fetchDownloadBlob(downloadUrl: string, proxyUrl: string): Promise<Blob> {
+  if (!downloadUrl) {
+    return fetchBlobFromUrl(proxyUrl);
+  }
+
+  if (shouldUseProxyDownload(downloadUrl)) {
+    return fetchBlobFromUrl(proxyUrl);
+  }
+
+  try {
+    return await fetchBlobFromUrl(downloadUrl);
+  } catch (error) {
+    console.warn("MinIO direct download failed, retrying with proxy", error);
+    return fetchBlobFromUrl(proxyUrl);
+  }
+}
+
+async function fetchBlobFromUrl(url: string): Promise<Blob> {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`文件下载失败：${response.status}`);
+  }
+  return response.blob();
+}
+
+function shouldUseProxyDownload(url: string) {
+  try {
+    const target = new URL(url, window.location.href);
+    return window.location.protocol === "https:" && target.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function withApiToken(url: string): string {
+  const token = localStorage.getItem("token");
+  if (!token) return url;
+  const separator = url.includes("?") ? "&" : "?";
+  return `${url}${separator}token=${encodeURIComponent(token)}`;
+}
+
+function triggerBrowserDownload(blob: Blob, filename: string) {
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = filename || "download";
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
 }
 
 function downloadPreviewSource() {

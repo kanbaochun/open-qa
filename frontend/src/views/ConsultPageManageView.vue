@@ -143,6 +143,9 @@
                       <el-form-item label="启用状态">
                         <el-switch v-model="activeRobot.enabled" active-text="启用" inactive-text="停用" />
                       </el-form-item>
+                      <el-form-item label="语音输入">
+                        <el-switch v-model="activeRobot.voiceInputEnabled" active-text="启用" inactive-text="关闭" />
+                      </el-form-item>
                       <el-form-item label="输入框引导文案">
                         <el-input
                           v-model="activeRobot.inputPlaceholder"
@@ -184,6 +187,42 @@
                         <el-button v-if="activeRobot.brand.logoUrl" text @click="activeRobot.brand.logoUrl = ''">清除</el-button>
                       </div>
                     </el-form-item>
+                  </section>
+
+                  <section class="config-section">
+                    <div class="config-section-title section-title-with-action">
+                      <div>
+                        <strong>热门问题</strong>
+                        <span>配置咨询页左侧的热门问题列表，最多 48 条，独立于欢迎区域的常见问题。</span>
+                      </div>
+                      <div class="inline-actions">
+                        <span class="item-count">{{ activeRobot.hotQuestions.length }}/48</span>
+                        <el-switch v-model="activeRobot.hotQuestionsEnabled" active-text="启用" inactive-text="关闭" />
+                        <el-button :icon="Plus" :disabled="activeRobot.hotQuestions.length >= MAX_HOT_QUESTIONS" @click="addHotQuestion">新增问题</el-button>
+                      </div>
+                    </div>
+                    <div class="hot-recommend-setting">
+                      <div>
+                        <strong>热度推荐</strong>
+                        <span>根据当前机器人咨询问题热度推荐。开启后，优先展示带“荐”标的问题，之后按当前机器人咨询问题提问量从高到低展示。</span>
+                      </div>
+                      <el-switch v-model="activeRobot.hotQuestionsAutoRecommend" active-text="启用" inactive-text="关闭" />
+                    </div>
+                    <div class="list-editor compact-list-editor">
+                      <div v-for="(_, index) in activeRobot.hotQuestions" :key="index" class="question-edit-row hot-question-edit-row">
+                        <span>{{ index + 1 }}</span>
+                        <el-input v-model="activeRobot.hotQuestions[index].text" maxlength="80" placeholder="请输入热门问题" />
+                        <el-switch
+                          v-model="activeRobot.hotQuestions[index].recommended"
+                          active-text="荐"
+                          inactive-text=""
+                          inline-prompt
+                          class="recommend-switch"
+                        />
+                        <el-button :icon="Delete" text @click="removeHotQuestion(index)" />
+                      </div>
+                      <div v-if="!activeRobot.hotQuestions.length" class="inline-empty">暂无热门问题</div>
+                    </div>
                   </section>
                 </el-form>
               </div>
@@ -729,6 +768,7 @@ import {
   getRobotConfigCollection,
   updateRobotConfigCollection,
   uploadConsultAsset,
+  type ConsultHotQuestionConfig,
   type ConsultPageConfig,
   type ConsultToolConfig,
   type RobotConfigCollection,
@@ -749,6 +789,7 @@ const currentView = ref<"list" | "config">("list");
 const searchKeyword = ref("");
 const sensitiveWordsLoading = ref(false);
 const DEFAULT_ROBOT_LOGO_URL = "/robot-default.png";
+const MAX_HOT_QUESTIONS = 48;
 const sensitiveWordSets = ref<SensitiveWordSetItem[]>([]);
 const form = reactive<RobotConfigCollection>(cloneConfig(defaultRobotConfigCollection));
 const knowledgeStore = useKnowledgeStore();
@@ -817,15 +858,21 @@ function cloneConfig<T>(config: T): T {
 
 function normalizeRobot(robot: Partial<ConsultPageConfig>): ConsultPageConfig {
   const base = cloneConfig(defaultConsultPageConfig);
+  const questions = Array.isArray(robot.questions) ? [...robot.questions] : [...base.questions];
+  const rawHotQuestions = Array.isArray(robot.hotQuestions) ? robot.hotQuestions : questions;
   return {
     ...base,
     ...robot,
     brand: { ...base.brand, ...(robot.brand || {}) },
     welcome: { ...base.welcome, ...(robot.welcome || {}) },
+    hotQuestionsEnabled: robot.hotQuestionsEnabled !== false,
+    hotQuestionsAutoRecommend: robot.hotQuestionsAutoRecommend === true,
     questionsEnabled: robot.questionsEnabled !== false,
     toolsEnabled: robot.toolsEnabled !== false,
+    voiceInputEnabled: robot.voiceInputEnabled !== false,
     inputPlaceholder: (robot.inputPlaceholder || base.inputPlaceholder).trim().slice(0, 80) || base.inputPlaceholder,
-    questions: Array.isArray(robot.questions) ? [...robot.questions] : [...base.questions],
+    hotQuestions: normalizeHotQuestions(rawHotQuestions),
+    questions,
     tools: Array.isArray(robot.tools) ? robot.tools.map(normalizeTool) : base.tools.map(normalizeTool),
     modes: Array.isArray(robot.modes) ? robot.modes.map((item) => ({ ...item })) : base.modes.map((item) => ({ ...item })),
     sensitiveWord: {
@@ -841,6 +888,21 @@ function normalizeRobot(robot: Partial<ConsultPageConfig>): ConsultPageConfig {
     prompts: { ...base.prompts, ...(robot.prompts || {}) },
     knowledgeBaseIds: Array.isArray(robot.knowledgeBaseIds) ? [...robot.knowledgeBaseIds] : [],
   };
+}
+
+function normalizeHotQuestions(items: Array<ConsultHotQuestionConfig | string>): ConsultHotQuestionConfig[] {
+  return items
+    .map((item) => {
+      if (typeof item === "string") {
+        return { text: item.trim(), recommended: false };
+      }
+      return {
+        text: String(item?.text || "").trim(),
+        recommended: item?.recommended === true,
+      };
+    })
+    .filter((item) => item.text)
+    .slice(0, MAX_HOT_QUESTIONS);
 }
 
 function normalizeTool(tool: ConsultPageConfig["tools"][number]): ConsultToolConfig {
@@ -1002,6 +1064,15 @@ function addQuestion() {
 
 function removeQuestion(index: number) {
   activeRobot.value?.questions.splice(index, 1);
+}
+
+function addHotQuestion() {
+  if (!activeRobot.value || activeRobot.value.hotQuestions.length >= MAX_HOT_QUESTIONS) return;
+  activeRobot.value.hotQuestions.push({ text: "请输入热门问题", recommended: false });
+}
+
+function removeHotQuestion(index: number) {
+  activeRobot.value?.hotQuestions.splice(index, 1);
 }
 
 function addTool() {
@@ -1519,6 +1590,13 @@ function consultUrl(robotId: string) {
   margin-bottom: 18px;
 }
 
+.section-title-with-action {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
 .config-section-title strong {
   display: block;
   color: #1f2937;
@@ -1532,6 +1610,39 @@ function consultUrl(robotId: string) {
   color: #7b8798;
   font-size: 13px;
   line-height: 1.5;
+}
+
+.compact-list-editor {
+  gap: 12px;
+}
+
+.hot-recommend-setting {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin: -4px 0 14px;
+  padding: 12px 14px;
+  border: 1px solid #e8edf5;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.hot-recommend-setting strong,
+.hot-recommend-setting span {
+  display: block;
+}
+
+.hot-recommend-setting strong {
+  color: #1f2937;
+  font-size: 14px;
+}
+
+.hot-recommend-setting span {
+  margin-top: 4px;
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .config-tabs :deep(.el-form-item) {
@@ -1838,6 +1949,19 @@ function consultUrl(robotId: string) {
   gap: 14px;
   align-items: center;
   padding: 10px 0;
+}
+
+.hot-question-edit-row {
+  grid-template-columns: 32px minmax(0, 1fr) 68px 36px;
+}
+
+.item-count {
+  color: #64748b;
+  font-size: 13px;
+}
+
+.recommend-switch {
+  justify-self: center;
 }
 
 .question-edit-row span {

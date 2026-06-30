@@ -47,6 +47,8 @@ export interface DocumentBatchParseResponse {
 export interface DocumentDownloadLinkResponse {
   url: string;
   filename: string;
+  public_url?: string | null;
+  proxy_url?: string | null;
   expires_in?: number | null;
 }
 
@@ -564,6 +566,10 @@ export async function getDocumentDownloadLink(
 
 export function getPreviewUrl(kbId: number, docId: number): string {
   return withToken(apiUrl(`/knowledge/bases/${kbId}/documents/${docId}/preview`));
+}
+
+export function getDocumentDownloadProxyUrl(kbId: number, docId: number): string {
+  return withToken(apiUrl(`/knowledge/bases/${kbId}/documents/${docId}/download-proxy`));
 }
 
 export function getDocumentPreviewUrl(kbId: number, doc: DocumentItem): string {

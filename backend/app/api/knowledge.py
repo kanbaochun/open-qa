@@ -12,19 +12,21 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote
 
+import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from markdown_it import MarkdownIt
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from starlette.background import BackgroundTask
 
+from app.config import settings
 from app.core.security import get_current_user, require_admin, require_permission
 from app.core.embedding_config import load_embedding_config, save_embedding_config
 from app.core.minio_storage import (
     build_public_url,
     download_object_bytes,
     object_name_from_public_url,
-    presigned_download_url,
 )
 from app.models.base import async_session
 from app.models.knowledge import Document, DocumentChunk, KnowledgeBase, KnowledgeFaq
@@ -112,6 +114,8 @@ class EmbeddingModelConfigPayload(BaseModel):
 class DocumentDownloadLinkResponse(BaseModel):
     url: str
     filename: str
+    public_url: str | None = None
+    proxy_url: str | None = None
     expires_in: int | None = None
 
 
@@ -285,12 +289,39 @@ def get_document_minio_download_url(doc: Document) -> tuple[str, int | None]:
     if not object_name:
         raise HTTPException(status_code=404, detail="文件未上传到 MinIO，无法下载源文件")
 
-    expires_in = 3600
+    public_url = getattr(doc, "minio_url", None) or build_public_url(object_name)
+    return public_url, None
+
+
+async def open_minio_public_stream(url: str) -> tuple[httpx.AsyncClient, httpx.Response]:
+    client = httpx.AsyncClient(
+        follow_redirects=True,
+        timeout=httpx.Timeout(
+            connect=settings.MINIO_CONNECT_TIMEOUT_SECONDS,
+            read=settings.MINIO_READ_TIMEOUT_SECONDS,
+            write=30.0,
+            pool=30.0,
+        ),
+    )
     try:
-        return presigned_download_url(object_name, doc.filename, expires_seconds=expires_in), expires_in
-    except Exception:
-        logger.exception("Failed to build MinIO presigned URL: doc_id=%s object=%s", doc.id, object_name)
-        return getattr(doc, "minio_url", None) or build_public_url(object_name), None
+        request = client.build_request("GET", url)
+        response = await client.send(request, stream=True)
+        if response.status_code >= 400:
+            await response.aclose()
+            await client.aclose()
+            raise HTTPException(status_code=502, detail=f"MinIO 文件读取失败: HTTP {response.status_code}")
+        return client, response
+    except HTTPException:
+        raise
+    except Exception as exc:
+        await client.aclose()
+        logger.exception("Failed to open MinIO public URL: %s", url)
+        raise HTTPException(status_code=502, detail="MinIO 文件读取失败") from exc
+
+
+async def close_minio_public_stream(client: httpx.AsyncClient, response: httpx.Response) -> None:
+    await response.aclose()
+    await client.aclose()
 
 
 def render_public_text_document(filename: str, content: str) -> HTMLResponse:
@@ -1351,7 +1382,30 @@ async def download_document(
     return DocumentDownloadLinkResponse(
         url=url,
         filename=doc.filename,
+        public_url=url,
+        proxy_url=f"/api/knowledge/bases/{kb_id}/documents/{doc_id}/download-proxy",
         expires_in=expires_in,
+    )
+
+
+@router.get("/bases/{kb_id}/documents/{doc_id}/download-proxy")
+async def proxy_download_document(
+    kb_id: int, doc_id: int, user: dict = Depends(get_current_user)
+):
+    async with async_session() as session:
+        doc = await session.get(Document, doc_id)
+        if not doc or doc.knowledge_base_id != kb_id:
+            raise HTTPException(status_code=404, detail="文档不存在")
+
+    url, _ = get_document_minio_download_url(doc)
+    client, response = await open_minio_public_stream(url)
+    return StreamingResponse(
+        response.aiter_bytes(),
+        media_type=get_preview_media_type(doc.filename),
+        headers={
+            "Content-Disposition": content_disposition("attachment", doc.filename),
+        },
+        background=BackgroundTask(close_minio_public_stream, client, response),
     )
 
 

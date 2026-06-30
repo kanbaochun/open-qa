@@ -10,7 +10,12 @@ from sqlalchemy.exc import ProgrammingError
 from starlette.responses import StreamingResponse
 from app.core.agent import stream_agent_response
 from app.core.security import get_current_user
-from app.api.consult_page import get_robot_model_config, get_robot_prompt_config, get_robot_sensitive_word_config
+from app.api.consult_page import (
+    ensure_public_robot_enabled,
+    get_robot_model_config,
+    get_robot_prompt_config,
+    get_robot_sensitive_word_config,
+)
 from app.models.base import async_session
 from app.models.chat import ConsultationMetric
 from app.models.knowledge import KnowledgeBase
@@ -175,6 +180,8 @@ async def _stream_direct_chat(body: dict, source: str):
     if not content and not images:
         raise HTTPException(status_code=400, detail="Content is required")
 
+    if request_source == "consult":
+        await ensure_public_robot_enabled(robot_id or None)
     prompts = await get_robot_prompt_config(robot_id or None)
     model_config = await get_robot_model_config(robot_id or None)
     _ensure_multimodal_allowed(images, model_config)
@@ -301,6 +308,8 @@ async def _stream_chat(body: dict):
     if not content and not images:
         raise HTTPException(status_code=400, detail="Content is required")
 
+    if source == "consult":
+        await ensure_public_robot_enabled(robot_id or None)
     await _ensure_knowledge_bases(knowledge_base_ids)
     prompts = await get_robot_prompt_config(robot_id or None)
     model_config = await get_robot_model_config(robot_id or None)

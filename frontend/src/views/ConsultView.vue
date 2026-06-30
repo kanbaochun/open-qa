@@ -1,5 +1,14 @@
 <template>
-  <div class="robot-consult-page" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
+  <div
+    class="robot-consult-page"
+    :class="{ 'sidebar-collapsed': sidebarCollapsed, 'robot-unavailable': robotUnavailable }"
+  >
+    <section v-if="robotUnavailable" class="consult-unavailable">
+      <div class="unavailable-panel">
+        <strong>{{ robotUnavailableTitle }}</strong>
+        <p>{{ robotUnavailableText }}</p>
+      </div>
+    </section>
     <aside class="consult-sidebar">
       <div class="robot-brand">
         <div class="robot-logo">
@@ -26,21 +35,22 @@
         <span>开启新对话</span>
       </button>
 
-      <section v-if="questionsEnabled && sidebarQuestions.length" class="side-section hot-section">
+      <section v-if="hotQuestionsEnabled && sidebarHotQuestions.length" class="side-section hot-section">
         <div class="side-section-title">
           <span><el-icon><Search /></el-icon>热门问题</span>
-          <button type="button" @click="rotateQuestions">换一批</button>
+          <button type="button" @click="rotateHotQuestions">换一批</button>
         </div>
         <button
-          v-for="(question, index) in sidebarQuestions"
-          :key="`${question}-${index}`"
+          v-for="(question, index) in sidebarHotQuestions"
+          :key="`${question.text}-${index}`"
           class="hot-question"
           type="button"
-          @click="sendQuestion(question)"
+          :title="question.text"
+          @click="sendQuestion(question.text)"
         >
           <span class="hot-index" :class="{ muted: index > 2 }">{{ index + 1 }}</span>
-          <span class="hot-text">{{ question }}</span>
-          <span v-if="index < 6" class="recommend">荐</span>
+          <span class="hot-text">{{ question.text }}</span>
+          <span v-if="question.recommended" class="recommend">荐</span>
         </button>
       </section>
 
@@ -162,7 +172,7 @@
                     <button
                       class="message-sources-toggle"
                       type="button"
-                      @click="toggleSources(message.messageId)"
+                      @click="toggleSources(message)"
                     >
                       <span>
                         检索资料
@@ -175,9 +185,18 @@
                         v-for="(source, index) in message.sources"
                         :key="source.key"
                         class="source-reference"
+                        :class="{ open: isSourceOpen(message, source, index) }"
                       >
-                        <span class="source-name">{{ index + 1 }}. {{ source.title }}</span>
+                        <button
+                          class="source-name"
+                          type="button"
+                          @click="toggleSource(message, source, index)"
+                        >
+                          <span>{{ index + 1 }}. {{ source.title }}</span>
+                          <el-icon :class="{ open: isSourceOpen(message, source, index) }"><ArrowDown /></el-icon>
+                        </button>
                         <div
+                          v-show="isSourceOpen(message, source, index)"
                           class="source-markdown markdown-body"
                           v-html="renderMarkdown(source.content)"
                         />
@@ -239,7 +258,14 @@
       </div>
 
       <footer class="consult-composer">
-        <div class="input-box" :class="{ 'with-images': pendingImages.length > 0, 'image-enabled': supportsImageInput }">
+        <div
+          class="input-box"
+          :class="{
+            'with-images': pendingImages.length > 0,
+            'image-enabled': supportsImageInput,
+            'voice-enabled': voiceInputVisible,
+          }"
+        >
           <div v-if="pendingImages.length" class="composer-image-list">
             <div v-for="(image, index) in pendingImages" :key="image.id" class="composer-image-item">
               <img :src="image.data_url" :alt="image.name || `图片 ${index + 1}`" />
@@ -249,6 +275,7 @@
             </div>
           </div>
           <textarea
+            ref="composerInputRef"
             v-model="inputValue"
             :placeholder="activePlaceholder"
             @keydown.enter.exact.prevent="handleSend"
@@ -273,6 +300,7 @@
             <el-icon><Picture /></el-icon>
           </button>
           <button
+            v-if="voiceInputVisible"
             class="voice-button"
             :class="{ listening: voiceListening }"
             type="button"
@@ -325,11 +353,14 @@ import {
 import { ElMessage, ElMessageBox } from "element-plus";
 import { streamPublicChat, type ChatHistoryMessage, type ChatImageInput } from "@/api/chat";
 import {
+  ApiRequestError,
   defaultConsultPageConfig,
   defaultToolIconName,
   defaultToolIconOptions,
+  getConsultHotQuestions,
   getConsultPageConfig,
   type ConsultPageConfig,
+  type ConsultHotQuestionConfig,
   type ConsultToolConfig,
 } from "@/api/consultPage";
 import { getKnowledgeImagePreviewUrl } from "@/api/knowledge";
@@ -374,10 +405,15 @@ const MAX_IMAGE_COUNT = 5;
 const MAX_IMAGE_SIZE = 8 * 1024 * 1024;
 const SUPPORTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"]);
 const marked = new Marked();
+marked.setOptions({
+  gfm: true,
+  breaks: true,
+});
 const route = useRoute();
 
 const scrollRef = ref<HTMLElement | null>(null);
 const imageInputRef = ref<HTMLInputElement | null>(null);
+const composerInputRef = ref<HTMLTextAreaElement | null>(null);
 const inputValue = ref("");
 const pendingImages = ref<PendingImage[]>([]);
 const streaming = ref(false);
@@ -392,8 +428,14 @@ const activeAbortController = ref<AbortController | null>(null);
 const activeAssistantMessageId = ref("");
 const stopRequested = ref(false);
 const openedSourceMessages = ref(new Set<string>());
+const openedSourceKeys = ref<Record<string, string>>({});
 const errorText = ref("");
 const questionPage = ref(0);
+const hotQuestionPage = ref(0);
+const heatQuestions = ref<ConsultHotQuestionConfig[]>([]);
+const robotUnavailable = ref(false);
+const robotUnavailableTitle = ref("机器人暂不可用");
+const robotUnavailableText = ref("当前机器人已停用或不存在，请联系管理员处理。");
 const historyOpen = ref(true);
 const sidebarCollapsed = ref(false);
 const activeMode = ref("platform");
@@ -439,6 +481,19 @@ const questions = computed(() => {
   return Array.isArray(pageConfig.value.questions) ? pageConfig.value.questions : defaultConsultPageConfig.questions;
 });
 
+const hotQuestions = computed(() => {
+  const items = Array.isArray(pageConfig.value.hotQuestions)
+    ? pageConfig.value.hotQuestions
+    : questions.value;
+  const configuredItems = normalizeHotQuestions(items);
+  if (pageConfig.value.hotQuestionsAutoRecommend === true) {
+    return mergeHeatRecommendedQuestions(configuredItems, heatQuestions.value);
+  }
+  return configuredItems;
+});
+
+const hotQuestionsEnabled = computed(() => pageConfig.value.hotQuestionsEnabled !== false);
+
 const questionsEnabled = computed(() => pageConfig.value.questionsEnabled !== false);
 
 const visibleTools = computed(() => {
@@ -449,8 +504,10 @@ const toolsEnabled = computed(() => pageConfig.value.toolsEnabled !== false);
 
 const supportsImageInput = computed(() => pageConfig.value.modelConfig?.modelType === "multimodal");
 
+const voiceInputVisible = computed(() => pageConfig.value.voiceInputEnabled !== false);
+
 const canSendMessage = computed(() => {
-  return !streaming.value && Boolean(inputValue.value.trim() || pendingImages.value.length);
+  return !robotUnavailable.value && !streaming.value && Boolean(inputValue.value.trim() || pendingImages.value.length);
 });
 
 const assistantDisplayName = computed(() => {
@@ -463,14 +520,51 @@ const activePlaceholder = computed(() => {
   return modes.value.find((mode) => mode.value === activeMode.value)?.placeholder || modes.value[0]?.placeholder || "";
 });
 
-const sidebarQuestions = computed(() => {
-  const items = questions.value;
+const sidebarHotQuestions = computed(() => {
+  const items = hotQuestions.value;
   if (!items.length) return [];
-  const start = (questionPage.value * 5) % items.length;
+  const start = (hotQuestionPage.value * 5) % items.length;
   return [...items, ...items].slice(start, start + Math.min(8, items.length));
 });
 
-const mainQuestions = computed(() => sidebarQuestions.value.slice(0, 5));
+const mainQuestions = computed(() => {
+  const items = questions.value;
+  if (!items.length) return [];
+  const start = (questionPage.value * 5) % items.length;
+  return [...items, ...items].slice(start, start + Math.min(5, items.length));
+});
+
+function normalizeHotQuestions(items: Array<ConsultHotQuestionConfig | string>) {
+  return items
+    .map((item) => {
+      if (typeof item === "string") {
+        return { text: item.trim(), recommended: false };
+      }
+      return {
+        text: String(item?.text || "").trim(),
+        recommended: item?.recommended === true,
+      };
+    })
+    .filter((item) => item.text)
+    .slice(0, 48);
+}
+
+function mergeHeatRecommendedQuestions(
+  configuredItems: ConsultHotQuestionConfig[],
+  metricItems: ConsultHotQuestionConfig[],
+) {
+  const seen = new Set<string>();
+  const result: ConsultHotQuestionConfig[] = [];
+
+  [...configuredItems.filter((item) => item.recommended), ...metricItems].forEach((item) => {
+    const text = item.text.trim();
+    if (!text || seen.has(text)) return;
+    seen.add(text);
+    result.push(item);
+  });
+
+  return result.slice(0, 48);
+}
 
 const renderedMessages = computed(() => {
   const items = [...messages.value];
@@ -514,18 +608,61 @@ function getRouteRobotId() {
 }
 
 async function loadPageConfig() {
+  const robotId = getRouteRobotId();
+  robotUnavailable.value = false;
   try {
-    pageConfig.value = await getConsultPageConfig(getRouteRobotId());
+    pageConfig.value = await getConsultPageConfig(robotId);
     if (!pageConfig.value.modes.some((mode) => mode.value === activeMode.value)) {
       activeMode.value = pageConfig.value.modes[0]?.value || "platform";
     }
-  } catch {
+  } catch (error) {
     pageConfig.value = structuredClone(defaultConsultPageConfig);
+    robotUnavailable.value = true;
+    if (error instanceof ApiRequestError && error.status === 404) {
+      robotUnavailableTitle.value = "机器人不存在";
+      robotUnavailableText.value = error.message || "访问的机器人不存在，请确认链接是否正确。";
+    } else if (error instanceof ApiRequestError && error.status === 403) {
+      robotUnavailableTitle.value = "机器人已停用";
+      robotUnavailableText.value = error.message || "当前机器人已停用，请联系管理员启用后再访问。";
+    } else {
+      robotUnavailableTitle.value = "机器人暂不可用";
+      robotUnavailableText.value = "机器人配置加载失败，请稍后重试或联系管理员。";
+    }
+    messages.value = [];
+    inputValue.value = "";
+    pendingImages.value = [];
+    streaming.value = false;
+    activeAbortController.value?.abort();
+    activeAbortController.value = null;
+  }
+  if (robotUnavailable.value) {
+    stopVoiceInput();
+    setBrowserBrand(robotUnavailableTitle.value, DEFAULT_FAVICON_HREF);
+    return;
   }
   if (pageConfig.value.modelConfig?.modelType !== "multimodal") {
     pendingImages.value = [];
   }
+  if (pageConfig.value.voiceInputEnabled === false) {
+    stopVoiceInput();
+  }
+  await loadHeatQuestions(robotId || pageConfig.value.id);
   applyRobotBrowserBrand(pageConfig.value);
+}
+
+async function loadHeatQuestions(robotId: string) {
+  if (pageConfig.value.hotQuestionsAutoRecommend !== true) {
+    heatQuestions.value = [];
+    return;
+  }
+  try {
+    const items = await getConsultHotQuestions(robotId, 48);
+    heatQuestions.value = items
+      .map((item) => ({ text: item.question.trim(), recommended: false }))
+      .filter((item) => item.text);
+  } catch {
+    heatQuestions.value = [];
+  }
 }
 
 function applyRobotBrowserBrand(config: ConsultPageConfig) {
@@ -615,11 +752,17 @@ function startNewConversation() {
   activeAbortController.value = null;
   activeAssistantMessageId.value = "";
   stopRequested.value = false;
-  openedSourceMessages.value = new Set();
+  resetSourceOpenState();
   errorText.value = "";
   inputValue.value = "";
   pendingImages.value = [];
   if (imageInputRef.value) imageInputRef.value.value = "";
+  focusComposerInput();
+}
+
+async function focusComposerInput() {
+  await nextTick();
+  composerInputRef.value?.focus();
 }
 
 function selectConversation(id: number) {
@@ -635,7 +778,7 @@ function selectConversation(id: number) {
   activeAbortController.value = null;
   activeAssistantMessageId.value = "";
   stopRequested.value = false;
-  openedSourceMessages.value = new Set();
+  resetSourceOpenState();
   shouldStickToBottom.value = false;
 }
 
@@ -674,6 +817,10 @@ async function deleteConversation(id: number) {
 
 function rotateQuestions() {
   questionPage.value += 1;
+}
+
+function rotateHotQuestions() {
+  hotQuestionPage.value += 1;
 }
 
 function getSpeechRecognitionConstructor(): SpeechRecognitionConstructor | null {
@@ -771,6 +918,7 @@ function stopVoiceInput() {
 }
 
 async function sendQuestion(question: string) {
+  if (robotUnavailable.value) return;
   inputValue.value = question;
   await handleSend();
 }
@@ -884,6 +1032,7 @@ function buildHistory(): ChatHistoryMessage[] {
 
 async function handleSend() {
   const content = inputValue.value.trim();
+  if (robotUnavailable.value) return;
   if (!canSendMessage.value) return;
   if (pendingImages.value.length && !supportsImageInput.value) {
     ElMessage.warning("当前机器人未配置多模态模型，不能发送图片");
@@ -915,7 +1064,7 @@ async function handleSend() {
   activeAbortController.value = new AbortController();
   activeAssistantMessageId.value = assistantMessageId;
   stopRequested.value = false;
-  openedSourceMessages.value = new Set();
+  resetSourceOpenState();
   errorText.value = "";
   shouldStickToBottom.value = true;
   syncConversation();
@@ -949,7 +1098,7 @@ async function handleSend() {
       activeAbortController.value = null;
       activeAssistantMessageId.value = "";
       stopRequested.value = false;
-      openedSourceMessages.value = new Set();
+      resetSourceOpenState();
       syncConversation();
     },
     onError: (err) => {
@@ -991,7 +1140,7 @@ function resetStreamingState() {
   activeAbortController.value = null;
   activeAssistantMessageId.value = "";
   stopRequested.value = false;
-  openedSourceMessages.value = new Set();
+  resetSourceOpenState();
 }
 
 function finalizeStoppedAnswer() {
@@ -1047,7 +1196,7 @@ function getActiveServiceId() {
 }
 
 function renderMarkdown(content: string) {
-  const raw = marked.parse(rewriteAnswerImageUrls(content || "")) as string;
+  const raw = marked.parse(rewriteAnswerImageUrls(normalizeMarkdownContent(content || ""))) as string;
   const sanitized = DOMPurify.sanitize(raw, {
     ADD_ATTR: ["target", "rel", "loading"],
   });
@@ -1062,6 +1211,17 @@ function renderMarkdown(content: string) {
     image.setAttribute("loading", "lazy");
   });
   return wrapper.innerHTML;
+}
+
+function normalizeMarkdownContent(content: string) {
+  const text = content.includes("\\n") && !content.includes("\n")
+    ? content.replace(/\\n/g, "\n")
+    : content;
+  return text
+    .replace(/^(#{1,6})([^\s#])/gm, "$1 $2")
+    .replace(/^(\s*[-*+])([^\s])/gm, "$1 $2")
+    .replace(/^(\s*\d+\.)([^\s])/gm, "$1 $2")
+    .replace(/^(\s*>)([^\s])/gm, "$1 $2");
 }
 
 function normalizeRenderedLink(link: HTMLAnchorElement) {
@@ -1231,14 +1391,48 @@ function isSourcesOpen(message: ConsultMessage) {
   return message.messageId === "streaming" && getAssistantStage(message) !== "generating";
 }
 
-function toggleSources(messageId: string) {
+function resetSourceOpenState() {
+  openedSourceMessages.value = new Set();
+  openedSourceKeys.value = {};
+}
+
+function getSourceKey(message: ConsultMessage, source: SourceLink, index: number) {
+  return source.key || `${message.messageId}-source-${index}`;
+}
+
+function getOpenSourceKey(message: ConsultMessage) {
+  if (!message.sources?.length) return "";
+  return openedSourceKeys.value[message.messageId] || getSourceKey(message, message.sources[0], 0);
+}
+
+function isSourceOpen(message: ConsultMessage, source: SourceLink, index: number) {
+  if (!isSourcesOpen(message)) return false;
+  return getOpenSourceKey(message) === getSourceKey(message, source, index);
+}
+
+function toggleSources(message: ConsultMessage) {
   const next = new Set(openedSourceMessages.value);
-  if (next.has(messageId)) {
-    next.delete(messageId);
+  if (next.has(message.messageId)) {
+    next.delete(message.messageId);
   } else {
-    next.add(messageId);
+    next.add(message.messageId);
+    if (message.sources?.length) {
+      openedSourceKeys.value = {
+        ...openedSourceKeys.value,
+        [message.messageId]: getSourceKey(message, message.sources[0], 0),
+      };
+    }
   }
   openedSourceMessages.value = next;
+}
+
+function toggleSource(message: ConsultMessage, source: SourceLink, index: number) {
+  const sourceKey = getSourceKey(message, source, index);
+  openedSourceMessages.value = new Set(openedSourceMessages.value).add(message.messageId);
+  openedSourceKeys.value = {
+    ...openedSourceKeys.value,
+    [message.messageId]: sourceKey,
+  };
 }
 
 function isNearBottom(el: HTMLElement) {
