@@ -126,7 +126,13 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     parsePollTimer = setTimeout(async () => {
       parsePollTimer = null;
       try {
-        await loadDocuments(kbId);
+        await loadDocuments(
+          kbId,
+          documentPage.value,
+          documentPageSize.value,
+          documentSearchKeyword.value,
+          { silent: true }
+        );
         if (hasActiveParseDocument()) {
           scheduleParsePolling(kbId, attemptsLeft - 1);
         }
@@ -161,9 +167,13 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     kbId: number,
     page = documentPage.value,
     pageSize = documentPageSize.value,
-    keyword = documentSearchKeyword.value
+    keyword = documentSearchKeyword.value,
+    options: { silent?: boolean } = {}
   ) {
-    documentsLoading.value = true;
+    const showLoading = !options.silent;
+    if (showLoading) {
+      documentsLoading.value = true;
+    }
     try {
       documentSearchKeyword.value = keyword.trim();
       const res = await knowledgeApi.getKbDocuments(
@@ -178,7 +188,9 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
       documentPageSize.value = res.page_size;
       documentStatusCounts.value = res.status_counts || {};
     } finally {
-      documentsLoading.value = false;
+      if (showLoading) {
+        documentsLoading.value = false;
+      }
     }
     ensureParsePolling(kbId);
   }

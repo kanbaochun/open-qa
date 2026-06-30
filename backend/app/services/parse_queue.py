@@ -70,10 +70,10 @@ def start_parse_worker() -> None:
     if any(not task.done() for task in _worker_tasks):
         return
     _worker_tasks.clear()
-    concurrency = max(1, settings.DOCUMENT_CHUNK_WORKER_CONCURRENCY)
+    concurrency = max(1, settings.DOCUMENT_PARSE_WORKER_CONCURRENCY)
     for index in range(concurrency):
         _worker_tasks.append(asyncio.create_task(_parse_worker(index + 1)))
-    logger.info("Started %d document parse/chunk worker(s)", concurrency)
+    logger.info("Started %d document parse worker(s)", concurrency)
 
 
 async def stop_parse_worker() -> None:

@@ -467,9 +467,11 @@ const messages = ref<ConsultMessage[]>([]);
 const pageConfig = ref<ConsultPageConfig>(structuredClone(defaultConsultPageConfig));
 const currentUser = getCurrentUserContext();
 let mermaidRenderTimer: number | null = null;
-type MermaidRuntime = typeof import("mermaid").default;
+type MermaidRuntime = {
+  initialize: (options: Record<string, unknown>) => void;
+  run: (options: { nodes: HTMLElement[] }) => Promise<void>;
+};
 let mermaidRuntime: MermaidRuntime | null = null;
-let mermaidRuntimePromise: Promise<MermaidRuntime> | null = null;
 type AnswerStage = "retrieving" | "thinking" | "generating" | "completed";
 type SpeechRecognitionResultLike = {
   isFinal: boolean;
@@ -1378,31 +1380,29 @@ async function renderMermaidDiagrams() {
   const nodes = Array.from(root.querySelectorAll<HTMLElement>(".consult-mermaid:not([data-processed='true'])"));
   if (!nodes.length) return;
   try {
-    const mermaid = await loadMermaidRuntime();
+    const mermaid = loadMermaidRuntime();
+    if (!mermaid) return;
     await mermaid.run({ nodes });
   } catch (error) {
     console.warn("Failed to render Mermaid diagram", error);
   }
 }
 
-async function loadMermaidRuntime() {
+function loadMermaidRuntime() {
   if (mermaidRuntime) return mermaidRuntime;
-  if (!mermaidRuntimePromise) {
-    mermaidRuntimePromise = import("mermaid").then(({ default: mermaid }) => {
-      mermaid.initialize({
-        startOnLoad: false,
-        securityLevel: "strict",
-        theme: "default",
-        flowchart: {
-          htmlLabels: true,
-          curve: "basis",
-        },
-      });
-      mermaidRuntime = mermaid;
-      return mermaid;
-    });
-  }
-  return mermaidRuntimePromise;
+  const candidate = (window as Window & { mermaid?: MermaidRuntime }).mermaid;
+  if (!candidate) return null;
+  candidate.initialize({
+    startOnLoad: false,
+    securityLevel: "strict",
+    theme: "default",
+    flowchart: {
+      htmlLabels: true,
+      curve: "basis",
+    },
+  });
+  mermaidRuntime = candidate;
+  return mermaidRuntime;
 }
 
 function normalizeRenderedLink(link: HTMLAnchorElement) {
