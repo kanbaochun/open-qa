@@ -47,6 +47,9 @@ client.interceptors.response.use(
   (response) => response,
   (error: AxiosError<ApiErrorResponse>) => {
     if (axios.isAxiosError(error)) {
+      if (error.code === "ERR_CANCELED") {
+        return Promise.reject(error);
+      }
       const status = error.response?.status;
       const isPublicRoute = window.location.pathname === "/login" || window.location.pathname.startsWith("/consult");
       if (status === 401) {

@@ -94,6 +94,8 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
   const batchParsing = ref(false);
   const parseSubmittingIds = ref<Set<number>>(new Set());
   let parsePollTimer: ReturnType<typeof setTimeout> | null = null;
+  let documentLoadController: AbortController | null = null;
+  let documentLoadSeq = 0;
 
   function isParsingStatus(status: string): boolean {
     return status === "queued" || status === "parsing" || status === "chunking";
@@ -163,6 +165,12 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     documents.value = documents.value.map((doc) => updatedById.get(doc.id) || doc);
   }
 
+  function isCanceledRequest(error: unknown): boolean {
+    if (!error || typeof error !== "object") return false;
+    const candidate = error as { code?: string; name?: string };
+    return candidate.code === "ERR_CANCELED" || candidate.name === "CanceledError";
+  }
+
   async function loadDocuments(
     kbId: number,
     page = documentPage.value,
@@ -171,6 +179,18 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     options: { silent?: boolean } = {}
   ) {
     const showLoading = !options.silent;
+    if (options.silent && documentLoadController) {
+      return;
+    }
+
+    if (showLoading) {
+      documentLoadController?.abort();
+    }
+
+    const controller = new AbortController();
+    const seq = ++documentLoadSeq;
+    documentLoadController = controller;
+
     if (showLoading) {
       documentsLoading.value = true;
     }
@@ -180,15 +200,26 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
         kbId,
         page,
         pageSize,
-        documentSearchKeyword.value
+        documentSearchKeyword.value,
+        controller.signal
       );
+      if (seq !== documentLoadSeq) {
+        return;
+      }
       documents.value = res.documents;
       documentTotal.value = res.total;
       documentPage.value = res.page;
       documentPageSize.value = res.page_size;
       documentStatusCounts.value = res.status_counts || {};
+    } catch (error) {
+      if (!isCanceledRequest(error)) {
+        throw error;
+      }
     } finally {
-      if (showLoading) {
+      if (documentLoadController === controller) {
+        documentLoadController = null;
+      }
+      if (showLoading && seq === documentLoadSeq) {
         documentsLoading.value = false;
       }
     }
@@ -311,7 +342,13 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
       const result = await knowledgeApi.parseDocumentsBatch(kbId, targetIds);
       mergeDocuments(result.documents);
       result.documents.forEach((doc) => setParseSubmitting(doc.id, false));
-      await loadDocuments(kbId);
+      await loadDocuments(
+        kbId,
+        documentPage.value,
+        documentPageSize.value,
+        documentSearchKeyword.value,
+        { silent: true }
+      );
       ensureParsePolling(kbId);
       return { total: result.total, queued: result.queued };
     } catch (error) {

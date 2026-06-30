@@ -50,6 +50,7 @@ from app.schemas.knowledge import (
     KnowledgeBaseUpdate,
 )
 from app.services.doc_service import (
+    ACTIVE_PARSE_STATUSES,
     DEFAULT_DOCUMENT_CHUNK_CONFIG,
     DEFAULT_DOCUMENT_CHUNK_STRATEGY,
     delete_document,
@@ -1194,29 +1195,47 @@ async def parse_kb_documents_batch(
     body: DocumentBatchParseRequest,
     user: dict = Depends(require_permission("knowledge:list")),
 ):
+    unique_doc_ids = list(dict.fromkeys(body.document_ids or []))
+    docs: list[DocumentResponse] = []
+    enqueue_jobs: list[tuple[int, int]] = []
+    queued = 0
+
     async with async_session() as session:
         kb = await session.get(KnowledgeBase, kb_id)
         if not kb:
             raise HTTPException(status_code=404, detail="知识库不存在")
 
-        query = select(Document.id).where(Document.knowledge_base_id == kb_id)
-        if body.document_ids:
-            query = query.where(Document.id.in_(list(dict.fromkeys(body.document_ids))))
+        query = select(Document).where(Document.knowledge_base_id == kb_id)
+        if unique_doc_ids:
+            query = query.where(Document.id.in_(unique_doc_ids))
         else:
             query = query.where(Document.status.in_(["uploaded", "failed"]))
         result = await session.execute(query.order_by(Document.created_at.asc()))
-        doc_ids = list(result.scalars().all())
+        rows = list(result.scalars().all())
 
-    docs: list[DocumentResponse] = []
-    queued = 0
-    for doc_id in doc_ids:
-        doc = await start_document_parse(doc_id, kb_id)
-        if not doc:
-            continue
-        docs.append(doc)
-        if doc.status in {"queued", "parsing", "chunking"}:
-            await enqueue_document_parse(doc.id, kb_id)
+        for doc in rows:
+            if not doc.minio_object_name:
+                doc.status = "failed"
+                doc.error_message = "文档缺少 MinIO 对象信息，请重新上传后解析"
+                docs.append(DocumentResponse.model_validate(doc))
+                continue
+
+            if doc.status in ACTIVE_PARSE_STATUSES:
+                enqueue_jobs.append((doc.id, kb_id))
+                docs.append(DocumentResponse.model_validate(doc))
+                continue
+
+            doc.status = "queued"
+            doc.error_message = None
+            doc.chunk_count = 0
             queued += 1
+            enqueue_jobs.append((doc.id, kb_id))
+            docs.append(DocumentResponse.model_validate(doc))
+
+        await session.commit()
+
+    for doc_id, target_kb_id in enqueue_jobs:
+        await enqueue_document_parse(doc_id, target_kb_id)
 
     return DocumentBatchParseResponse(
         documents=docs,

@@ -316,11 +316,12 @@ export async function getKbDocuments(
   kbId: number,
   page = 1,
   pageSize = 10,
-  keyword = ""
+  keyword = "",
+  signal?: AbortSignal
 ): Promise<DocumentListResponse> {
   const res = await client.get<DocumentListResponse>(
     `/knowledge/bases/${kbId}/documents`,
-    { params: { page, page_size: pageSize, keyword } }
+    { params: { page, page_size: pageSize, keyword }, signal }
   );
   return res.data;
 }

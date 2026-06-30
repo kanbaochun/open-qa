@@ -114,7 +114,14 @@ docker pull --platform linux/arm64 镜像名:tag
 docker tag 镜像名:tag 镜像名:tag-arm64
 docker save 镜像名:tag-arm64 -o image-arm64.tar
 
-111
+
+docker run -d \
+  --name openqa-backend \
+  --network openqa-net \
+  --restart unless-stopped \
+  -p 8080:8080 \
+  openqa-backend:arm64-v1.0  \
+  sh -lc 'cd /tmp/code/open-qa/backend && uv run --no-project --python /usr/local/bin/python3 uvicorn app.main:app --host 0.0.0.0 --port 8080'
 
 
 
