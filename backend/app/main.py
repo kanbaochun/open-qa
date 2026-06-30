@@ -28,6 +28,16 @@ logger = logging.getLogger(__name__)
 annotation_task: asyncio.Task | None = None
 
 
+def _configure_third_party_logging() -> None:
+    """Keep noisy PDF parser warnings from overwhelming parse logs."""
+    logging.getLogger("pdfminer").setLevel(logging.ERROR)
+    logging.getLogger("pdfplumber").setLevel(logging.WARNING)
+    logging.getLogger("pypdfium2").setLevel(logging.WARNING)
+
+
+_configure_third_party_logging()
+
+
 async def _annotation_scheduler():
     while True:
         await asyncio.sleep(60)

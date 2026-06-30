@@ -1028,7 +1028,7 @@ def _normalize_extracted_pdf_image_bytes(image_data: bytes) -> bytes | None:
         with Image.open(BytesIO(image_data)) as image:
             return _pil_image_to_png_bytes(image)
     except Exception:
-        logger.exception("Failed to normalize extracted PDF image")
+        logger.debug("Failed to normalize extracted PDF image", exc_info=True)
         return None
 
 
@@ -1161,7 +1161,7 @@ def _pdfplumber_image_to_png_bytes(image: dict, image_module) -> bytes | None:
         pil_image = image_module.frombytes(mode, (width, height), raw[: expected_lengths[mode]])
         return _pil_image_to_png_bytes(pil_image)
     except Exception:
-        logger.exception("Failed to decode PDF image stream")
+        logger.debug("Failed to decode PDF image stream", exc_info=True)
         return None
 
 
@@ -1177,7 +1177,7 @@ def _pdfplumber_image_crop_to_png_bytes(page, image: dict) -> bytes | None:
         rendered = cropped.to_image(resolution=160, antialias=True)
         return _pil_image_to_png_bytes(rendered.original)
     except Exception:
-        logger.exception("Failed to render PDF image crop")
+        logger.debug("Failed to render PDF image crop", exc_info=True)
         return None
 
 

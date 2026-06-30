@@ -28,10 +28,10 @@ class Settings(BaseSettings):
     EMBEDDING_BATCH_SIZE: int = 10
 
     # 数据库配置
-    DB_URL: str = "postgresql+asyncpg://openqa:openqa123@openqa-postgres:5432/openqa"
+    DB_URL: str = "postgresql+asyncpg://openqa:openqa123@127.0.0.1:5432/openqa"
 
     # MinIO 配置
-    MINIO_ENDPOINT: str = "openqa-minio:9000"
+    MINIO_ENDPOINT: str = "127.0.0.1:9000"
     MINIO_ACCESS_KEY: str = "admin"
     MINIO_SECRET_KEY: str = "gm0Hp7RMfhxQKiYaiUFkNXd"
     MINIO_BUCKET: str = "open-qa"
