@@ -35,18 +35,37 @@ ALLOWED_IMAGE_TYPES = {
     "image/svg+xml": ".svg",
 }
 
+def _settings_model_config(model_type: str = "text", include_api_key: bool = False) -> dict[str, Any]:
+    normalized_type = "multimodal" if model_type == "multimodal" else "text"
+    if normalized_type == "multimodal":
+        api_key = (settings.LLM_MULTIMODAL_API_KEY or settings.LLM_API_KEY).strip()
+        return {
+            "protocol": "openai",
+            "baseUrl": (settings.LLM_MULTIMODAL_BASE_URL or settings.LLM_BASE_URL).strip(),
+            "model": settings.LLM_MULTIMODAL_MODEL.strip(),
+            "apiKey": api_key if include_api_key else "",
+            "modelType": "multimodal",
+        }
+    api_key = (settings.LLM_TEXT_API_KEY or settings.LLM_API_KEY).strip()
+    return {
+        "protocol": "openai",
+        "baseUrl": (settings.LLM_TEXT_BASE_URL or settings.LLM_BASE_URL).strip(),
+        "model": (settings.LLM_TEXT_MODEL or settings.LLM_MODEL).strip(),
+        "apiKey": api_key if include_api_key else "",
+        "modelType": "text",
+    }
+
+
 DEFAULT_MODEL_CONFIG: dict[str, Any] = {
-    "protocol": "openai",
-    "baseUrl": settings.LLM_BASE_URL,
-    "model": settings.LLM_MODEL,
-    "apiKey": "",
-    "modelType": "text",
+    **_settings_model_config("text"),
 }
 
 DEFAULT_ROBOT_CONFIG: dict[str, Any] = {
     "id": "default",
     "name": "智答精灵",
     "enabled": True,
+    "visibilityMode": "all",
+    "visibleUserIds": [],
     "knowledgeBaseIds": [],
     "hotQuestionsEnabled": True,
     "hotQuestionsAutoRecommend": False,
@@ -148,6 +167,8 @@ class ConsultPageConfigPayload(BaseModel):
     id: str = ""
     name: str = ""
     enabled: bool = True
+    visibilityMode: str = "all"
+    visibleUserIds: list[int] = Field(default_factory=list)
     knowledgeBaseIds: list[int] = Field(default_factory=list)
     hotQuestionsEnabled: bool = True
     hotQuestionsAutoRecommend: bool = False
@@ -188,8 +209,67 @@ def _merge_robot_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     config["prompts"] = _merge_prompt_config(config.get("prompts"))
     config["sensitiveWord"] = _merge_sensitive_word_config(config.get("sensitiveWord"))
     config["modelConfig"] = _merge_model_config(config.get("modelConfig"))
+    config["visibilityMode"] = "custom" if config.get("visibilityMode") == "custom" else "all"
+    config["visibleUserIds"] = (
+        _normalize_visible_user_ids(config.get("visibleUserIds", []))
+        if config["visibilityMode"] == "custom"
+        else []
+    )
     _upgrade_legacy_default_copy(config)
     return config
+
+
+def _normalize_visible_user_ids(raw: Any) -> list[int]:
+    if not isinstance(raw, list):
+        return []
+    result: list[int] = []
+    for item in raw:
+        try:
+            parsed = int(item)
+        except (TypeError, ValueError):
+            continue
+        if parsed > 0 and parsed not in result:
+            result.append(parsed)
+    return result
+
+
+def _is_robot_visible_to_user(robot: dict[str, Any], user: dict) -> bool:
+    if user.get("is_super_admin"):
+        return True
+    if robot.get("visibilityMode", "all") != "custom":
+        return True
+    return int(user.get("id") or 0) in _normalize_visible_user_ids(robot.get("visibleUserIds", []))
+
+
+def _visible_robot_collection(config: dict[str, Any], user: dict) -> dict[str, Any]:
+    normalized = _normalize_config(config)
+    robots = [robot for robot in normalized["robots"] if _is_robot_visible_to_user(robot, user)]
+    default_robot_id = str(normalized.get("defaultRobotId") or "").strip()
+    if robots and not any(robot.get("id") == default_robot_id for robot in robots):
+        enabled_robot = next((robot for robot in robots if robot.get("enabled", True)), None)
+        default_robot_id = (enabled_robot or robots[0])["id"]
+    return {"defaultRobotId": default_robot_id if robots else "", "robots": robots}
+
+
+def _merge_hidden_robots_for_user(
+    existing_config: dict[str, Any],
+    submitted_config: dict[str, Any],
+    user: dict,
+) -> dict[str, Any]:
+    if user.get("is_super_admin"):
+        return submitted_config
+
+    existing = _normalize_config(existing_config)
+    hidden_robots = [robot for robot in existing["robots"] if not _is_robot_visible_to_user(robot, user)]
+    if not hidden_robots:
+        return submitted_config
+
+    submitted_ids = {robot["id"] for robot in submitted_config["robots"]}
+    robots = submitted_config["robots"] + [robot for robot in hidden_robots if robot["id"] not in submitted_ids]
+    default_robot_id = submitted_config.get("defaultRobotId") or existing.get("defaultRobotId") or ""
+    if not any(robot["id"] == default_robot_id for robot in robots):
+        default_robot_id = robots[0]["id"] if robots else ""
+    return {"defaultRobotId": default_robot_id, "robots": robots}
 
 
 def _normalize_hot_questions(raw: Any) -> list[dict[str, Any]]:
@@ -287,8 +367,28 @@ def _merge_sensitive_word_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     return base
 
 
-def _merge_model_config(raw: dict[str, Any] | None) -> dict[str, Any]:
-    base = deepcopy(DEFAULT_MODEL_CONFIG)
+def _merge_model_config(
+    raw: dict[str, Any] | None,
+    preferred_model_type: str | None = None,
+    include_settings_api_key: bool = False,
+) -> dict[str, Any]:
+    requested_type = "multimodal" if preferred_model_type == "multimodal" else "text"
+    base = _settings_model_config(requested_type, include_settings_api_key)
+    has_raw_config = isinstance(raw, dict) and bool(raw)
+    if not has_raw_config:
+        return base
+
+    raw_model_type = str(raw.get("modelType") or raw.get("model_type") or "").strip().lower()
+    raw_has_model = bool(str(raw.get("model") or raw.get("modelName") or "").strip())
+    if preferred_model_type and raw_model_type and raw_model_type != requested_type:
+        return base
+    if preferred_model_type and not raw_has_model:
+        return base
+
+    base = _settings_model_config(
+        raw_model_type if raw_model_type in {"text", "multimodal"} else requested_type,
+        include_settings_api_key,
+    )
     if not isinstance(raw, dict):
         return base
 
@@ -302,10 +402,10 @@ def _merge_model_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     api_key = str(raw.get("apiKey") or raw.get("api_key") or "").strip()
     model_type = str(raw.get("modelType") or raw.get("model_type") or base["modelType"]).strip().lower()
 
-    base["baseUrl"] = base_url[:1000] if protocol == "anthropic" else (base_url[:1000] or DEFAULT_MODEL_CONFIG["baseUrl"])
-    base["model"] = model[:200] or DEFAULT_MODEL_CONFIG["model"]
-    base["apiKey"] = api_key[:1000]
-    base["modelType"] = model_type if model_type in {"text", "multimodal"} else DEFAULT_MODEL_CONFIG["modelType"]
+    base["baseUrl"] = base_url[:1000] if protocol == "anthropic" else (base_url[:1000] or base["baseUrl"])
+    base["model"] = model[:200] or base["model"]
+    base["apiKey"] = api_key[:1000] or base["apiKey"]
+    base["modelType"] = model_type if model_type in {"text", "multimodal"} else base["modelType"]
     return base
 
 
@@ -363,6 +463,13 @@ def _clean_robot_config(payload: ConsultPageConfigPayload, fallback_id: str = ""
         if parsed > 0 and parsed not in knowledge_base_ids:
             knowledge_base_ids.append(parsed)
     config["knowledgeBaseIds"] = knowledge_base_ids
+    visibility_mode = str(config.get("visibilityMode") or "all").strip()
+    config["visibilityMode"] = "custom" if visibility_mode == "custom" else "all"
+    config["visibleUserIds"] = (
+        _normalize_visible_user_ids(config.get("visibleUserIds", []))
+        if config["visibilityMode"] == "custom"
+        else []
+    )
     config["hotQuestions"] = _normalize_hot_questions(config.get("hotQuestions"))
     config["questions"] = [item.strip() for item in config["questions"] if item.strip()]
 
@@ -524,17 +631,17 @@ async def get_robot_sensitive_word_config(robot_id: str | None = None) -> dict[s
     return _merge_sensitive_word_config(robot.get("sensitiveWord"))
 
 
-async def get_robot_model_config(robot_id: str | None = None) -> dict[str, Any]:
+async def get_robot_model_config(robot_id: str | None = None, model_type: str = "text") -> dict[str, Any]:
     try:
         db_config = await _load_db_config()
         if db_config:
             robot = _select_robot_config(db_config, robot_id)
-            return _merge_model_config(robot.get("modelConfig"))
+            return _merge_model_config(robot.get("modelConfig"), model_type, include_settings_api_key=True)
     except Exception:
         logger.warning("Database unavailable for robot model config, using file fallback")
 
     robot = _select_robot_config(_normalize_config(_load_file_config()), robot_id)
-    return _merge_model_config(robot.get("modelConfig"))
+    return _merge_model_config(robot.get("modelConfig"), model_type, include_settings_api_key=True)
 
 
 def _asset_path(filename: str) -> Path:
@@ -645,11 +752,11 @@ async def get_robot_config_collection(user: dict = Depends(require_permission("r
         if db_config:
             config = _normalize_config(db_config)
             _save_file_config(config)
-            return config
+            return _visible_robot_collection(config, user)
     except Exception:
         logger.warning("Database unavailable for robot config, using file fallback")
 
-    return _normalize_config(_load_file_config())
+    return _visible_robot_collection(_normalize_config(_load_file_config()), user)
 
 
 @router.put("/config")
@@ -672,6 +779,13 @@ async def update_robot_config_collection(
     user: dict = Depends(require_permission("robot:config:update")),
 ):
     config = _clean_collection(payload)
+    try:
+        existing_config = await _load_db_config()
+    except Exception:
+        logger.warning("Database unavailable while loading robot config before save")
+        existing_config = _load_file_config()
+    if existing_config:
+        config = _merge_hidden_robots_for_user(existing_config, config, user)
     try:
         await _save_db_config(config)
     except Exception:

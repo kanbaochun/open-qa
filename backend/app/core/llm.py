@@ -6,8 +6,8 @@ from openai import AsyncOpenAI
 from app.config import settings
 
 llm_client = AsyncOpenAI(
-    api_key=settings.LLM_API_KEY,
-    base_url=settings.LLM_BASE_URL,
+    api_key=settings.LLM_TEXT_API_KEY or settings.LLM_API_KEY,
+    base_url=settings.LLM_TEXT_BASE_URL or settings.LLM_BASE_URL,
 )
 
 
@@ -25,7 +25,7 @@ async def create_chat_completion_with_retry(**kwargs: Any) -> Any:
 
 async def stream_chat(messages: list[dict[str, str]]) -> AsyncGenerator[str, None]:
     response = await create_chat_completion_with_retry(
-        model=settings.LLM_MODEL,
+        model=settings.LLM_TEXT_MODEL or settings.LLM_MODEL,
         messages=messages,
         stream=True,
     )
@@ -37,7 +37,7 @@ async def stream_chat(messages: list[dict[str, str]]) -> AsyncGenerator[str, Non
 
 async def chat(messages: list[dict[str, str]]) -> str:
     response = await create_chat_completion_with_retry(
-        model=settings.LLM_MODEL,
+        model=settings.LLM_TEXT_MODEL or settings.LLM_MODEL,
         messages=messages,
         stream=False,
     )

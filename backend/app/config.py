@@ -10,7 +10,13 @@ class Settings(BaseSettings):
     # 大模型配置
     LLM_API_KEY: str = "sk-6c597b5ce8d6467d93f602629a0df845"
     LLM_BASE_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    LLM_MODEL: str = "qwen3.6-flash"
+    LLM_MODEL: str = "deepseek-v4-pro"
+    LLM_TEXT_API_KEY: str = "sk-6c597b5ce8d6467d93f602629a0df845"
+    LLM_TEXT_BASE_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    LLM_TEXT_MODEL: str = "deepseek-v4-pro"
+    LLM_MULTIMODAL_API_KEY: str = "sk-6c597b5ce8d6467d93f602629a0df845"
+    LLM_MULTIMODAL_BASE_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    LLM_MULTIMODAL_MODEL: str = "qwen3.6-flash"
     LLM_MAX_RETRIES: int = 3
     LLM_TIMEOUT_SECONDS: float = 30.0
     LLM_REWRITE_TIMEOUT_SECONDS: float = 30.0
@@ -28,10 +34,10 @@ class Settings(BaseSettings):
     EMBEDDING_BATCH_SIZE: int = 10
 
     # 数据库配置
-    DB_URL: str = "postgresql+asyncpg://openqa:openqa123@openqa-postgres:5432/openqa"
+    DB_URL: str = "postgresql+asyncpg://openqa:openqa123@127.0.0.1:5432/openqa"
 
     # MinIO 配置
-    MINIO_ENDPOINT: str = "openqa-minio:9000"
+    MINIO_ENDPOINT: str = "127.0.0.1:9000"
     MINIO_ACCESS_KEY: str = "admin"
     MINIO_SECRET_KEY: str = "gm0Hp7RMfhxQKiYaiUFkNXd"
     MINIO_BUCKET: str = "open-qa"
@@ -69,6 +75,7 @@ class Settings(BaseSettings):
     DOCUMENT_PARSE_ENGINE: str = "markitdown"
     DOCUMENT_PARSE_MARKITDOWN_ENABLE_PLUGINS: bool = True
     DOCUMENT_PARSE_MARKITDOWN_ENABLE_THINKING: bool = False
+    DOCUMENT_PARSE_EXTRACT_PDF_IMAGES: bool = False
 
     # LLM 文档切分配置
     LLM_CHUNK_MAX_CHAR: int = 20000

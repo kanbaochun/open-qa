@@ -71,17 +71,12 @@
                 {{ robot.enabled ? "已启用" : "已停用" }}
               </el-tag>
               <el-tag v-if="robot.id === form.defaultRobotId" type="primary" size="small">默认</el-tag>
+              <el-tag :type="robot.visibilityMode === 'custom' ? 'warning' : 'info'" size="small" effect="plain">
+                {{ robot.visibilityMode === "custom" ? "指定账号" : "全部账号" }}
+              </el-tag>
             </div>
             <div class="robot-card-actions">
-              <el-button
-                text
-                type="primary"
-                :disabled="robot.id === form.defaultRobotId"
-                :loading="settingDefaultRobotId === robot.id"
-                @click.stop="setDefaultRobot(robot)"
-              >
-                设为默认
-              </el-button>
+              <el-button text type="primary" @click.stop="openRobotVisibilityDialog(robot)">可见范围</el-button>
               <el-button text type="primary" @click.stop="openRobot(robot.id)">配置</el-button>
               <el-button
                 text
@@ -355,14 +350,14 @@
                         <el-input
                           v-model="activeRobot.modelConfig.baseUrl"
                           maxlength="1000"
-                          :placeholder="activeRobot.modelConfig.protocol === 'anthropic' ? '可留空使用 Anthropic 官方默认地址' : '例如：https://dashscope.aliyuncs.com/compatible-mode/v1'"
+                          :placeholder="activeRobot.modelConfig.protocol === 'anthropic' ? '可留空使用 Anthropic 官方默认地址' : '留空时使用 config.py 中对应类型的模型地址'"
                         />
                       </el-form-item>
                       <el-form-item label="模型名称">
                         <el-input
                           v-model="activeRobot.modelConfig.model"
                           maxlength="200"
-                          :placeholder="activeRobot.modelConfig.protocol === 'anthropic' ? '例如：claude-3-5-sonnet-latest' : '例如：deepseek-v4-pro'"
+                          :placeholder="activeRobot.modelConfig.modelType === 'multimodal' ? '留空时使用 config.py 中的多模态模型' : '留空时使用 config.py 中的文本模型'"
                         />
                       </el-form-item>
                     </div>
@@ -745,6 +740,51 @@
         </section>
       </main>
     </div>
+
+    <el-dialog v-model="visibilityDialogVisible" title="可见范围" width="520px">
+      <el-form label-width="88px">
+        <el-form-item label="当前资源">
+          <span class="dialog-resource-name">{{ visibilityTarget?.name || visibilityTarget?.brand.name || "-" }}</span>
+        </el-form-item>
+        <el-form-item label="可见范围">
+          <el-radio-group v-model="visibilityForm.mode">
+            <el-radio value="all">全部账号可见</el-radio>
+            <el-radio value="custom">指定账号可见</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="visibilityForm.mode === 'custom'" label="选择账号">
+          <el-select
+            v-model="visibilityForm.userIds"
+            multiple
+            filterable
+            clearable
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="请选择可见账号"
+            :loading="userOptionsLoading"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="user in userOptions"
+              :key="user.id"
+              :label="user.displayName ? `${user.displayName}（${user.username}）` : user.username"
+              :value="user.id"
+            />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="visibilityDialogVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="visibilitySaving"
+          :disabled="visibilityForm.mode === 'custom' && visibilityForm.userIds.length === 0"
+          @click="saveRobotVisibility"
+        >
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -774,12 +814,12 @@ import {
   type RobotConfigCollection,
 } from "@/api/consultPage";
 import { getSensitiveWordSets, type SensitiveWordSetItem } from "@/api/sensitiveWords";
+import { getUserOptions, type AdminUser } from "@/api/admin";
 
 const saving = ref(false);
 const loading = ref(false);
 const uploadingTarget = ref("");
 const deletingRobotId = ref("");
-const settingDefaultRobotId = ref("");
 const logoInputRef = ref<HTMLInputElement | null>(null);
 const welcomeImageInputRef = ref<HTMLInputElement | null>(null);
 const activeRobotId = ref(defaultConsultPageConfig.id);
@@ -788,9 +828,18 @@ const activePromptTab = ref<keyof typeof defaultPromptConfig>("intentRecognition
 const currentView = ref<"list" | "config">("list");
 const searchKeyword = ref("");
 const sensitiveWordsLoading = ref(false);
+const userOptionsLoading = ref(false);
+const visibilityDialogVisible = ref(false);
+const visibilitySaving = ref(false);
 const DEFAULT_ROBOT_LOGO_URL = "/robot-default.png";
 const MAX_HOT_QUESTIONS = 48;
 const sensitiveWordSets = ref<SensitiveWordSetItem[]>([]);
+const userOptions = ref<AdminUser[]>([]);
+const visibilityTarget = ref<ConsultPageConfig | null>(null);
+const visibilityForm = ref<{ mode: ConsultPageConfig["visibilityMode"]; userIds: number[] }>({
+  mode: "all",
+  userIds: [],
+});
 const form = reactive<RobotConfigCollection>(cloneConfig(defaultRobotConfigCollection));
 const knowledgeStore = useKnowledgeStore();
 const chatStore = useChatStore();
@@ -866,6 +915,10 @@ function normalizeRobot(robot: Partial<ConsultPageConfig>): ConsultPageConfig {
     brand: { ...base.brand, ...(robot.brand || {}) },
     welcome: { ...base.welcome, ...(robot.welcome || {}) },
     hotQuestionsEnabled: robot.hotQuestionsEnabled !== false,
+    visibilityMode: robot.visibilityMode === "custom" ? "custom" : "all",
+    visibleUserIds: robot.visibilityMode === "custom" && Array.isArray(robot.visibleUserIds)
+      ? normalizeUserIds(robot.visibleUserIds)
+      : [],
     hotQuestionsAutoRecommend: robot.hotQuestionsAutoRecommend === true,
     questionsEnabled: robot.questionsEnabled !== false,
     toolsEnabled: robot.toolsEnabled !== false,
@@ -913,6 +966,30 @@ function normalizeTool(tool: ConsultPageConfig["tools"][number]): ConsultToolCon
     prompt: tool.prompt || tool.title || "",
     linkUrl: tool.linkUrl || "",
   };
+}
+
+function normalizeUserIds(ids: unknown[]): number[] {
+  const result: number[] = [];
+  ids.forEach((item) => {
+    const parsed = Number(item);
+    if (Number.isInteger(parsed) && parsed > 0 && !result.includes(parsed)) {
+      result.push(parsed);
+    }
+  });
+  return result;
+}
+
+async function ensureUserOptions() {
+  if (userOptions.value.length || userOptionsLoading.value) return;
+  userOptionsLoading.value = true;
+  try {
+    userOptions.value = await getUserOptions();
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "账号列表加载失败";
+    ElMessage.error(message);
+  } finally {
+    userOptionsLoading.value = false;
+  }
 }
 
 function getToolIconPath(iconName?: string) {
@@ -998,6 +1075,42 @@ function openRobot(robotId: string) {
   currentView.value = "config";
 }
 
+function openRobotVisibilityDialog(robot: ConsultPageConfig) {
+  visibilityTarget.value = robot;
+  visibilityForm.value = {
+    mode: robot.visibilityMode === "custom" ? "custom" : "all",
+    userIds: [...(robot.visibleUserIds || [])],
+  };
+  visibilityDialogVisible.value = true;
+  ensureUserOptions();
+}
+
+async function saveRobotVisibility() {
+  const target = visibilityTarget.value;
+  if (!target) return;
+  if (visibilityForm.value.mode === "custom" && visibilityForm.value.userIds.length === 0) {
+    ElMessage.warning("请选择可见账号");
+    return;
+  }
+
+  visibilitySaving.value = true;
+  try {
+    target.visibilityMode = visibilityForm.value.mode;
+    target.visibleUserIds = visibilityForm.value.mode === "custom"
+      ? normalizeUserIds(visibilityForm.value.userIds)
+      : [];
+    const saved = await updateRobotConfigCollection(buildPayload());
+    assignConfig(saved, activeRobotId.value);
+    visibilityDialogVisible.value = false;
+    ElMessage.success("可见范围已更新");
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "可见范围保存失败";
+    ElMessage.error(message);
+  } finally {
+    visibilitySaving.value = false;
+  }
+}
+
 function backToList() {
   currentView.value = "list";
 }
@@ -1037,25 +1150,6 @@ function formatConvTime(dateStr: string) {
     month: "short",
     day: "numeric",
   });
-}
-
-async function setDefaultRobot(robot: ConsultPageConfig) {
-  if (robot.id === form.defaultRobotId) return;
-  settingDefaultRobotId.value = robot.id;
-  try {
-    const nextRobots = form.robots.map((item) => ({
-      ...item,
-      enabled: item.id === robot.id ? true : item.enabled,
-    }));
-    const saved = await updateRobotConfigCollection(buildPayloadFromRobots(nextRobots, robot.id));
-    assignConfig(saved, activeRobotId.value);
-    ElMessage.success("默认机器人已更新");
-  } catch (e) {
-    const message = e instanceof Error ? e.message : "默认机器人设置失败";
-    ElMessage.error(message);
-  } finally {
-    settingDefaultRobotId.value = "";
-  }
 }
 
 function addQuestion() {
@@ -1250,6 +1344,12 @@ function consultUrl(robotId: string) {
   margin: 8px 0 0;
   color: #6b7280;
   font-size: 14px;
+}
+
+.dialog-resource-name {
+  color: #1f2937;
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .robot-toolbar h2 {
@@ -1473,20 +1573,29 @@ function consultUrl(robotId: string) {
 }
 
 .robot-card-footer {
+  align-items: flex-start;
   margin-top: auto;
   justify-content: space-between;
   padding-top: 10px;
+  gap: 10px 14px;
+  flex-wrap: wrap;
 }
 
 .robot-card-actions {
   display: flex;
   align-items: center;
-  flex: 0 0 auto;
-  gap: 2px;
+  justify-content: flex-end;
+  flex: 1 1 160px;
+  gap: 4px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 
 .robot-tags {
+  flex: 1 1 190px;
   gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 
 .robot-tags :deep(.el-tag) {
@@ -1499,7 +1608,8 @@ function consultUrl(robotId: string) {
 .robot-card-actions :deep(.el-button) {
   height: 24px;
   min-height: 24px;
-  padding: 0 6px;
+  margin-left: 0;
+  padding: 0 5px;
   font-size: 13px;
 }
 

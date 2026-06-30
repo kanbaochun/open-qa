@@ -61,6 +61,18 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     return kb;
   }
 
+  async function updateKnowledgeBaseVisibility(
+    id: number,
+    visibilityMode: KnowledgeBaseItem["visibility_mode"],
+    visibleUserIds: number[] = []
+  ) {
+    const kb = await knowledgeApi.updateKnowledgeBaseVisibility(id, visibilityMode, visibleUserIds);
+    knowledgeBases.value = knowledgeBases.value.map((item) =>
+      item.id === id ? kb : item
+    );
+    return kb;
+  }
+
   async function refreshKnowledgeBaseCount(id: number) {
     try {
       const kb = await knowledgeApi.getKnowledgeBase(id);
@@ -481,6 +493,7 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     createKnowledgeBase,
     deleteKnowledgeBase,
     renameKnowledgeBase,
+    updateKnowledgeBaseVisibility,
     documents,
     documentTotal,
     documentPage,

@@ -77,6 +77,7 @@
         :can-manage="authStore.isAdmin"
         @click="router.push(`/knowledge/${kb.id}`)"
         @rename="openRenameDialog(kb)"
+        @visibility="openVisibilityDialog(kb)"
         @delete="handleDelete(kb)"
       />
     </div>
@@ -146,6 +147,51 @@
         </el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="showVisibilityDialog" title="可见范围" width="520px">
+      <el-form label-width="88px">
+        <el-form-item label="当前资源">
+          <span class="dialog-resource-name">{{ visibilityTarget?.name || "-" }}</span>
+        </el-form-item>
+        <el-form-item label="可见范围">
+          <el-radio-group v-model="visibilityForm.mode">
+            <el-radio value="all">全部账号可见</el-radio>
+            <el-radio value="custom">指定账号可见</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="visibilityForm.mode === 'custom'" label="选择账号">
+          <el-select
+            v-model="visibilityForm.userIds"
+            multiple
+            filterable
+            clearable
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="请选择可见账号"
+            :loading="userOptionsLoading"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="user in userOptions"
+              :key="user.id"
+              :label="user.displayName ? `${user.displayName}（${user.username}）` : user.username"
+              :value="user.id"
+            />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="showVisibilityDialog = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="visibilitySaving"
+          :disabled="visibilityForm.mode === 'custom' && visibilityForm.userIds.length === 0"
+          @click="handleVisibilitySave"
+        >
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -164,6 +210,7 @@ import { useKnowledgeStore } from "@/stores/knowledge";
 import { useAuthStore } from "@/stores/auth";
 import KnowledgeCard from "@/components/KnowledgeCard.vue";
 import type { KnowledgeBaseItem } from "@/api/knowledge";
+import { getUserOptions, type AdminUser } from "@/api/admin";
 
 const router = useRouter();
 const store = useKnowledgeStore();
@@ -176,6 +223,15 @@ const renaming = ref(false);
 const createForm = ref({ name: "", description: "" });
 const renameForm = ref({ id: 0, name: "", description: "" });
 const searchKeyword = ref("");
+const showVisibilityDialog = ref(false);
+const visibilitySaving = ref(false);
+const userOptionsLoading = ref(false);
+const userOptions = ref<AdminUser[]>([]);
+const visibilityTarget = ref<KnowledgeBaseItem | null>(null);
+const visibilityForm = ref<{ mode: KnowledgeBaseItem["visibility_mode"]; userIds: number[] }>({
+  mode: "all",
+  userIds: [],
+});
 
 const filteredKnowledgeBases = computed(() => {
   const kw = searchKeyword.value.trim().toLowerCase();
@@ -215,6 +271,53 @@ function openRenameDialog(kb: KnowledgeBaseItem) {
   if (!authStore.isAdmin) return;
   renameForm.value = { id: kb.id, name: kb.name, description: kb.description || "" };
   showRenameDialog.value = true;
+}
+
+async function ensureUserOptions() {
+  if (userOptions.value.length || userOptionsLoading.value) return;
+  userOptionsLoading.value = true;
+  try {
+    userOptions.value = await getUserOptions();
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "账号列表加载失败";
+    ElMessage.error(message);
+  } finally {
+    userOptionsLoading.value = false;
+  }
+}
+
+function openVisibilityDialog(kb: KnowledgeBaseItem) {
+  if (!authStore.isAdmin) return;
+  visibilityTarget.value = kb;
+  visibilityForm.value = {
+    mode: kb.visibility_mode || "all",
+    userIds: [...(kb.visible_user_ids || [])],
+  };
+  showVisibilityDialog.value = true;
+  ensureUserOptions();
+}
+
+async function handleVisibilitySave() {
+  if (!authStore.isAdmin || !visibilityTarget.value) return;
+  if (visibilityForm.value.mode === "custom" && visibilityForm.value.userIds.length === 0) {
+    ElMessage.warning("请选择可见账号");
+    return;
+  }
+  visibilitySaving.value = true;
+  try {
+    await store.updateKnowledgeBaseVisibility(
+      visibilityTarget.value.id,
+      visibilityForm.value.mode,
+      visibilityForm.value.mode === "custom" ? visibilityForm.value.userIds : []
+    );
+    ElMessage.success("可见范围已更新");
+    showVisibilityDialog.value = false;
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "可见范围保存失败";
+    ElMessage.error(message);
+  } finally {
+    visibilitySaving.value = false;
+  }
 }
 
 async function handleRename() {
@@ -263,6 +366,12 @@ async function handleDelete(kb: KnowledgeBaseItem) {
   box-sizing: border-box;
   overflow-y: auto;
   background: #f7f8fa;
+}
+
+.dialog-resource-name {
+  color: #1f2937;
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .page-header {

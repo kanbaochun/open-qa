@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from app.core.security import require_permission
+from app.core.security import require_any_permission, require_permission
 from app.services.sensitive_word_service import (
     delete_sensitive_word_set,
     list_sensitive_word_sets,
@@ -21,7 +21,9 @@ class SensitiveWordSetPayload(BaseModel):
 
 
 @router.get("")
-async def get_sensitive_word_sets(user: dict = Depends(require_permission("sensitive-word:list"))):
+async def get_sensitive_word_sets(
+    user: dict = Depends(require_any_permission(["sensitive-word:list", "robot:config"]))
+):
     return await list_sensitive_word_sets()
 
 

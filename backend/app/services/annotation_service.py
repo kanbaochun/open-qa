@@ -543,7 +543,7 @@ async def _call_auto_annotation_model(setting: AutoAnnotationSetting, prompt: st
         {"role": "system", "content": "你是严谨的自动化标注智能体，只输出合法 JSON。"},
         {"role": "user", "content": prompt},
     ]
-    model = (setting.model_name or settings.LLM_MODEL).strip()
+    model = (setting.model_name or settings.LLM_TEXT_MODEL or settings.LLM_MODEL).strip()
     if setting.model_mode == "anthropic":
         base_url = (setting.api_base_url or "https://api.anthropic.com").strip().rstrip("/")
         url = base_url if base_url.endswith("/v1/messages") else f"{base_url}/v1/messages"
@@ -551,7 +551,7 @@ async def _call_auto_annotation_model(setting: AutoAnnotationSetting, prompt: st
             response = await client.post(
                 url,
                 headers={
-                    "x-api-key": (setting.api_key or settings.LLM_API_KEY).strip(),
+                    "x-api-key": (setting.api_key or settings.LLM_TEXT_API_KEY or settings.LLM_API_KEY).strip(),
                     "anthropic-version": "2023-06-01",
                     "content-type": "application/json",
                 },
@@ -570,8 +570,8 @@ async def _call_auto_annotation_model(setting: AutoAnnotationSetting, prompt: st
             return str(content or "")
     if setting.model_mode == "openai_compatible":
         client = AsyncOpenAI(
-            api_key=(setting.api_key or settings.LLM_API_KEY).strip(),
-            base_url=(setting.api_base_url or settings.LLM_BASE_URL).strip(),
+            api_key=(setting.api_key or settings.LLM_TEXT_API_KEY or settings.LLM_API_KEY).strip(),
+            base_url=(setting.api_base_url or settings.LLM_TEXT_BASE_URL or settings.LLM_BASE_URL).strip(),
         )
         response = await client.chat.completions.create(model=model, messages=messages, stream=False)
     else:

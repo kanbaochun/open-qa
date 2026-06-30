@@ -3,7 +3,7 @@
     <header class="page-header">
       <div>
         <h1>菜单权限</h1>
-        <p>按左侧栏入口配置角色可见模块和数据范围。</p>
+        <p>按左侧栏入口配置角色可见模块。</p>
       </div>
       <el-button v-if="canConfigurePermission" type="primary" :icon="Plus" @click="openCreateRole">
         新增角色
@@ -100,45 +100,6 @@
               :disabled="activeRole.isBuiltin"
             />
           </section>
-
-          <section class="permission-section">
-            <div class="section-head">
-              <div>
-                <h3>数据权限</h3>
-                <p>第一期支持全部、本人和自定义范围。</p>
-              </div>
-              <el-button
-                v-if="canConfigurePermission"
-                type="primary"
-                :loading="savingScope"
-                :disabled="activeRole.isBuiltin"
-                @click="saveDataScope"
-              >
-                保存范围
-              </el-button>
-            </div>
-            <el-radio-group v-model="scopeForm.scopeType" :disabled="activeRole.isBuiltin">
-              <el-radio-button label="ALL">全部数据</el-radio-button>
-              <el-radio-button label="SELF">仅本人数据</el-radio-button>
-              <el-radio-button label="CUSTOM">指定范围</el-radio-button>
-            </el-radio-group>
-            <el-form label-position="top" class="scope-form">
-              <el-form-item label="指定机器人 ID">
-                <el-input
-                  v-model="scopeForm.robotIds"
-                  :disabled="activeRole.isBuiltin || scopeForm.scopeType !== 'CUSTOM'"
-                  placeholder="例如：1001,1002,1003"
-                />
-              </el-form-item>
-              <el-form-item label="指定项目 ID">
-                <el-input
-                  v-model="scopeForm.projectIds"
-                  :disabled="activeRole.isBuiltin || scopeForm.scopeType !== 'CUSTOM'"
-                  placeholder="例如：2001,2002"
-                />
-              </el-form-item>
-            </el-form>
-          </section>
         </div>
       </section>
 
@@ -194,7 +155,6 @@ const roleDrawerVisible = ref(false);
 const editingRole = ref<AdminRole | null>(null);
 const savingRole = ref(false);
 const savingMenus = ref(false);
-const savingScope = ref(false);
 const menuTreeRef = ref();
 
 const treeProps = {
@@ -207,12 +167,6 @@ const roleForm = reactive({
   roleName: "",
   description: "",
   status: true,
-});
-
-const scopeForm = reactive({
-  scopeType: "SELF" as "ALL" | "SELF" | "CUSTOM",
-  robotIds: "",
-  projectIds: "",
 });
 
 const filteredRoles = computed(() => {
@@ -251,16 +205,8 @@ async function loadData() {
 
 async function selectRole(role: AdminRole) {
   activeRole.value = role;
-  syncScope(role);
   await nextTick();
   menuTreeRef.value?.setCheckedKeys(role.menuIds || []);
-}
-
-function syncScope(role: AdminRole) {
-  scopeForm.scopeType = role.dataScope?.scopeType || "SELF";
-  const config = role.dataScope?.scopeConfig || {};
-  scopeForm.robotIds = Array.isArray(config.robotIds) ? config.robotIds.join(",") : "";
-  scopeForm.projectIds = Array.isArray(config.projectIds) ? config.projectIds.join(",") : "";
 }
 
 function openCreateRole() {
@@ -337,34 +283,6 @@ async function saveMenus() {
   } finally {
     savingMenus.value = false;
   }
-}
-
-async function saveDataScope() {
-  if (!activeRole.value) return;
-  savingScope.value = true;
-  try {
-    const saved = await adminApi.updateRoleDataScope(activeRole.value.id, {
-      scopeType: scopeForm.scopeType,
-      scopeConfig:
-        scopeForm.scopeType === "CUSTOM"
-          ? { robotIds: parseIds(scopeForm.robotIds), projectIds: parseIds(scopeForm.projectIds) }
-          : {},
-    });
-    upsertRole(saved);
-    await selectRole(saved);
-    ElMessage.success("数据权限已保存");
-  } finally {
-    savingScope.value = false;
-  }
-}
-
-function parseIds(value: string) {
-  return value
-    .split(/[,，\s]+/)
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .map((item) => Number(item))
-    .filter((item) => Number.isFinite(item));
 }
 
 function upsertRole(role: AdminRole) {
@@ -508,7 +426,7 @@ function upsertRole(role: AdminRole) {
 
 .detail-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(360px, 0.9fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   margin-top: 16px;
 }
@@ -521,10 +439,6 @@ function upsertRole(role: AdminRole) {
   margin-top: 12px;
   max-height: calc(100vh - 310px);
   overflow-y: auto;
-}
-
-.scope-form {
-  margin-top: 18px;
 }
 
 @media (max-width: 1100px) {

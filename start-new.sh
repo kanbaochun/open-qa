@@ -39,6 +39,12 @@ docker run --rm \
 # 后端容器
 docker run -itd --network openqa-net --name openqa-backend -v /tmp:/tmp -p 8080:8080 docker-image.cai-inc.com/base/tools/open-qa:backend-20260626165244394 bash
 
+docker run -itd --network openqa-net --name openqa-backend -v /tmp:/tmp -p 8080:8080 openqa-backend:arm64-v1.0 bash
+
+docker run -itd --network openqa-net --name openqa-frontend -v /tmp:/tmp -p 5173:5173 openqa-frontend:arm64-v1.0 bash
+
+
+
 # 联通网络
 # docker network connect openqa-net openqa-backend
 # docker network connect openqa-net openqa-frontend
@@ -115,13 +121,6 @@ docker tag 镜像名:tag 镜像名:tag-arm64
 docker save 镜像名:tag-arm64 -o image-arm64.tar
 
 
-docker run -d \
-  --name openqa-backend \
-  --network openqa-net \
-  --restart unless-stopped \
-  -p 8080:8080 \
-  openqa-backend:arm64-v1.0  \
-  sh -lc 'cd /tmp/code/open-qa/backend && uv run --no-project --python /usr/local/bin/python3 uvicorn app.main:app --host 0.0.0.0 --port 8080'
 
 
 

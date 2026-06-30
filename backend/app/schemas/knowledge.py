@@ -32,9 +32,16 @@ class KnowledgeBaseResponse(BaseModel):
     collection_name: str
     chunk_strategy: str
     chunk_config: dict
+    visibility_mode: str = "all"
+    visible_user_ids: list[int] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
     document_count: int = 0
+
+
+class ResourceVisibilityUpdate(BaseModel):
+    visibility_mode: str = Field(default="all", pattern="^(all|custom)$")
+    visible_user_ids: list[int] = Field(default_factory=list)
 
 
 # ── 文档 ────────────────────────────────────────────────

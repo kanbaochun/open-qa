@@ -245,7 +245,7 @@ async def extract_event_from_chunk(content: str) -> ExtractedEvent:
     sample = content[:MAX_CHUNK_CHARS_FOR_EXTRACTION]
     try:
         response = await create_chat_completion_with_retry(
-            model=settings.LLM_MODEL,
+            model=settings.LLM_TEXT_MODEL or settings.LLM_MODEL,
             messages=[
                 {"role": "system", "content": GRAPH_EXTRACT_PROMPT},
                 {"role": "user", "content": sample},

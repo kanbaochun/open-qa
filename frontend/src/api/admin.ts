@@ -61,6 +61,10 @@ export function getUsers() {
   return client.get<AdminUser[]>("/admin/users").then((res) => res.data);
 }
 
+export function getUserOptions() {
+  return client.get<AdminUser[]>("/admin/users/options").then((res) => res.data);
+}
+
 export function createUser(payload: UserPayload & { username: string }) {
   return client.post<UserCreateResponse>("/admin/users", payload).then((res) => res.data);
 }

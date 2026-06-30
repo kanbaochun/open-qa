@@ -11,6 +11,12 @@ class Settings(BaseSettings):
     LLM_API_KEY: str = "sk-6c597b5ce8d6467d93f602629a0df845"
     LLM_BASE_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     LLM_MODEL: str = "qwen3.6-flash"
+    LLM_TEXT_API_KEY: str = ""
+    LLM_TEXT_BASE_URL: str = ""
+    LLM_TEXT_MODEL: str = ""
+    LLM_MULTIMODAL_API_KEY: str = ""
+    LLM_MULTIMODAL_BASE_URL: str = ""
+    LLM_MULTIMODAL_MODEL: str = ""
     LLM_MAX_RETRIES: int = 3
     LLM_TIMEOUT_SECONDS: float = 30.0
     LLM_REWRITE_TIMEOUT_SECONDS: float = 30.0
@@ -66,6 +72,7 @@ class Settings(BaseSettings):
     DOCUMENT_PARSE_ENGINE: str = "markitdown"
     DOCUMENT_PARSE_MARKITDOWN_ENABLE_PLUGINS: bool = True
     DOCUMENT_PARSE_MARKITDOWN_ENABLE_THINKING: bool = False
+    DOCUMENT_PARSE_EXTRACT_PDF_IMAGES: bool = False
 
     # LLM 文档切分配置
     LLM_CHUNK_MAX_CHAR: int = 20000

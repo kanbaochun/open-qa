@@ -48,6 +48,7 @@ from app.schemas.knowledge import (
     KnowledgeBaseCreate,
     KnowledgeBaseResponse,
     KnowledgeBaseUpdate,
+    ResourceVisibilityUpdate,
 )
 from app.services.doc_service import (
     ACTIVE_PARSE_STATUSES,
@@ -91,6 +92,42 @@ router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
 
 UPLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+
+def _normalize_visible_user_ids(user_ids: list[int]) -> list[int]:
+    normalized: list[int] = []
+    for item in user_ids:
+        try:
+            parsed = int(item)
+        except (TypeError, ValueError):
+            continue
+        if parsed > 0 and parsed not in normalized:
+            normalized.append(parsed)
+    return normalized
+
+
+def _is_visible_to_user(kb: KnowledgeBase, user: dict) -> bool:
+    if user.get("is_super_admin"):
+        return True
+    if (kb.visibility_mode or "all") != "custom":
+        return True
+    return int(user.get("id") or 0) in _normalize_visible_user_ids(kb.visible_user_ids or [])
+
+
+def _knowledge_base_response(kb: KnowledgeBase, document_count: int = 0) -> KnowledgeBaseResponse:
+    return KnowledgeBaseResponse(
+        id=kb.id,
+        name=kb.name,
+        description=kb.description,
+        collection_name=kb.collection_name,
+        chunk_strategy=kb.chunk_strategy,
+        chunk_config=kb.chunk_config or {},
+        visibility_mode=kb.visibility_mode or "all",
+        visible_user_ids=_normalize_visible_user_ids(kb.visible_user_ids or []),
+        created_at=kb.created_at,
+        updated_at=kb.updated_at,
+        document_count=document_count,
+    )
 
 
 class GraphSearchPayload(BaseModel):
@@ -668,22 +705,14 @@ async def create_knowledge_base(
             collection_name=f"kb_{uuid.uuid4().hex[:12]}",
             chunk_strategy=DEFAULT_DOCUMENT_CHUNK_STRATEGY,
             chunk_config=DEFAULT_DOCUMENT_CHUNK_CONFIG.copy(),
+            visibility_mode="all",
+            visible_user_ids=[],
         )
         session.add(kb)
         await session.commit()
         await session.refresh(kb)
 
-        return KnowledgeBaseResponse(
-            id=kb.id,
-            name=kb.name,
-            description=kb.description,
-            collection_name=kb.collection_name,
-            chunk_strategy=kb.chunk_strategy,
-            chunk_config=kb.chunk_config,
-            created_at=kb.created_at,
-            updated_at=kb.updated_at,
-            document_count=0,
-        )
+        return _knowledge_base_response(kb, 0)
 
 
 @router.get("/bases", response_model=list[KnowledgeBaseResponse])
@@ -707,18 +736,9 @@ async def list_knowledge_bases(user: dict = Depends(get_current_user)):
         )
         rows = result.all()
         return [
-            KnowledgeBaseResponse(
-                id=kb.id,
-                name=kb.name,
-                description=kb.description,
-                collection_name=kb.collection_name,
-                chunk_strategy=kb.chunk_strategy,
-                chunk_config=kb.chunk_config or {},
-                created_at=kb.created_at,
-                updated_at=kb.updated_at,
-                document_count=doc_count,
-            )
+            _knowledge_base_response(kb, doc_count)
             for kb, doc_count in rows
+            if _is_visible_to_user(kb, user)
         ]
 
 
@@ -726,7 +746,7 @@ async def list_knowledge_bases(user: dict = Depends(get_current_user)):
 async def get_knowledge_base(kb_id: int, user: dict = Depends(get_current_user)):
     async with async_session() as session:
         kb = await session.get(KnowledgeBase, kb_id)
-        if not kb:
+        if not kb or not _is_visible_to_user(kb, user):
             raise HTTPException(status_code=404, detail="知识库不存在")
 
         doc_count_result = await session.execute(
@@ -734,17 +754,7 @@ async def get_knowledge_base(kb_id: int, user: dict = Depends(get_current_user))
         )
         doc_count = doc_count_result.scalar() or 0
 
-        return KnowledgeBaseResponse(
-            id=kb.id,
-            name=kb.name,
-            description=kb.description,
-            collection_name=kb.collection_name,
-            chunk_strategy=kb.chunk_strategy,
-            chunk_config=kb.chunk_config or {},
-            created_at=kb.created_at,
-            updated_at=kb.updated_at,
-            document_count=doc_count,
-        )
+        return _knowledge_base_response(kb, doc_count)
 
 
 @router.put("/bases/{kb_id}", response_model=KnowledgeBaseResponse)
@@ -783,17 +793,35 @@ async def update_knowledge_base(
         )
         doc_count = doc_count_result.scalar() or 0
 
-        return KnowledgeBaseResponse(
-            id=kb.id,
-            name=kb.name,
-            description=kb.description,
-            collection_name=kb.collection_name,
-            chunk_strategy=kb.chunk_strategy,
-            chunk_config=kb.chunk_config or {},
-            created_at=kb.created_at,
-            updated_at=kb.updated_at,
-            document_count=doc_count,
+        return _knowledge_base_response(kb, doc_count)
+
+
+@router.put("/bases/{kb_id}/visibility", response_model=KnowledgeBaseResponse)
+async def update_knowledge_base_visibility(
+    kb_id: int,
+    body: ResourceVisibilityUpdate,
+    user: dict = Depends(require_permission("knowledge:list")),
+):
+    visible_user_ids = _normalize_visible_user_ids(body.visible_user_ids)
+    if body.visibility_mode == "custom" and not visible_user_ids:
+        raise HTTPException(status_code=400, detail="请选择可见账号")
+
+    async with async_session() as session:
+        kb = await session.get(KnowledgeBase, kb_id)
+        if not kb:
+            raise HTTPException(status_code=404, detail="知识库不存在")
+
+        kb.visibility_mode = body.visibility_mode
+        kb.visible_user_ids = visible_user_ids if body.visibility_mode == "custom" else []
+        kb.updated_at = func.now()
+        await session.commit()
+        await session.refresh(kb)
+
+        doc_count_result = await session.execute(
+            select(func.count(Document.id)).where(Document.knowledge_base_id == kb_id)
         )
+        doc_count = doc_count_result.scalar() or 0
+        return _knowledge_base_response(kb, doc_count)
 
 
 @router.delete("/bases/{kb_id}")

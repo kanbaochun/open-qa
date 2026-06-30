@@ -60,6 +60,16 @@ def require_permission(permission_code: str) -> Callable:
     return _dependency
 
 
+def require_any_permission(permission_codes: list[str]) -> Callable:
+    async def _dependency(current: dict = Depends(get_current_user)) -> dict:
+        permissions = set(current.get("permissions") or [])
+        if current.get("is_super_admin") or "*" in permissions or permissions.intersection(permission_codes):
+            return current
+        raise HTTPException(status_code=403, detail="没有操作权限")
+
+    return _dependency
+
+
 async def require_super_admin(current: dict = Depends(get_current_user)) -> dict:
     if current.get("is_super_admin"):
         return current
@@ -121,6 +131,21 @@ async def _serialize_role(session, role: SysRole) -> RoleSummary:
 async def list_users(_current: dict = Depends(require_permission("account:list"))):
     async with async_session() as session:
         rows = await session.execute(select(SysUser).order_by(SysUser.id))
+        return [await _serialize_user(session, user) for user in rows.scalars().all()]
+
+
+@router.get("/users/options", response_model=list[UserSummary])
+async def list_user_options(
+    _current: dict = Depends(
+        require_any_permission(["robot:config:update", "knowledge:list", "account:list"])
+    ),
+):
+    async with async_session() as session:
+        rows = await session.execute(
+            select(SysUser)
+            .where(SysUser.status.is_(True))
+            .order_by(SysUser.id)
+        )
         return [await _serialize_user(session, user) for user in rows.scalars().all()]
 
 

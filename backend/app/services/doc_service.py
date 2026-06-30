@@ -1056,6 +1056,9 @@ def _is_probably_invalid_extracted_pdf_image(image_data: bytes) -> bool:
 
 
 def _upload_pdf_images(content: bytes, filename: str) -> dict[int, list[dict[str, str]]]:
+    if not settings.DOCUMENT_PARSE_EXTRACT_PDF_IMAGES:
+        return {}
+
     PdfReader = _import_pdf_reader()
     reader = PdfReader(BytesIO(content))
     image_folder = make_image_folder(filename)
@@ -1066,7 +1069,7 @@ def _upload_pdf_images(content: bytes, filename: str) -> dict[int, list[dict[str
         try:
             images = getattr(page, "images", []) or []
         except Exception:
-            logger.warning("Failed to extract PDF images via PdfReader on page %s; fallback to pdfplumber", page_index)
+            logger.debug("Failed to extract PDF images via PdfReader on page %s", page_index, exc_info=True)
             page_images[page_index] = []
             continue
         for image_index, image in enumerate(images, start=1):
@@ -1097,38 +1100,6 @@ def _upload_pdf_images(content: bytes, filename: str) -> dict[int, list[dict[str
                 _pdf_image_markdown_item(url)
             )
         page_images[page_index] = image_items
-
-    try:
-        import pdfplumber
-        from PIL import Image
-
-        with pdfplumber.open(BytesIO(content)) as pdf:
-            for page_index, page in enumerate(pdf.pages, start=1):
-                if page_images.get(page_index):
-                    continue
-                image_items = []
-                for image_index, image in enumerate(page.images or [], start=1):
-                    if _is_pdf_header_footer_item(page, image):
-                        continue
-                    image_bytes = _pdfplumber_image_crop_to_png_bytes(page, image) or _pdfplumber_image_to_png_bytes(image, Image)
-                    if not image_bytes:
-                        continue
-                    output_name = f"p{page_index}-{image_index}.png"
-                    url = upload_image_bytes(
-                        image_bytes,
-                        ".png",
-                        "image/png",
-                        folder=image_folder,
-                        filename=output_name,
-                        compact_name=True,
-                    )
-                    image_items.append(
-                        _pdf_image_markdown_item(url)
-                    )
-                if image_items:
-                    page_images[page_index] = image_items
-    except Exception:
-        logger.exception("Failed to extract PDF images via pdfplumber")
 
     return page_images
 
@@ -1955,8 +1926,8 @@ def _build_markitdown_llm_client():
     from openai import OpenAI
 
     client = OpenAI(
-        api_key=settings.LLM_API_KEY,
-        base_url=settings.LLM_BASE_URL,
+        api_key=settings.LLM_TEXT_API_KEY or settings.LLM_API_KEY,
+        base_url=settings.LLM_TEXT_BASE_URL or settings.LLM_BASE_URL,
         timeout=settings.DOCUMENT_PARSE_TIMEOUT_SECONDS,
         max_retries=settings.LLM_MAX_RETRIES,
     )
@@ -1984,7 +1955,7 @@ def _parse_document_with_markitdown_sync(content: bytes, filename: str) -> str:
         converter = MarkItDown(
             enable_plugins=settings.DOCUMENT_PARSE_MARKITDOWN_ENABLE_PLUGINS,
             llm_client=_build_markitdown_llm_client(),
-            llm_model=settings.LLM_MODEL,
+            llm_model=settings.LLM_TEXT_MODEL or settings.LLM_MODEL,
             llm_prompt=MARKITDOWN_IMAGE_DESCRIPTION_PROMPT if is_direct_image else None,
         )
         result = converter.convert(str(source_path))
@@ -2493,7 +2464,7 @@ def _chunk_markdown_items_by_structure(text: str, config: dict) -> list[ChunkIte
 
 async def query_llm_for_markdown_split(messages: list[dict[str, str]]) -> str:
     response = await create_chat_completion_with_retry(
-        model=settings.LLM_MODEL,
+        model=settings.LLM_TEXT_MODEL or settings.LLM_MODEL,
         messages=messages,
         temperature=settings.LLM_CHUNK_TEMPERATURE,
         stream=False,
@@ -2629,7 +2600,7 @@ CHUNK_SUMMARY_PROMPT = """你是一个知识库切片摘要助手。请根据用
 
 async def query_llm_for_chunk_summary(content: str) -> str:
     response = await create_chat_completion_with_retry(
-        model=settings.LLM_MODEL,
+        model=settings.LLM_TEXT_MODEL or settings.LLM_MODEL,
         messages=[
             {"role": "system", "content": CHUNK_SUMMARY_PROMPT},
             {"role": "user", "content": content[:4000]},

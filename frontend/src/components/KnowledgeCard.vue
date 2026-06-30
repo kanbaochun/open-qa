@@ -17,6 +17,14 @@
           @click.stop="$emit('rename')"
         />
         <el-button
+          class="kb-card-action"
+          :icon="User"
+          text
+          size="small"
+          aria-label="设置可见范围"
+          @click.stop="$emit('visibility')"
+        />
+        <el-button
           class="kb-card-action kb-card-delete"
           type="danger"
           :icon="Delete"
@@ -33,6 +41,9 @@
         <el-icon :size="14"><Document /></el-icon>
         {{ kb.document_count }} 个文档
       </span>
+      <el-tag size="small" :type="kb.visibility_mode === 'custom' ? 'warning' : 'info'" effect="plain">
+        {{ kb.visibility_mode === "custom" ? "指定账号" : "全部账号" }}
+      </el-tag>
     </div>
     <div class="kb-card-footer">
       <span class="kb-card-stat">
@@ -50,6 +61,7 @@ import {
   Clock,
   Delete,
   Edit,
+  User,
 } from "@element-plus/icons-vue";
 import type { KnowledgeBaseItem } from "@/api/knowledge";
 
@@ -59,6 +71,7 @@ withDefaults(defineProps<{ kb: KnowledgeBaseItem; canManage?: boolean }>(), {
 defineEmits<{
   click: [];
   rename: [];
+  visibility: [];
   delete: [];
 }>();
 

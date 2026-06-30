@@ -64,6 +64,8 @@ export interface ConsultPageConfig {
   id: string;
   name: string;
   enabled: boolean;
+  visibilityMode: "all" | "custom";
+  visibleUserIds: number[];
   knowledgeBaseIds: number[];
   hotQuestionsEnabled: boolean;
   hotQuestionsAutoRecommend: boolean;
@@ -253,8 +255,8 @@ export const defaultToolIconName = defaultToolIconOptions[0].value;
 
 export const defaultModelConfig: ConsultModelConfig = {
   protocol: "openai",
-  baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-  model: "deepseek-v4-pro",
+  baseUrl: "",
+  model: "",
   apiKey: "",
   modelType: "text",
 };
@@ -263,6 +265,8 @@ export const defaultConsultPageConfig: ConsultPageConfig = {
   id: "default",
   name: "智答精灵",
   enabled: true,
+  visibilityMode: "all",
+  visibleUserIds: [],
   knowledgeBaseIds: [],
   hotQuestionsEnabled: true,
   hotQuestionsAutoRecommend: false,

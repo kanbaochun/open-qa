@@ -10,6 +10,8 @@ export interface KnowledgeBaseItem {
   collection_name: string;
   chunk_strategy: string;
   chunk_config: Record<string, any>;
+  visibility_mode: "all" | "custom";
+  visible_user_ids: number[];
   created_at: string;
   updated_at: string;
   document_count: number;
@@ -264,6 +266,18 @@ export async function renameKnowledgeBase(
   const res = await client.put<KnowledgeBaseItem>(`/knowledge/bases/${id}`, {
     name,
     description,
+  });
+  return res.data;
+}
+
+export async function updateKnowledgeBaseVisibility(
+  id: number,
+  visibilityMode: "all" | "custom",
+  visibleUserIds: number[] = []
+): Promise<KnowledgeBaseItem> {
+  const res = await client.put<KnowledgeBaseItem>(`/knowledge/bases/${id}/visibility`, {
+    visibility_mode: visibilityMode,
+    visible_user_ids: visibleUserIds,
   });
   return res.data;
 }

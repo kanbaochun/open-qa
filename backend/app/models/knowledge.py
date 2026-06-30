@@ -34,6 +34,13 @@ class KnowledgeBase(Base):
         nullable=False,
         server_default="{}",
     )
+    visibility_mode: Mapped[str] = mapped_column(String(20), default="all", nullable=False)
+    visible_user_ids: Mapped[list[int]] = mapped_column(
+        JSONB,
+        default=list,
+        nullable=False,
+        server_default="[]",
+    )
     created_at: Mapped[DateTime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

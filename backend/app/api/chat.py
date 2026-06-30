@@ -119,7 +119,11 @@ def _build_user_message(content: str, images: list[dict[str, str]]) -> dict[str,
 
 
 def _ensure_multimodal_allowed(images: list[dict[str, str]], model_config: dict[str, Any]) -> None:
-    if images and str(model_config.get("modelType") or "").lower() != "multimodal":
+    if not images:
+        return
+    if str(model_config.get("modelType") or "").lower() != "multimodal":
+        raise HTTPException(status_code=400, detail="当前机器人未配置多模态模型，不能发送图片")
+    if not str(model_config.get("model") or "").strip():
         raise HTTPException(status_code=400, detail="当前机器人未配置多模态模型，不能发送图片")
 
 
@@ -183,7 +187,7 @@ async def _stream_direct_chat(body: dict, source: str):
     if request_source == "consult":
         await ensure_public_robot_enabled(robot_id or None)
     prompts = await get_robot_prompt_config(robot_id or None)
-    model_config = await get_robot_model_config(robot_id or None)
+    model_config = await get_robot_model_config(robot_id or None, "multimodal" if images else "text")
     _ensure_multimodal_allowed(images, model_config)
     blocked_reply = await _sensitive_block_reply(content, robot_id)
 
@@ -312,7 +316,7 @@ async def _stream_chat(body: dict):
         await ensure_public_robot_enabled(robot_id or None)
     await _ensure_knowledge_bases(knowledge_base_ids)
     prompts = await get_robot_prompt_config(robot_id or None)
-    model_config = await get_robot_model_config(robot_id or None)
+    model_config = await get_robot_model_config(robot_id or None, "multimodal" if images else "text")
     _ensure_multimodal_allowed(images, model_config)
     blocked_reply = await _sensitive_block_reply(content, robot_id)
 

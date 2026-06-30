@@ -208,7 +208,7 @@ def create_agent(
     """Create a DeepAgent with knowledge search tools.
 
     Args:
-        model_name: Optional model override. Defaults to settings.LLM_MODEL.
+        model_name: Optional model override. Defaults to the configured text model.
 
     Returns:
         A LangGraph agent runnable with tools configured.
@@ -221,9 +221,12 @@ def create_agent(
     llm_protocol = str((model_config or {}).get("protocol") or "openai").strip().lower()
     if llm_protocol not in {"openai", "openai-compatible", "dashscope-compatible", "anthropic"}:
         raise ValueError(f"暂不支持的模型协议: {llm_protocol}")
-    llm_model = model_name or str((model_config or {}).get("model") or settings.LLM_MODEL).strip()
-    llm_api_key = str((model_config or {}).get("apiKey") or settings.LLM_API_KEY).strip()
-    llm_base_url = str((model_config or {}).get("baseUrl") or settings.LLM_BASE_URL).strip()
+    fallback_model = settings.LLM_TEXT_MODEL or settings.LLM_MODEL
+    fallback_api_key = settings.LLM_TEXT_API_KEY or settings.LLM_API_KEY
+    fallback_base_url = settings.LLM_TEXT_BASE_URL or settings.LLM_BASE_URL
+    llm_model = model_name or str((model_config or {}).get("model") or fallback_model).strip()
+    llm_api_key = str((model_config or {}).get("apiKey") or fallback_api_key).strip()
+    llm_base_url = str((model_config or {}).get("baseUrl") or fallback_base_url).strip()
 
     def normalize_top_k(top_k: int) -> int:
         try:
