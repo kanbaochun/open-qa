@@ -28,17 +28,17 @@ class Settings(BaseSettings):
     EMBEDDING_BATCH_SIZE: int = 10
 
     # 数据库配置
-    DB_URL: str = "postgresql+asyncpg://openqa:openqa123@10.200.3.128:5432/openqa"
+    DB_URL: str = "postgresql+asyncpg://openqa:openqa123@openqa-postgres:5432/openqa"
 
     # MinIO 配置
-    MINIO_ENDPOINT: str = "10.200.3.128:9000"
+    MINIO_ENDPOINT: str = "openqa-minio:9000"
     MINIO_ACCESS_KEY: str = "admin"
     MINIO_SECRET_KEY: str = "gm0Hp7RMfhxQKiYaiUFkNXd"
     MINIO_BUCKET: str = "open-qa"
     MINIO_FILE_PREFIX: str = "files"
     MINIO_IMAGE_PREFIX: str = "images"
     MINIO_SECURE: bool = False
-    MINIO_PUBLIC_BASE_URL: str = "http://10.200.3.128:9000"
+    MINIO_PUBLIC_BASE_URL: str = "http://127.0.0.1:9000"
     MINIO_CONNECT_TIMEOUT_SECONDS: float = 5.0
     MINIO_READ_TIMEOUT_SECONDS: float = 600.0
     MINIO_MAX_RETRIES: int = 3
