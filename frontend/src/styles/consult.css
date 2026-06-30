@@ -1597,6 +1597,34 @@ textarea {
     #f3f4f6 20px
   );
   object-fit: contain;
+  cursor: zoom-in;
+}
+
+.consult-image-preview-dialog {
+  max-width: calc(100vw - 32px);
+}
+
+.consult-image-preview-dialog .el-dialog__body {
+  padding: 0 18px 18px;
+}
+
+.consult-image-preview-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-height: calc(100vh - 180px);
+  overflow: auto;
+  border-radius: 8px;
+  background: #0f172a;
+}
+
+.consult-image-preview-stage img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100vh - 180px);
+  width: auto;
+  height: auto;
+  object-fit: contain;
 }
 
 .markdown-body blockquote {
@@ -1635,6 +1663,23 @@ textarea {
   background: transparent;
   color: inherit;
   font-size: 13px;
+}
+
+.markdown-body .consult-mermaid {
+  display: flex;
+  justify-content: center;
+  min-width: 680px;
+  margin: 14px 0;
+  padding: 14px;
+  overflow: auto;
+  border: 1px solid rgba(203, 213, 225, 0.9);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.markdown-body .consult-mermaid svg {
+  max-width: none;
+  height: auto;
 }
 
 .markdown-body table {

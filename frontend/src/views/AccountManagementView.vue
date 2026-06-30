@@ -148,6 +148,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import * as adminApi from "@/api/admin";
 import type { AdminRole, AdminUser } from "@/api/admin";
 import { useAuthStore } from "@/stores/auth";
+import { copyText } from "@/utils/clipboard";
 
 const authStore = useAuthStore();
 const users = ref<AdminUser[]>([]);
@@ -293,8 +294,12 @@ function upsertUser(user: AdminUser) {
 }
 
 async function copyPassword() {
-  await navigator.clipboard.writeText(generatedPassword.value);
-  ElMessage.success("已复制");
+  try {
+    await copyText(generatedPassword.value);
+    ElMessage.success("已复制");
+  } catch {
+    ElMessage.error("复制失败，请手动选择密码复制");
+  }
 }
 
 function formatDate(value?: string | null) {

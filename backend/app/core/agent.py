@@ -5,12 +5,17 @@ import json
 import logging
 import shutil
 from pathlib import Path
-from langchain_core.messages import ToolMessage
-from app.config import settings
+from typing import Any
+
+from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware.types import ModelRequest, ModelResponse
+from langchain_core.messages import AIMessage, ToolMessage
 from deepagents import create_deep_agent
 from deepagents.backends import LocalShellBackend
 from langchain_anthropic import ChatAnthropic
 from langchain_openai import ChatOpenAI
+
+from app.config import settings
 from app.schemas.agent_prompt import AGENT_SYSTEM_PROMPT
 from app.services.doc_service import (
     get_chunk_search_items_by_document_and_indices,
@@ -40,6 +45,105 @@ LLM_WIKI_TRIGGERS = (
     "graph report",
     "图谱报告",
 )
+
+NO_REPEAT_TOOL_CALL_PROMPT = """
+
+## 工具调用约束
+* 同一轮回答中，同名且参数完全相同的工具调用只允许执行一次。
+* 已获得检索结果后，应直接基于现有结果回答；不要为了确认而重复调用同一个工具。
+"""
+
+
+def _normalize_tool_args(args: Any) -> str:
+    try:
+        return json.dumps(args or {}, ensure_ascii=False, sort_keys=True, default=str)
+    except TypeError:
+        return str(args or {})
+
+
+def _tool_call_signature(tool_call: dict[str, Any]) -> tuple[str, str]:
+    return (
+        str(tool_call.get("name") or ""),
+        _normalize_tool_args(tool_call.get("args") or {}),
+    )
+
+
+def _compact_repeated_tool_rounds(messages: list[Any]) -> list[Any]:
+    """Drop consecutive duplicate tool-call rounds before sending history to models.
+
+    Some OpenAI-compatible providers reject a request when the conversation history
+    contains several consecutive AI tool calls with the same name and arguments.
+    DeepAgent can produce that pattern while trying to re-check retrieval results,
+    so keep only the latest duplicate round in the model-facing request.
+    """
+    compacted: list[Any] = []
+    last_tool_round_signature: tuple[tuple[str, str], ...] | None = None
+    last_tool_round_start: int | None = None
+    index = 0
+
+    while index < len(messages):
+        message = messages[index]
+        tool_calls = getattr(message, "tool_calls", None) or []
+        if isinstance(message, AIMessage) and tool_calls:
+            round_messages = [message]
+            tool_call_ids = {
+                str(tool_call.get("id") or "")
+                for tool_call in tool_calls
+                if tool_call.get("id")
+            }
+            next_index = index + 1
+            while next_index < len(messages):
+                next_message = messages[next_index]
+                if not isinstance(next_message, ToolMessage):
+                    break
+                if tool_call_ids and next_message.tool_call_id not in tool_call_ids:
+                    break
+                round_messages.append(next_message)
+                next_index += 1
+
+            signature = tuple(_tool_call_signature(tool_call) for tool_call in tool_calls)
+            if signature and signature == last_tool_round_signature and last_tool_round_start is not None:
+                del compacted[last_tool_round_start:]
+                compacted.extend(round_messages)
+            else:
+                last_tool_round_start = len(compacted)
+                compacted.extend(round_messages)
+                last_tool_round_signature = signature
+            index = next_index
+            continue
+
+        compacted.append(message)
+        if not isinstance(message, ToolMessage):
+            last_tool_round_signature = None
+            last_tool_round_start = None
+        index += 1
+
+    return compacted
+
+
+class RepeatedToolCallCompactionMiddleware(AgentMiddleware):
+    """Make provider-bound model history tolerant of repeated DeepAgent tool calls."""
+
+    def wrap_model_call(self, request: ModelRequest, handler) -> ModelResponse | AIMessage:
+        compacted_messages = _compact_repeated_tool_rounds(request.messages)
+        if len(compacted_messages) != len(request.messages):
+            logger.info(
+                "Compacted repeated tool-call rounds before model request: %s -> %s",
+                len(request.messages),
+                len(compacted_messages),
+            )
+            request = ModelRequest(
+                model=request.model,
+                messages=compacted_messages,
+                system_message=request.system_message,
+                tool_choice=request.tool_choice,
+                tools=request.tools,
+                response_format=request.response_format,
+                state=request.state,
+                runtime=request.runtime,
+                model_settings=request.model_settings,
+            )
+        return handler(request)
 
 
 def format_tool_content_for_client(content) -> str:
@@ -365,10 +469,13 @@ def create_agent(
     if settings.GRAPH_RETRIEVAL_ENABLED:
         tools.append(graph_search)
 
+    combined_system_prompt = (system_prompt or AGENT_SYSTEM_PROMPT) + NO_REPEAT_TOOL_CALL_PROMPT
+
     agent = create_deep_agent(
         model=model,
         tools=tools,
-        system_prompt=system_prompt or AGENT_SYSTEM_PROMPT,
+        system_prompt=combined_system_prompt,
+        middleware=[RepeatedToolCallCompactionMiddleware()],
         backend=LocalShellBackend(root_dir=selected_work_dir, virtual_mode=True, inherit_env=True),
         skills=[(AGENT_SKILLS_VIRTUAL_ROOT, "Uploaded")] if agent_skill_files else None,
     )

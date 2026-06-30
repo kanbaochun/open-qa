@@ -196,9 +196,10 @@
                           <el-icon :class="{ open: isSourceOpen(message, source, index) }"><ArrowDown /></el-icon>
                         </button>
                         <div
-                          v-show="isSourceOpen(message, source, index)"
+                          v-if="isSourceOpen(message, source, index)"
                           class="source-markdown markdown-body"
                           v-html="renderMarkdown(source.content)"
+                          @click="handleMarkdownClick"
                         />
                       </article>
                     </div>
@@ -207,6 +208,7 @@
                     v-if="message.content"
                     class="assistant-answer"
                     v-html="renderMarkdown(message.content)"
+                    @click="handleMarkdownClick"
                   >
                   </div>
                   <div v-if="message.messageId !== 'streaming'" class="assistant-actions">
@@ -330,6 +332,18 @@
         <div class="ai-footer">{{ pageConfig.footerText }}</div>
       </footer>
     </main>
+
+    <el-dialog
+      v-model="imagePreviewVisible"
+      :title="imagePreviewAlt || '图片预览'"
+      class="consult-image-preview-dialog"
+      append-to-body
+      width="min(92vw, 1040px)"
+    >
+      <div class="consult-image-preview-stage">
+        <img v-if="imagePreviewUrl" :src="imagePreviewUrl" :alt="imagePreviewAlt || '图片预览'" />
+      </div>
+    </el-dialog>
   </div>
 </template>
 
@@ -401,6 +415,10 @@ const STORAGE_KEY = "openqa.consult.conversations";
 const GUEST_ID_KEY = "openqa.consult.guestId";
 const DEFAULT_DOCUMENT_TITLE = "智能问答后台管理";
 const DEFAULT_FAVICON_HREF = "/favicon.svg";
+const MAX_STORED_CONVERSATIONS = 20;
+const MAX_STORED_MESSAGES_PER_CONVERSATION = 40;
+const MAX_STORED_MESSAGE_CONTENT_LENGTH = 20000;
+const MAX_STORED_SOURCE_CONTENT_LENGTH = 2000;
 const MAX_IMAGE_COUNT = 5;
 const MAX_IMAGE_SIZE = 8 * 1024 * 1024;
 const SUPPORTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"]);
@@ -430,6 +448,9 @@ const stopRequested = ref(false);
 const openedSourceMessages = ref(new Set<string>());
 const openedSourceKeys = ref<Record<string, string>>({});
 const errorText = ref("");
+const imagePreviewVisible = ref(false);
+const imagePreviewUrl = ref("");
+const imagePreviewAlt = ref("");
 const questionPage = ref(0);
 const hotQuestionPage = ref(0);
 const heatQuestions = ref<ConsultHotQuestionConfig[]>([]);
@@ -445,6 +466,10 @@ const conversations = ref<Conversation[]>([]);
 const messages = ref<ConsultMessage[]>([]);
 const pageConfig = ref<ConsultPageConfig>(structuredClone(defaultConsultPageConfig));
 const currentUser = getCurrentUserContext();
+let mermaidRenderTimer: number | null = null;
+type MermaidRuntime = typeof import("mermaid").default;
+let mermaidRuntime: MermaidRuntime | null = null;
+let mermaidRuntimePromise: Promise<MermaidRuntime> | null = null;
 type AnswerStage = "retrieving" | "thinking" | "generating" | "completed";
 type SpeechRecognitionResultLike = {
   isFinal: boolean;
@@ -584,11 +609,16 @@ onMounted(() => {
   voiceSupported.value = Boolean(getSpeechRecognitionConstructor());
   loadConversations();
   loadPageConfig();
+  scheduleMermaidRender();
 });
 
 onUnmounted(() => {
   stopVoiceInput();
   activeAbortController.value?.abort();
+  if (mermaidRenderTimer) {
+    window.clearTimeout(mermaidRenderTimer);
+    mermaidRenderTimer = null;
+  }
   setBrowserBrand(DEFAULT_DOCUMENT_TITLE, DEFAULT_FAVICON_HREF);
 });
 
@@ -715,7 +745,44 @@ function loadConversations() {
 }
 
 function saveConversations() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(conversations.value));
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(toStoredConversations(conversations.value)));
+  } catch (error) {
+    console.warn("Failed to save consult conversations", error);
+    try {
+      const compact = toStoredConversations(conversations.value, true);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));
+    } catch (retryError) {
+      console.warn("Failed to save compact consult conversations", retryError);
+    }
+  }
+}
+
+function toStoredConversations(items: Conversation[], compact = false): Conversation[] {
+  const maxConversations = compact ? 5 : MAX_STORED_CONVERSATIONS;
+  const maxMessages = compact ? 12 : MAX_STORED_MESSAGES_PER_CONVERSATION;
+  const maxContentLength = compact ? 4000 : MAX_STORED_MESSAGE_CONTENT_LENGTH;
+  const maxSourceContentLength = compact ? 500 : MAX_STORED_SOURCE_CONTENT_LENGTH;
+
+  return items.slice(0, maxConversations).map((item) => ({
+    ...item,
+    messages: item.messages.slice(-maxMessages).map((message) => ({
+      ...message,
+      content: truncateText(message.content, maxContentLength),
+      images: [],
+      sources: Array.isArray(message.sources)
+        ? message.sources.slice(0, 10).map((source) => ({
+          ...source,
+          content: truncateText(source.content, maxSourceContentLength),
+        }))
+        : [],
+    })),
+  }));
+}
+
+function truncateText(text: string, maxLength: number) {
+  if (!text || text.length <= maxLength) return text || "";
+  return `${text.slice(0, maxLength)}\n\n...`;
 }
 
 function syncConversation() {
@@ -780,6 +847,7 @@ function selectConversation(id: number) {
   stopRequested.value = false;
   resetSourceOpenState();
   shouldStickToBottom.value = false;
+  scheduleMermaidRender();
 }
 
 async function deleteConversation(id: number) {
@@ -1202,6 +1270,12 @@ function renderMarkdown(content: string) {
   });
   const wrapper = document.createElement("div");
   wrapper.innerHTML = sanitized;
+  wrapper.querySelectorAll<HTMLElement>("pre > code.language-mermaid, pre > code[class~='mermaid']").forEach((code) => {
+    const diagram = document.createElement("div");
+    diagram.className = "mermaid consult-mermaid";
+    diagram.textContent = code.textContent || "";
+    code.closest("pre")?.replaceWith(diagram);
+  });
   wrapper.querySelectorAll<HTMLAnchorElement>("a[href]").forEach((link) => {
     normalizeRenderedLink(link);
     link.setAttribute("target", "_blank");
@@ -1209,23 +1283,131 @@ function renderMarkdown(content: string) {
   });
   wrapper.querySelectorAll("img").forEach((image) => {
     image.setAttribute("loading", "lazy");
+    image.setAttribute("title", "点击查看大图");
   });
   return wrapper.innerHTML;
+}
+
+function handleMarkdownClick(event: MouseEvent) {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const image = target.closest("img");
+  if (!(image instanceof HTMLImageElement) || !image.src) return;
+
+  event.preventDefault();
+  imagePreviewUrl.value = image.currentSrc || image.src;
+  imagePreviewAlt.value = image.alt || "图片预览";
+  imagePreviewVisible.value = true;
 }
 
 function normalizeMarkdownContent(content: string) {
   const text = content.includes("\\n") && !content.includes("\n")
     ? content.replace(/\\n/g, "\n")
     : content;
-  return text
+  return wrapBareMermaidBlocks(text)
+    .replace(/^(\s*)\*\s*来源[:：]\s*\*\*\s*/gm, "$1* **来源：**")
     .replace(/^(#{1,6})([^\s#])/gm, "$1 $2")
-    .replace(/^(\s*[-*+])([^\s])/gm, "$1 $2")
+    .replace(/^(\s*[-+])([^\s])/gm, "$1 $2")
+    .replace(/^(\s*\*)(?!\*)([^\s])/gm, "$1 $2")
     .replace(/^(\s*\d+\.)([^\s])/gm, "$1 $2")
     .replace(/^(\s*>)([^\s])/gm, "$1 $2");
 }
 
+function wrapBareMermaidBlocks(content: string) {
+  const lines = content.split("\n");
+  const output: string[] = [];
+  let index = 0;
+  let inFence = false;
+
+  while (index < lines.length) {
+    const line = lines[index];
+    const trimmed = line.trim();
+    if (/^(```|~~~)/.test(trimmed)) {
+      inFence = !inFence;
+      output.push(line);
+      index += 1;
+      continue;
+    }
+
+    if (!inFence && isMermaidStartLine(trimmed)) {
+      const block: string[] = [line];
+      index += 1;
+      while (index < lines.length && isMermaidContinuationLine(lines[index])) {
+        block.push(lines[index]);
+        index += 1;
+      }
+      output.push("```mermaid", ...block, "```");
+      continue;
+    }
+
+    output.push(line);
+    index += 1;
+  }
+
+  return output.join("\n");
+}
+
+function isMermaidStartLine(line: string) {
+  return /^(graph|flowchart|sequenceDiagram|classDiagram|classDiagram-v2|stateDiagram|stateDiagram-v2|erDiagram|gantt|pie|journey|gitGraph|mindmap|timeline|quadrantChart|xychart-beta|requirementDiagram|C4Context)\b/.test(line);
+}
+
+function isMermaidContinuationLine(line: string) {
+  const trimmed = line.trim();
+  if (!trimmed) return true;
+  if (isMermaidStartLine(trimmed)) return true;
+  if (/^(style|classDef|class|linkStyle|click|subgraph|end|direction|accTitle|accDescr)\b/.test(trimmed)) return true;
+  if (/(-->|---|-.->|==>|--\||\|--|\|)/.test(trimmed)) return true;
+  if (/^[A-Za-z0-9_]+\s*[\[({]/.test(trimmed)) return true;
+  return false;
+}
+
+function scheduleMermaidRender() {
+  if (mermaidRenderTimer) {
+    window.clearTimeout(mermaidRenderTimer);
+  }
+  mermaidRenderTimer = window.setTimeout(() => {
+    mermaidRenderTimer = null;
+    void renderMermaidDiagrams();
+  }, 80);
+}
+
+async function renderMermaidDiagrams() {
+  await nextTick();
+  const root = scrollRef.value;
+  if (!root) return;
+  const nodes = Array.from(root.querySelectorAll<HTMLElement>(".consult-mermaid:not([data-processed='true'])"));
+  if (!nodes.length) return;
+  try {
+    const mermaid = await loadMermaidRuntime();
+    await mermaid.run({ nodes });
+  } catch (error) {
+    console.warn("Failed to render Mermaid diagram", error);
+  }
+}
+
+async function loadMermaidRuntime() {
+  if (mermaidRuntime) return mermaidRuntime;
+  if (!mermaidRuntimePromise) {
+    mermaidRuntimePromise = import("mermaid").then(({ default: mermaid }) => {
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: "strict",
+        theme: "default",
+        flowchart: {
+          htmlLabels: true,
+          curve: "basis",
+        },
+      });
+      mermaidRuntime = mermaid;
+      return mermaid;
+    });
+  }
+  return mermaidRuntimePromise;
+}
+
 function normalizeRenderedLink(link: HTMLAnchorElement) {
   const trailingPunctuation = "）)]}，。；、！？,.!?;:";
+  splitOverextendedLinkText(link);
   let moved = "";
   while (link.textContent && trailingPunctuation.includes(link.textContent.slice(-1))) {
     moved = `${link.textContent.slice(-1)}${moved}`;
@@ -1256,6 +1438,38 @@ function normalizeRenderedLink(link: HTMLAnchorElement) {
   if (href) {
     link.setAttribute("href", href);
   }
+}
+
+function splitOverextendedLinkText(link: HTMLAnchorElement) {
+  const text = link.textContent || "";
+  const urlMatch = text.match(/https?:\/\/[^\s<>"']+/);
+  if (!urlMatch || urlMatch.index === undefined) return;
+
+  const rawUrl = urlMatch[0];
+  const cleanUrl = trimRenderedUrl(rawUrl);
+  if (!cleanUrl) return;
+
+  const before = text.slice(0, urlMatch.index);
+  const after = `${rawUrl.slice(cleanUrl.length)}${text.slice(urlMatch.index + rawUrl.length)}`;
+  if (!before && !after) return;
+
+  if (before) {
+    link.before(document.createTextNode(before));
+  }
+  link.textContent = cleanUrl;
+  link.setAttribute("href", cleanUrl);
+  if (after) {
+    link.after(document.createTextNode(after));
+  }
+}
+
+function trimRenderedUrl(url: string) {
+  const trailingPunctuation = "）)]}，。；、！？,.!?;:";
+  let cleanUrl = url;
+  while (cleanUrl && trailingPunctuation.includes(cleanUrl.slice(-1))) {
+    cleanUrl = cleanUrl.slice(0, -1);
+  }
+  return cleanUrl;
 }
 
 function rewriteAnswerImageUrls(content: string): string {
@@ -1402,7 +1616,10 @@ function getSourceKey(message: ConsultMessage, source: SourceLink, index: number
 
 function getOpenSourceKey(message: ConsultMessage) {
   if (!message.sources?.length) return "";
-  return openedSourceKeys.value[message.messageId] || getSourceKey(message, message.sources[0], 0);
+  if (Object.prototype.hasOwnProperty.call(openedSourceKeys.value, message.messageId)) {
+    return openedSourceKeys.value[message.messageId] || "";
+  }
+  return "";
 }
 
 function isSourceOpen(message: ConsultMessage, source: SourceLink, index: number) {
@@ -1416,23 +1633,20 @@ function toggleSources(message: ConsultMessage) {
     next.delete(message.messageId);
   } else {
     next.add(message.messageId);
-    if (message.sources?.length) {
-      openedSourceKeys.value = {
-        ...openedSourceKeys.value,
-        [message.messageId]: getSourceKey(message, message.sources[0], 0),
-      };
-    }
   }
   openedSourceMessages.value = next;
+  scheduleMermaidRender();
 }
 
 function toggleSource(message: ConsultMessage, source: SourceLink, index: number) {
   const sourceKey = getSourceKey(message, source, index);
   openedSourceMessages.value = new Set(openedSourceMessages.value).add(message.messageId);
+  const nextSourceKey = getOpenSourceKey(message) === sourceKey ? "" : sourceKey;
   openedSourceKeys.value = {
     ...openedSourceKeys.value,
-    [message.messageId]: sourceKey,
+    [message.messageId]: nextSourceKey,
   };
+  scheduleMermaidRender();
 }
 
 function isNearBottom(el: HTMLElement) {
@@ -1457,6 +1671,7 @@ watch(
     if (shouldStickToBottom.value) {
       await scrollToBottom();
     }
+    scheduleMermaidRender();
   },
   { deep: true },
 );
