@@ -37,7 +37,7 @@ docker run --rm \
   -c 'mc alias set local http://openqa-minio:9000 admin gm0Hp7RMfhxQKiYaiUFkNXd && mc mb --ignore-existing local/open-qa && mc anonymous set download local/open-qa'
 
 # 后端容器
-docker run -itd --network openqa-net --name openqa-backend -v /tmp:/tmp -p 8080:8080 docker-image.cai-inc.com/base/tools/open-qa:backend-20260626165244394 bash
+docker run -itd --network openqa-net --name openqa-backend -v /tmp:/tmp -p 8000:8000 docker-image.cai-inc.com/base/tools/open-qa:backend-20260626165244394 bash
 
 docker run -itd --network openqa-net --name openqa-backend -v /tmp:/tmp -p 8080:8080 openqa-backend:arm64-v1.0 bash
 
@@ -62,10 +62,10 @@ cd /path/to/open-qa/backend
 alembic upgrade head
 
 # 后端启动命令
-uv run --no-project --python "$(which python3)" uvicorn app.main:app --reload --host 0.0.0.0 --port 8080
+uv run --no-project --python "$(which python3)" uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
 # 前端容器
-docker run -itd --network openqa-net --name openqa-frontend -v /tmp:/tmp -p 5173:5173 docker-image.cai-inc.com/base/tools/open-qa:front-20260626164904188 bash
+docker run -itd --network openqa-net --name openqa-frontend -v /tmp:/tmp -p 8011:8011 docker-image.cai-inc.com/base/tools/open-qa:front-20260626164904188 bash
 
 # 进入容器
 docker exec -it openqa-frontend bash
