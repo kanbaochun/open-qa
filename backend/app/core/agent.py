@@ -53,6 +53,14 @@ NO_REPEAT_TOOL_CALL_PROMPT = """
 * 已获得检索结果后，应直接基于现有结果回答；不要为了确认而重复调用同一个工具。
 """
 
+MARKDOWN_LINK_FORMAT_PROMPT = """
+
+## Markdown 链接格式约束
+* 网页地址必须使用 `[链接文字](https://example.com)` 格式。
+* 不要用中文全角括号直接包裹裸 URL。
+* 句号、逗号、括号等标点必须放在 Markdown 链接之外。
+"""
+
 
 def _normalize_tool_args(args: Any) -> str:
     try:
@@ -472,7 +480,11 @@ def create_agent(
     if settings.GRAPH_RETRIEVAL_ENABLED:
         tools.append(graph_search)
 
-    combined_system_prompt = (system_prompt or AGENT_SYSTEM_PROMPT) + NO_REPEAT_TOOL_CALL_PROMPT
+    combined_system_prompt = (
+        (system_prompt or AGENT_SYSTEM_PROMPT)
+        + NO_REPEAT_TOOL_CALL_PROMPT
+        + MARKDOWN_LINK_FORMAT_PROMPT
+    )
 
     agent = create_deep_agent(
         model=model,

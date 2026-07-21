@@ -6,8 +6,10 @@ from PIL import Image
 
 from app.services import doc_service
 from app.services.doc_service import (
+    _extract_visible_pdf_image_bytes,
     _is_pdf_header_footer_bbox,
     _is_pdf_header_footer_item,
+    _is_probably_invalid_extracted_pdf_image,
     _normalize_extracted_pdf_image_bytes,
     _normalize_pdf_text,
     _pdf_header_footer_margin,
@@ -52,6 +54,36 @@ def test_normalize_extracted_pdf_image_flattens_transparency_on_white():
         assert result.mode == "RGB"
         assert result.getpixel((0, 0)) == (255, 255, 255)
         assert result.getpixel((1, 1)) == (45, 45, 45)
+
+
+def test_pdf_image_validation_rejects_solid_black_but_keeps_detailed_dark_image():
+    solid_black = Image.new("RGB", (20, 20), (0, 0, 0))
+    solid_source = BytesIO()
+    solid_black.save(solid_source, format="PNG")
+
+    detailed_dark = Image.new("RGB", (20, 20), (2, 2, 2))
+    for coordinate in range(20):
+        detailed_dark.putpixel((coordinate, coordinate), (90, 90, 90))
+    detailed_source = BytesIO()
+    detailed_dark.save(detailed_source, format="PNG")
+
+    assert _is_probably_invalid_extracted_pdf_image(solid_source.getvalue())
+    assert not _is_probably_invalid_extracted_pdf_image(detailed_source.getvalue())
+
+
+def test_pdf_image_extraction_falls_back_when_primary_render_is_black(monkeypatch):
+    black = BytesIO()
+    Image.new("RGB", (10, 10), (0, 0, 0)).save(black, format="PNG")
+    visible = BytesIO()
+    Image.new("RGB", (10, 10), (240, 180, 80)).save(visible, format="PNG")
+
+    monkeypatch.setattr(doc_service, "_pymupdf_image_crop_to_png_bytes", lambda *_args: black.getvalue())
+    monkeypatch.setattr(doc_service, "_pdfplumber_image_crop_to_png_bytes", lambda *_args: visible.getvalue())
+    monkeypatch.setattr(doc_service, "_pdfplumber_image_to_png_bytes", lambda *_args: None)
+
+    result = _extract_visible_pdf_image_bytes(object(), object(), {})
+
+    assert result == visible.getvalue()
 
 
 def test_pdf_header_footer_detection_uses_page_margins():

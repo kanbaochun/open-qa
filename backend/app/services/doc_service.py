@@ -1043,12 +1043,9 @@ def _is_probably_invalid_extracted_pdf_image(image_data: bytes) -> bool:
                 return True
 
             stat = ImageStat.Stat(rgb)
-            pixel_count = max(rgb.width * rgb.height, 1)
-            histogram = rgb.convert("L").histogram()
-            dark_ratio = sum(histogram[:32]) / pixel_count
-            bright_ratio = sum(histogram[224:]) / pixel_count
-            colorfulness = max(stat.stddev)
-            if dark_ratio >= 0.62 and bright_ratio <= 0.28 and colorfulness <= 95:
+            # Only reject nearly uniform black output. The old broad dark-pixel
+            # heuristic also discarded legitimate dark screenshots and photos.
+            if max(stat.mean) <= 8 and max(stat.stddev) <= 4:
                 return True
     except Exception:
         return False
@@ -1067,47 +1064,59 @@ def _upload_pdf_images(content: bytes, filename: str) -> dict[int, list[dict[str
 
     image_folder = make_image_folder(filename)
     page_images: dict[int, list[dict[str, str]]] = {}
+    pymupdf_document = None
+    try:
+        try:
+            import pymupdf
+        except ModuleNotFoundError:
+            import fitz as pymupdf
+        pymupdf_document = pymupdf.open(stream=content, filetype="pdf")
+    except Exception:
+        logger.debug("PyMuPDF unavailable for PDF image rendering", exc_info=True)
 
-    with pdfplumber.open(BytesIO(content)) as pdf:
-        for page_index, page in enumerate(pdf.pages, start=1):
-            image_items: list[dict[str, str]] = []
-            for image_index, image in enumerate(page.images or [], start=1):
-                try:
-                    # Rendering the visible image area correctly composes indexed
-                    # colour images and soft masks. PyPDF2's page.images converts
-                    # the whole page eagerly, so one unsupported image (for
-                    # example PIL mode PA) previously discarded every image on it.
-                    image_data = _pdfplumber_image_crop_to_png_bytes(page, image)
-                    if not image_data:
-                        from PIL import Image
+    try:
+        with pdfplumber.open(BytesIO(content)) as pdf:
+            for page_index, page in enumerate(pdf.pages, start=1):
+                image_items: list[dict[str, str]] = []
+                pymupdf_page = None
+                if pymupdf_document is not None and page_index <= len(pymupdf_document):
+                    pymupdf_page = pymupdf_document[page_index - 1]
+                for image_index, image in enumerate(page.images or [], start=1):
+                    try:
+                        image_data = _extract_visible_pdf_image_bytes(
+                            page,
+                            pymupdf_page,
+                            image,
+                        )
+                        if not image_data:
+                            logger.warning(
+                                "Skip undecodable or solid-black PDF image on page %s at index %s",
+                                page_index,
+                                image_index,
+                            )
+                            continue
 
-                        image_data = _pdfplumber_image_to_png_bytes(image, Image)
-                    if not image_data:
+                        output_name = f"p{page_index}-{image_index}.png"
+                        url = upload_image_bytes(
+                            image_data,
+                            ".png",
+                            "image/png",
+                            folder=image_folder,
+                            filename=output_name,
+                            compact_name=True,
+                        )
+                        image_items.append(_pdf_image_markdown_item(url))
+                    except Exception:
                         logger.warning(
-                            "Skip undecodable PDF image on page %s at index %s",
+                            "Failed to extract PDF image on page %s at index %s",
                             page_index,
                             image_index,
+                            exc_info=True,
                         )
-                        continue
-
-                    output_name = f"p{page_index}-{image_index}.png"
-                    url = upload_image_bytes(
-                        image_data,
-                        ".png",
-                        "image/png",
-                        folder=image_folder,
-                        filename=output_name,
-                        compact_name=True,
-                    )
-                    image_items.append(_pdf_image_markdown_item(url))
-                except Exception:
-                    logger.warning(
-                        "Failed to extract PDF image on page %s at index %s",
-                        page_index,
-                        image_index,
-                        exc_info=True,
-                    )
-            page_images[page_index] = image_items
+                page_images[page_index] = image_items
+    finally:
+        if pymupdf_document is not None:
+            pymupdf_document.close()
 
     return page_images
 
@@ -1158,6 +1167,55 @@ def _pdfplumber_image_crop_to_png_bytes(page, image: dict) -> bytes | None:
     except Exception:
         logger.debug("Failed to render PDF image crop", exc_info=True)
         return None
+
+
+def _pymupdf_image_crop_to_png_bytes(page, image: dict) -> bytes | None:
+    if page is None:
+        return None
+    try:
+        try:
+            import pymupdf
+        except ModuleNotFoundError:
+            import fitz as pymupdf
+
+        page_rect = page.rect
+        clip = pymupdf.Rect(
+            max(0.0, float(image["x0"])),
+            max(0.0, float(image["top"])),
+            min(float(page_rect.width), float(image["x1"])),
+            min(float(page_rect.height), float(image["bottom"])),
+        )
+        if clip.is_empty or clip.is_infinite:
+            return None
+        scale = 160 / 72
+        pixmap = page.get_pixmap(
+            matrix=pymupdf.Matrix(scale, scale),
+            clip=clip,
+            colorspace=pymupdf.csRGB,
+            alpha=False,
+        )
+        return pixmap.tobytes("png")
+    except Exception:
+        logger.debug("Failed to render PDF image crop via PyMuPDF", exc_info=True)
+        return None
+
+
+def _extract_visible_pdf_image_bytes(pdfplumber_page, pymupdf_page, image: dict) -> bytes | None:
+    candidates = [
+        _pymupdf_image_crop_to_png_bytes(pymupdf_page, image),
+        _pdfplumber_image_crop_to_png_bytes(pdfplumber_page, image),
+    ]
+    try:
+        from PIL import Image
+
+        candidates.append(_pdfplumber_image_to_png_bytes(image, Image))
+    except ModuleNotFoundError:
+        pass
+
+    for image_data in candidates:
+        if image_data and not _is_probably_invalid_extracted_pdf_image(image_data):
+            return image_data
+    return None
 
 
 def _parse_readable_pdf_to_markdown_sync(content: bytes, filename: str) -> str | None:

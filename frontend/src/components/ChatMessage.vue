@@ -31,6 +31,7 @@ import DOMPurify from "dompurify";
 import ThinkingPanel from "./ThinkingPanel.vue";
 import type { ToolCallEvent } from "@/api/chat";
 import { preserveImagesHtml as vPreserveImagesHtml } from "@/directives/preserveImagesHtml";
+import { normalizeMarkdownLinks } from "@/utils/markdownLinks";
 
 const marked = new Marked();
 
@@ -51,7 +52,7 @@ defineEmits<{
 }>();
 
 const renderedContent = computed(() => {
-  const raw = marked.parse(props.message.content) as string;
+  const raw = marked.parse(normalizeMarkdownLinks(props.message.content)) as string;
   const wrapper = document.createElement("div");
   wrapper.innerHTML = DOMPurify.sanitize(raw);
   wrapper.querySelectorAll<HTMLAnchorElement>("a[href]").forEach((link) => normalizeRenderedLink(link));

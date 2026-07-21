@@ -149,6 +149,7 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
+import { normalizeMarkdownLinks } from "@/utils/markdownLinks";
 import { useChatStore } from "@/stores/chat";
 import { useKnowledgeStore } from "@/stores/knowledge";
 import ChatMessage from "@/components/ChatMessage.vue";
@@ -186,7 +187,7 @@ const selectedSource = ref<{
 } | null>(null);
 const renderedSourceContent = computed(() => {
   if (!selectedSource.value) return "";
-  const raw = marked.parse(selectedSource.value.content) as string;
+  const raw = marked.parse(normalizeMarkdownLinks(selectedSource.value.content)) as string;
   return DOMPurify.sanitize(raw);
 });
 

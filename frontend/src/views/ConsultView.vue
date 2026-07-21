@@ -380,6 +380,7 @@ import {
 import { getKnowledgeImagePreviewUrl } from "@/api/knowledge";
 import { submitQualityFeedback, type QualityFeedbackType } from "@/api/quality";
 import { copyText } from "@/utils/clipboard";
+import { normalizeMarkdownLinks } from "@/utils/markdownLinks";
 import { preserveImagesHtml as vPreserveImagesHtml } from "@/directives/preserveImagesHtml";
 import "@/styles/consult.css";
 
@@ -1271,7 +1272,8 @@ function getActiveServiceId() {
 }
 
 function renderMarkdown(content: string) {
-  const raw = marked.parse(rewriteAnswerImageUrls(normalizeMarkdownContent(content || ""))) as string;
+  const normalized = normalizeMarkdownContent(content || "");
+  const raw = marked.parse(normalizeMarkdownLinks(rewriteAnswerImageUrls(normalized))) as string;
   const sanitized = DOMPurify.sanitize(raw, {
     ADD_ATTR: ["target", "rel", "loading"],
   });

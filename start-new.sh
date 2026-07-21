@@ -39,9 +39,9 @@ docker run --rm \
 # 后端容器
 docker run -itd --network openqa-net --name openqa-backend -v /tmp:/tmp -p 8000:8000 docker-image.cai-inc.com/base/tools/open-qa:backend-20260626165244394 bash
 
-docker run -itd --network openqa-net --name openqa-backend -v /tmp:/tmp -p 8080:8080 openqa-backend:arm64-v1.0 bash
+docker run -itd --network openqa-net --name openqa-backend -v /Users/zcy/Desktop:/Users/zcy/Desktop -p 8080:8080 openqa-backend:arm64-v1.0 bash
 
-docker run -itd --network openqa-net --name openqa-frontend -v /tmp:/tmp -p 5173:5173 openqa-frontend:arm64-v1.0 bash
+docker run -itd --network openqa-net --name openqa-frontend -v /Users/zcy/Desktop:/Users/zcy/Desktop -p 5173:5173 openqa-frontend:arm64-v1.2 bash
 
 
 
@@ -65,7 +65,7 @@ alembic upgrade head
 uv run --no-project --python "$(which python3)" uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
 # 前端容器
-docker run -itd --network openqa-net --name openqa-frontend -v /tmp:/tmp -p 8011:8011 docker-image.cai-inc.com/base/tools/open-qa:front-20260626164904188 bash
+docker run -itd --network openqa-net --name openqa-frontend -v /Users/zcy/Desktop:/Users/zcy/Desktop -p 8011:8011 docker-image.cai-inc.com/base/tools/open-qa:front-20260626164904188 bash
 
 # 进入容器
 docker exec -it openqa-frontend bash
