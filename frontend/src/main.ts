@@ -1,3 +1,7 @@
+// 兼容麒麟系统旧版火狐（Firefox 78 ESR）：补齐 structuredClone 等新 API
+import "core-js/stable";
+import "core-js/actual/structured-clone";
+
 import { createApp } from "vue";
 import { createPinia } from "pinia";
 import ElementPlus from "element-plus";

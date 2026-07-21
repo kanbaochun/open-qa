@@ -29,6 +29,10 @@ export default defineConfig(({ mode }) => {
         dts: "src/components.d.ts",
       }),
     ],
+    // 业务方为麒麟系统 Firefox 78 ESR，语法需转译到该版本
+    build: {
+      target: "firefox78",
+    },
     resolve: {
       alias: {
         "@": fileURLToPath(new URL("./src", import.meta.url)),
