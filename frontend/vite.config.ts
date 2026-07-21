@@ -30,6 +30,14 @@ export default defineConfig(({ mode }) => {
       }),
     ],
     // 业务方为麒麟系统 Firefox 78 ESR，语法需转译到该版本
+    esbuild: {
+      target: "firefox78",
+    },
+    optimizeDeps: {
+      esbuildOptions: {
+        target: "firefox78",
+      },
+    },
     build: {
       target: "firefox78",
     },
