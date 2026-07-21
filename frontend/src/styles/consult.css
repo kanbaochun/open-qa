@@ -790,6 +790,12 @@ textarea {
   max-width: min(800px, 100%);
 }
 
+.message-row.assistant .message-wrap {
+  width: 80%;
+  max-width: 80%;
+  flex: 0 0 80%;
+}
+
 .message-row.user .message-wrap {
   display: flex;
   flex-direction: column;

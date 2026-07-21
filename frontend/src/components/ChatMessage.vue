@@ -18,7 +18,7 @@
       <div v-if="message.role === 'user'" class="message-content text-content">
         {{ message.content }}
       </div>
-      <div v-else class="message-content markdown-content" v-html="renderedContent" />
+      <div v-else class="message-content markdown-content" v-preserve-images-html="renderedContent" />
     </div>
   </div>
 </template>
@@ -30,6 +30,7 @@ import { Marked } from "marked";
 import DOMPurify from "dompurify";
 import ThinkingPanel from "./ThinkingPanel.vue";
 import type { ToolCallEvent } from "@/api/chat";
+import { preserveImagesHtml as vPreserveImagesHtml } from "@/directives/preserveImagesHtml";
 
 const marked = new Marked();
 
@@ -109,6 +110,11 @@ function normalizeRenderedLink(link: HTMLAnchorElement) {
 
 .message-body {
   max-width: 70%;
+}
+
+.message.assistant .message-body {
+  width: 80%;
+  max-width: 80%;
 }
 
 .message.user .message-body {
@@ -191,4 +197,5 @@ function normalizeRenderedLink(link: HTMLAnchorElement) {
   border-radius: 6px;
   border: 1px solid #e4e7ed;
 }
+
 </style>

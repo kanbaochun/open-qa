@@ -72,7 +72,7 @@ class Settings(BaseSettings):
     DOCUMENT_PARSE_ENGINE: str = "markitdown"
     DOCUMENT_PARSE_MARKITDOWN_ENABLE_PLUGINS: bool = True
     DOCUMENT_PARSE_MARKITDOWN_ENABLE_THINKING: bool = False
-    DOCUMENT_PARSE_EXTRACT_PDF_IMAGES: bool = False
+    DOCUMENT_PARSE_EXTRACT_PDF_IMAGES: bool = True
 
     # LLM 文档切分配置
     LLM_CHUNK_MAX_CHAR: int = 20000

@@ -1,13 +1,17 @@
 from io import BytesIO
+import sys
+from types import SimpleNamespace
 
 from PIL import Image
 
+from app.services import doc_service
 from app.services.doc_service import (
     _is_pdf_header_footer_bbox,
     _is_pdf_header_footer_item,
     _normalize_extracted_pdf_image_bytes,
     _normalize_pdf_text,
     _pdf_header_footer_margin,
+    _upload_pdf_images,
 )
 
 
@@ -63,3 +67,32 @@ def test_pdf_header_footer_detection_uses_page_margins():
     assert _is_pdf_header_footer_bbox(page, (0, 10, 500, 30))
     assert _is_pdf_header_footer_bbox(page, (0, 760, 500, 790))
     assert not _is_pdf_header_footer_bbox(page, (0, 100, 500, 140))
+
+
+def test_upload_pdf_images_keeps_other_images_when_one_image_fails(monkeypatch):
+    class FakePdf:
+        pages = [SimpleNamespace(images=[{"id": 1}, {"id": 2}])]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            return False
+
+    monkeypatch.setattr(doc_service.settings, "DOCUMENT_PARSE_EXTRACT_PDF_IMAGES", True)
+    monkeypatch.setitem(sys.modules, "pdfplumber", SimpleNamespace(open=lambda _source: FakePdf()))
+    monkeypatch.setattr(
+        doc_service,
+        "_pdfplumber_image_crop_to_png_bytes",
+        lambda _page, image: None if image["id"] == 1 else b"valid-png",
+    )
+    monkeypatch.setattr(doc_service, "_pdfplumber_image_to_png_bytes", lambda _image, _module: None)
+    monkeypatch.setattr(
+        doc_service,
+        "upload_image_bytes",
+        lambda *_args, filename, **_kwargs: f"https://minio.test/{filename}",
+    )
+
+    result = _upload_pdf_images(b"pdf", "sample.pdf")
+
+    assert result == {1: [{"url": "https://minio.test/p1-2.png"}]}

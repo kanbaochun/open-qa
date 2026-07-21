@@ -1059,47 +1059,55 @@ def _upload_pdf_images(content: bytes, filename: str) -> dict[int, list[dict[str
     if not settings.DOCUMENT_PARSE_EXTRACT_PDF_IMAGES:
         return {}
 
-    PdfReader = _import_pdf_reader()
-    reader = PdfReader(BytesIO(content))
+    try:
+        import pdfplumber
+    except ModuleNotFoundError:
+        logger.warning("pdfplumber 未安装，跳过 PDF 图片抽取")
+        return {}
+
     image_folder = make_image_folder(filename)
     page_images: dict[int, list[dict[str, str]]] = {}
 
-    for page_index, page in enumerate(reader.pages, start=1):
-        image_items: list[dict[str, str]] = []
-        try:
-            images = getattr(page, "images", []) or []
-        except Exception:
-            logger.debug("Failed to extract PDF images via PdfReader on page %s", page_index, exc_info=True)
-            page_images[page_index] = []
-            continue
-        for image_index, image in enumerate(images, start=1):
-            image_name = getattr(image, "name", None) or f"p{page_index}-{image_index}.bin"
-            suffix = Path(image_name).suffix or ".bin"
-            if not _is_allowed_markdown_image_extension(suffix):
-                logger.info("Skip PDF image with unsupported extension: %s", image_name)
-                continue
-            image_data = getattr(image, "data", b"")
-            if not image_data:
-                continue
-            if _is_probably_invalid_extracted_pdf_image(image_data):
-                logger.info("Skip invalid PDF image extracted by PdfReader: %s", image_name)
-                continue
-            normalized_image = _normalize_extracted_pdf_image_bytes(image_data)
-            if not normalized_image:
-                continue
-            output_name = f"p{page_index}-{image_index}.png"
-            url = upload_image_bytes(
-                normalized_image,
-                ".png",
-                "image/png",
-                folder=image_folder,
-                filename=output_name,
-                compact_name=True,
-            )
-            image_items.append(
-                _pdf_image_markdown_item(url)
-            )
-        page_images[page_index] = image_items
+    with pdfplumber.open(BytesIO(content)) as pdf:
+        for page_index, page in enumerate(pdf.pages, start=1):
+            image_items: list[dict[str, str]] = []
+            for image_index, image in enumerate(page.images or [], start=1):
+                try:
+                    # Rendering the visible image area correctly composes indexed
+                    # colour images and soft masks. PyPDF2's page.images converts
+                    # the whole page eagerly, so one unsupported image (for
+                    # example PIL mode PA) previously discarded every image on it.
+                    image_data = _pdfplumber_image_crop_to_png_bytes(page, image)
+                    if not image_data:
+                        from PIL import Image
+
+                        image_data = _pdfplumber_image_to_png_bytes(image, Image)
+                    if not image_data:
+                        logger.warning(
+                            "Skip undecodable PDF image on page %s at index %s",
+                            page_index,
+                            image_index,
+                        )
+                        continue
+
+                    output_name = f"p{page_index}-{image_index}.png"
+                    url = upload_image_bytes(
+                        image_data,
+                        ".png",
+                        "image/png",
+                        folder=image_folder,
+                        filename=output_name,
+                        compact_name=True,
+                    )
+                    image_items.append(_pdf_image_markdown_item(url))
+                except Exception:
+                    logger.warning(
+                        "Failed to extract PDF image on page %s at index %s",
+                        page_index,
+                        image_index,
+                        exc_info=True,
+                    )
+            page_images[page_index] = image_items
 
     return page_images
 

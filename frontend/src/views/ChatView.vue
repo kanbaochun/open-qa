@@ -507,8 +507,8 @@ watch(
   z-index: 1;
   flex: 1;
   overflow-y: auto;
-  padding: 24px 40px;
-  max-width: 960px;
+  padding: 24px 20px;
+  max-width: 840px;
   width: 100%;
   margin: 0 auto;
 }

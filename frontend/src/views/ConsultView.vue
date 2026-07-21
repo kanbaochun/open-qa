@@ -207,7 +207,7 @@
                   <div
                     v-if="message.content"
                     class="assistant-answer"
-                    v-html="renderMarkdown(message.content)"
+                    v-preserve-images-html="renderMarkdown(message.content)"
                     @click="handleMarkdownClick"
                   >
                   </div>
@@ -380,6 +380,7 @@ import {
 import { getKnowledgeImagePreviewUrl } from "@/api/knowledge";
 import { submitQualityFeedback, type QualityFeedbackType } from "@/api/quality";
 import { copyText } from "@/utils/clipboard";
+import { preserveImagesHtml as vPreserveImagesHtml } from "@/directives/preserveImagesHtml";
 import "@/styles/consult.css";
 
 type ConsultMessage = {
@@ -1289,6 +1290,7 @@ function renderMarkdown(content: string) {
   });
   wrapper.querySelectorAll("img").forEach((image) => {
     image.setAttribute("loading", "lazy");
+    image.setAttribute("decoding", "async");
     image.setAttribute("title", "点击查看大图");
   });
   return wrapper.innerHTML;
