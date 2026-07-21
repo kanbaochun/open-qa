@@ -464,7 +464,7 @@ const activeConversationId = ref<number | null>(null);
 const shouldStickToBottom = ref(true);
 const conversations = ref<Conversation[]>([]);
 const messages = ref<ConsultMessage[]>([]);
-const pageConfig = ref<ConsultPageConfig>(structuredClone(defaultConsultPageConfig));
+const pageConfig = ref<ConsultPageConfig>(cloneConfig(defaultConsultPageConfig));
 const currentUser = getCurrentUserContext();
 let mermaidRenderTimer: number | null = null;
 type MermaidRuntime = {
@@ -614,6 +614,10 @@ onMounted(() => {
   scheduleMermaidRender();
 });
 
+function cloneConfig<T>(config: T): T {
+  return JSON.parse(JSON.stringify(config));
+}
+
 onUnmounted(() => {
   stopVoiceInput();
   activeAbortController.value?.abort();
@@ -648,7 +652,7 @@ async function loadPageConfig() {
       activeMode.value = pageConfig.value.modes[0]?.value || "platform";
     }
   } catch (error) {
-    pageConfig.value = structuredClone(defaultConsultPageConfig);
+    pageConfig.value = cloneConfig(defaultConsultPageConfig);
     robotUnavailable.value = true;
     if (error instanceof ApiRequestError && error.status === 404) {
       robotUnavailableTitle.value = "机器人不存在";
