@@ -32,3 +32,9 @@ backend/data/
 
 # Alembic
 backend/alembic/versions/*.pyc
+
+# 文档
+.pdf
+.docx
+.xlsx
+.pptx
