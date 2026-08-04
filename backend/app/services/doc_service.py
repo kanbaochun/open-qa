@@ -51,6 +51,7 @@ _llm_chunk_semaphore_limit = 0
 
 ALLOWED_EXTENSIONS = {
     ".pdf",
+    ".doc",
     ".docx",
     ".ofd",
     ".ods",
@@ -74,12 +75,16 @@ SPREADSHEET_EXTENSIONS = {".xlsx", ".csv"}
 IMAGE_DIRECT_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff"}
 ACTIVE_PARSE_STATUSES = {"queued", "parsing", "chunking"}
 OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION = {".ofd"}
-OFFICE_EXTENSIONS_REQUIRING_PDF_PREVIEW = {".docx", ".ods"}
+LEGACY_WORD_EXTENSIONS_REQUIRING_PDF_CONVERSION = {".doc"}
+OFFICE_EXTENSIONS_SUPPORTING_PDF_CONVERSION = {".doc", ".docx", ".ods"}
 OOXML_EXTENSIONS_WITH_NATIVE_MARKDOWN = {".docx"}
 WPS_EXTENSIONS_WITH_NATIVE_MARKDOWN = {".wps"}
-LEGACY_OFFICE_EXTENSIONS_REQUIRING_UPGRADE = {".doc", ".ppt"}
+LEGACY_OFFICE_EXTENSIONS_REQUIRING_UPGRADE = {".ppt"}
 UNSUPPORTED_OFFICE_EXTENSIONS = {".odt", ".rtf"}
-DOCUMENT_EXTENSIONS_REQUIRING_PDF_CONVERSION = OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION
+DOCUMENT_EXTENSIONS_REQUIRING_PDF_CONVERSION = (
+    OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION
+    | LEGACY_WORD_EXTENSIONS_REQUIRING_PDF_CONVERSION
+)
 PDF_PIPELINE_EXTENSIONS = {".pdf"} | DOCUMENT_EXTENSIONS_REQUIRING_PDF_CONVERSION
 MARKDOWN_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".svg"}
 MIN_LEGACY_TEXT_LENGTH = 4
@@ -988,8 +993,6 @@ async def parse_wps_to_markdown(content: bytes, filename: str) -> str:
 
 def raise_legacy_office_upgrade_required(filename: str) -> None:
     ext = Path(filename).suffix.lower()
-    if ext == ".doc":
-        raise ValueError("当前不支持直接解析.doc ，请先转换为 .docx 格式后重新上传")
     if ext == ".ppt":
         raise ValueError("当前不支持直接解析.ppt ，请先转换为 .pptx 格式后重新上传")
     raise ValueError(f"当前不支持直接解析 {ext or '该'} 老格式文件，请先转换为新版 Office 格式后重新上传。")
@@ -1373,14 +1376,14 @@ def _office_preview_subprocess_env() -> dict[str, str]:
 def convert_office_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes, str]:
     soffice = _find_soffice_binary()
     if not soffice:
-        raise ValueError("Office 原文件预览需要 LibreOffice/soffice，请安装 LibreOffice 或设置 SOFFICE_BINARY")
+        raise ValueError("Office 文件转 PDF 需要 LibreOffice/soffice，请安装 LibreOffice 或设置 SOFFICE_BINARY")
 
     source_name = Path(filename or "document").name
     source_ext = Path(source_name).suffix.lower()
-    if source_ext not in OFFICE_EXTENSIONS_REQUIRING_PDF_PREVIEW:
-        raise ValueError(f"不支持转换为 PDF 预览的 Office 文件类型: {filename}")
+    if source_ext not in OFFICE_EXTENSIONS_SUPPORTING_PDF_CONVERSION:
+        raise ValueError(f"不支持转换为 PDF 的 Office 文件类型: {filename}")
 
-    with tempfile.TemporaryDirectory(prefix="openqa_office_preview_") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix="openqa_office_pdf_") as tmp_dir:
         tmp_path = Path(tmp_dir)
         source_path = tmp_path / source_name
         output_dir = tmp_path / "out"
@@ -1413,12 +1416,12 @@ def convert_office_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes, s
                 env=_office_preview_subprocess_env(),
             )
         except subprocess.TimeoutExpired as exc:
-            raise ValueError("Office 文件转 PDF 预览超时") from exc
+            raise ValueError("Office 文件转 PDF 超时") from exc
 
         pdf_path = output_dir / f"{source_path.stem}.pdf"
         if result.returncode != 0 or not pdf_path.exists():
             detail = (result.stderr or result.stdout or "").strip()
-            message = "Office 文件转 PDF 预览失败"
+            message = "Office 文件转 PDF 失败"
             if detail:
                 message = f"{message}: {detail[:500]}"
             if "Library not loaded" in detail or "cannot open shared object file" in detail:
@@ -1427,7 +1430,7 @@ def convert_office_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes, s
 
         pdf_content = pdf_path.read_bytes()
         if not pdf_content.startswith(b"%PDF"):
-            raise ValueError("Office 文件转 PDF 预览失败，未生成有效 PDF")
+            raise ValueError("Office 文件转 PDF 失败，未生成有效 PDF")
         return pdf_content, f"{Path(filename).stem or 'document'}.pdf"
 
 
@@ -1951,7 +1954,7 @@ def convert_document_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes,
     ext = Path(filename).suffix.lower()
     if ext in OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION:
         return convert_ofd_to_pdf_bytes(content, filename)
-    if ext in OFFICE_EXTENSIONS_REQUIRING_PDF_PREVIEW:
+    if ext in OFFICE_EXTENSIONS_SUPPORTING_PDF_CONVERSION:
         return convert_office_to_pdf_bytes(content, filename)
     return content, filename
 

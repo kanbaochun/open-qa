@@ -4,7 +4,7 @@
       drag
       :auto-upload="false"
       :on-change="handleFile"
-      accept=".pdf,.docx,.ofd,.odt,.rtf,.wps,.md,.txt,.markdown,.xlsx,.csv,.png,.jpg,.jpeg,.gif,.bmp,.webp,.tif,.tiff"
+      accept=".pdf,.doc,.docx,.ofd,.odt,.rtf,.wps,.md,.txt,.markdown,.xlsx,.csv,.png,.jpg,.jpeg,.gif,.bmp,.webp,.tif,.tiff"
       multiple
       :show-file-list="false"
     >
@@ -42,6 +42,7 @@ const emit = defineEmits<{
 
 const ALLOWED_TYPES = [
   "application/pdf",
+  "application/msword",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "application/ofd",
   "application/vnd.ms-works",
@@ -62,8 +63,8 @@ async function handleFile(file: UploadFile) {
   const rawFile = file.raw;
   if (!rawFile) return;
 
-  if (!ALLOWED_TYPES.includes(rawFile.type) && !rawFile.name.match(/\.(pdf|docx|ofd|wps|md|txt|markdown|xlsx|csv|png|jpg|jpeg|gif|bmp|webp|tif|tiff)$/i)) {
-    ElMessage.error("不支持的文件类型。允许：PDF、DOCX、OFD、WPS、MD、TXT、XLSX、CSV、图片");
+  if (!ALLOWED_TYPES.includes(rawFile.type) && !rawFile.name.match(/\.(pdf|doc|docx|ofd|wps|md|txt|markdown|xlsx|csv|png|jpg|jpeg|gif|bmp|webp|tif|tiff)$/i)) {
+    ElMessage.error("不支持的文件类型。允许：PDF、DOC、DOCX、OFD、WPS、MD、TXT、XLSX、CSV、图片");
     return;
   }
 
