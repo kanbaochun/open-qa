@@ -11,7 +11,7 @@ from starlette.responses import StreamingResponse
 from app.config import settings
 from app.core.agent import stream_agent_response
 from app.core.hindsight_memory import build_memory_bank_id
-from app.core.security import get_current_user
+from app.core.security import get_current_user, get_optional_current_user
 from app.api.consult_page import (
     ensure_public_robot_enabled,
     get_robot_model_config,
@@ -157,8 +157,11 @@ async def stream_chat_endpoint(body: dict, user: dict = Depends(get_current_user
 
 
 @router.post("/public-stream")
-async def public_stream_chat_endpoint(body: dict):
-    return await _stream_chat(body)
+async def public_stream_chat_endpoint(
+    body: dict,
+    user: dict[str, Any] | None = Depends(get_optional_current_user),
+):
+    return await _stream_chat(body, authenticated_user=user)
 
 
 @router.post("/direct-stream")
@@ -167,8 +170,11 @@ async def direct_stream_chat_endpoint(body: dict, user: dict = Depends(get_curre
 
 
 @router.post("/public-direct-stream")
-async def public_direct_stream_chat_endpoint(body: dict):
-    return await _stream_direct_chat(body, source="consult")
+async def public_direct_stream_chat_endpoint(
+    body: dict,
+    user: dict[str, Any] | None = Depends(get_optional_current_user),
+):
+    return await _stream_direct_chat(body, source="consult", authenticated_user=user)
 
 
 def _resolve_memory_identity(
@@ -201,6 +207,9 @@ async def _stream_direct_chat(
     user_message_id = str(body.get("user_message_id") or "").strip()[:120]
     user_id = str(body.get("user_id") or "").strip()[:120]
     user_type = str(body.get("user_type") or "guest").strip()[:30] or "guest"
+    if authenticated_user:
+        user_id = str(authenticated_user.get("id") or "").strip()[:120]
+        user_type = "formal"
     assistant_message_id = str(body.get("assistant_message_id") or f"msg_assistant_{uuid4().hex}").strip()[:120]
     robot_id = str(body.get("robot_id") or "").strip()[:120]
     robot_name = str(body.get("robot_name") or "").strip()[:120]
@@ -349,6 +358,9 @@ async def _stream_chat(body: dict, authenticated_user: dict[str, Any] | None = N
     user_message_id = str(body.get("user_message_id") or "").strip()[:120]
     user_id = str(body.get("user_id") or "").strip()[:120]
     user_type = str(body.get("user_type") or "guest").strip()[:30] or "guest"
+    if authenticated_user:
+        user_id = str(authenticated_user.get("id") or "").strip()[:120]
+        user_type = "formal"
     assistant_message_id = str(body.get("assistant_message_id") or f"msg_assistant_{uuid4().hex}").strip()[:120]
     robot_id = str(body.get("robot_id") or "").strip()[:120]
     robot_name = str(body.get("robot_name") or "").strip()[:120]

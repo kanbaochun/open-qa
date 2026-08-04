@@ -219,7 +219,9 @@ async function streamChatRequest(
     "Content-Type": "application/json",
     Accept: "text/event-stream",
   };
-  if (withAuth && token) {
+  // Public consultation remains anonymous when no token exists, while a
+  // signed-in user keeps their verified account identity on the same page.
+  if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
 

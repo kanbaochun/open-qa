@@ -109,6 +109,16 @@ async def get_current_user(
         }
 
 
+async def get_optional_current_user(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> dict[str, Any] | None:
+    """Return the authenticated user when a token is supplied, otherwise remain public."""
+    if credentials is None and not request.query_params.get("token"):
+        return None
+    return await get_current_user(request, credentials)
+
+
 async def require_admin(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     if not user.get("is_super_admin"):
         raise HTTPException(status_code=403, detail="需要管理员权限")

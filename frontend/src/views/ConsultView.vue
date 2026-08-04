@@ -1265,6 +1265,22 @@ function finalizeStoppedAnswer() {
 }
 
 function getCurrentUserContext() {
+  const token = localStorage.getItem("token");
+  if (token) {
+    try {
+      const storedUser = JSON.parse(localStorage.getItem("openqa.auth.user") || "null");
+      const authenticatedUserId = String(storedUser?.id ?? "").trim();
+      if (authenticatedUserId) {
+        return {
+          userId: authenticatedUserId,
+          userType: "formal" as const,
+        };
+      }
+    } catch {
+      // Ignore invalid local profile data; the backend still validates the token.
+    }
+  }
+
   const params = new URLSearchParams(window.location.search);
   const businessId =
     params.get("businessId") ||

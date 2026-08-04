@@ -4,11 +4,13 @@ from types import SimpleNamespace
 
 import pytest
 from langchain_core.messages import ToolMessage
+from starlette.requests import Request
 
 from app.api.chat import _resolve_memory_identity
 from app.config import settings
 from app.core import agent as agent_module
 from app.core import hindsight_memory
+from app.core.security import get_optional_current_user
 from app.services.hindsight_memory_service import enqueue_turn_memory
 
 
@@ -154,11 +156,17 @@ def test_authenticated_identity_does_not_trust_request_user(monkeypatch: pytest.
     monkeypatch.setattr(settings, "HINDSIGHT_PUBLIC_LONG_TERM_ENABLED", True)
     identity = _resolve_memory_identity(
         authenticated_user={"id": 9},
-        request_source="admin",
+        request_source="consult",
         requested_user_id="spoofed-user",
         requested_user_type="guest",
     )
     assert identity == ("account:9", "formal")
+
+
+@pytest.mark.asyncio
+async def test_optional_auth_keeps_public_request_anonymous_without_token():
+    request = Request({"type": "http", "query_string": b"", "headers": []})
+    assert await get_optional_current_user(request, None) is None
 
 
 def test_public_identity_is_disabled_by_default(monkeypatch: pytest.MonkeyPatch):
