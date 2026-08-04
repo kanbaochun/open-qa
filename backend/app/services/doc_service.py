@@ -42,6 +42,8 @@ from app.core.minio_storage import (
 from app.models.base import async_session
 from app.models.knowledge import Document, DocumentChunk, KnowledgeBase, KnowledgeFaq, KnowledgeFaqChunk
 from app.schemas.knowledge import DocumentResponse, FaqKnowledgeResponse
+from app.services.document_parser.base import ParsedDocument
+from app.services.document_parser.registry import ParserRegistry
 
 logger = logging.getLogger(__name__)
 _document_parse_semaphore: asyncio.Semaphore | None = None
@@ -1960,7 +1962,14 @@ def convert_document_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes,
 
 
 async def parse_document_for_mineu(content: bytes, filename: str) -> dict:
-    raise ValueError("MineU 解析链路已禁用，当前文档解析固定使用 MarkItDown")
+    parsed = await parse_document(content, filename, engine="mineru_vlm")
+    return {
+        "md": parsed.markdown,
+        "parser": parsed.parser,
+        "parser_version": parsed.parser_version,
+        "model": parsed.model,
+        "metadata": parsed.metadata,
+    }
 
 
 class _ThinkingOffCompletions:
@@ -2041,14 +2050,10 @@ async def parse_document_with_markitdown(content: bytes, filename: str) -> str:
     return await asyncio.to_thread(_parse_document_with_markitdown_sync, content, filename)
 
 
-async def parse_document_content(content: bytes, filename: str) -> str:
-    """Parse document bytes into Markdown."""
+async def _parse_document_content_legacy(content: bytes, filename: str) -> str:
+    """Original parser implementation retained as the default and fallback."""
     if is_direct_text_file(filename):
         return decode_text_content(content)
-
-    engine = (settings.DOCUMENT_PARSE_ENGINE or "markitdown").strip().lower()
-    if engine not in {"markitdown", "auto"}:
-        logger.warning("DOCUMENT_PARSE_ENGINE=%s is ignored; document parsing uses MarkItDown only", engine)
 
     ext = Path(filename).suffix.lower()
     if ext in UNSUPPORTED_OFFICE_EXTENSIONS:
@@ -2078,6 +2083,51 @@ async def parse_document_content(content: bytes, filename: str) -> str:
         return await parse_pdf_content(pdf_content, pdf_filename)
 
     return await parse_document_with_markitdown(content, filename)
+
+
+async def parse_document(
+    content: bytes,
+    filename: str,
+    *,
+    engine: str | None = None,
+) -> ParsedDocument:
+    """Return a unified parse result while preserving the original parser path."""
+    selected_engine = (engine or settings.DOCUMENT_PARSE_ENGINE or "readable_pdf").strip().lower()
+    source_content = content
+    source_filename = filename
+    ext = Path(filename).suffix.lower()
+
+    if selected_engine == "mineru_vlm" and ext in OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION:
+        invoice_markdown = await parse_ofd_content_to_markdown(content, filename)
+        if invoice_markdown:
+            return ParsedDocument(
+                markdown=invoice_markdown,
+                pages=[],
+                assets=[],
+                parser="ofd_invoice_xml",
+                parser_version="existing",
+                model="",
+                metadata={"requested_engine": "mineru_vlm", "fast_path": "ofd_invoice_xml"},
+            )
+        logger.info("OFD fast path returned empty; converting to PDF for MinerU VLM: %s", filename)
+        source_content, source_filename = await asyncio.to_thread(
+            convert_document_to_pdf_bytes,
+            content,
+            filename,
+        )
+
+    registry = ParserRegistry()
+    return await registry.parse(
+        source_content,
+        source_filename,
+        legacy_parser=_parse_document_content_legacy,
+        engine=selected_engine,
+    )
+
+
+async def parse_document_content(content: bytes, filename: str) -> str:
+    """Backward-compatible API returning only Markdown."""
+    return (await parse_document(content, filename)).markdown
 
 
 async def parse_document_bytes_with_remote_service(content: bytes, filename: str) -> dict:
@@ -3242,7 +3292,19 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
                     doc.status = "parsing"
                     await session.commit()
 
-            text = "" if is_spreadsheet_file(filename) else await parse_document_content(content, filename)
+            if is_spreadsheet_file(filename):
+                text = ""
+            else:
+                parsed = await parse_document(content, filename)
+                text = parsed.markdown
+                logger.info(
+                    "Document parsed: doc_id=%s parser=%s version=%s model=%s fallback=%s",
+                    doc_id,
+                    parsed.parser,
+                    parsed.parser_version,
+                    parsed.model,
+                    parsed.metadata.get("fallback", ""),
+                )
         if not is_spreadsheet_file(filename) and not text.strip():
             raise ValueError("文档解析为空")
 
@@ -3381,7 +3443,19 @@ async def ingest_document_to_kb(
                     doc.status = "parsing"
                     await session.commit()
 
-            text = "" if is_spreadsheet_file(file.filename) else await parse_document_content(content, file.filename)
+            if is_spreadsheet_file(file.filename):
+                text = ""
+            else:
+                parsed = await parse_document(content, file.filename)
+                text = parsed.markdown
+                logger.info(
+                    "Document parsed: doc_id=%s parser=%s version=%s model=%s fallback=%s",
+                    doc_id,
+                    parsed.parser,
+                    parsed.parser_version,
+                    parsed.model,
+                    parsed.metadata.get("fallback", ""),
+                )
 
         if not is_spreadsheet_file(file.filename) and not text.strip():
             async with async_session() as session:
