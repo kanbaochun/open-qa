@@ -674,6 +674,24 @@
       <div class="chunks-toolbar">
         <el-button
           size="small"
+          :icon="Document"
+          :disabled="!selectedChunksDoc?.has_parsed_markdown"
+          :loading="parsedMarkdownLoading"
+          @click="previewParsedMarkdown"
+        >
+          预览 Markdown
+        </el-button>
+        <el-button
+          size="small"
+          :icon="Download"
+          :disabled="!selectedChunksDoc?.has_parsed_markdown"
+          :loading="parsedMarkdownDownloading"
+          @click="downloadParsedMarkdown"
+        >
+          下载 Markdown
+        </el-button>
+        <el-button
+          size="small"
           :icon="Refresh"
           :loading="chunksLoading"
           @click="refreshChunks"
@@ -752,6 +770,44 @@
         </el-collapse>
       </div>
     </el-drawer>
+
+    <el-dialog
+      v-model="showParsedMarkdownDialog"
+      :title="`${parsedMarkdownResult?.filename || selectedChunksDoc?.filename || '文档'} · Markdown 解析结果`"
+      width="960px"
+      class="parsed-markdown-dialog"
+      destroy-on-close
+    >
+      <div v-if="parsedMarkdownResult" class="parsed-markdown-meta">
+        <span>解析器：{{ parsedMarkdownResult.parse_engine || "未知" }}</span>
+        <span v-if="parsedMarkdownResult.parse_model">模型：{{ parsedMarkdownResult.parse_model }}</span>
+        <span v-if="parsedMarkdownResult.parse_version">版本：{{ parsedMarkdownResult.parse_version }}</span>
+        <span v-if="parsedMarkdownResult.parsed_at">解析时间：{{ formatTime(parsedMarkdownResult.parsed_at) }}</span>
+      </div>
+      <div v-loading="parsedMarkdownLoading" class="parsed-markdown-preview">
+        <div
+          v-if="parsedMarkdownResult"
+          class="chunk-markdown-content"
+          v-html="parsedMarkdownHtml"
+        />
+        <div v-else-if="!parsedMarkdownLoading" class="chunks-empty">
+          <el-icon :size="40"><Document /></el-icon>
+          <h3>暂无 Markdown 解析结果</h3>
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="showParsedMarkdownDialog = false">关闭</el-button>
+        <el-button
+          type="primary"
+          :icon="Download"
+          :disabled="!parsedMarkdownResult"
+          :loading="parsedMarkdownDownloading"
+          @click="downloadParsedMarkdown"
+        >
+          下载 Markdown
+        </el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog
       v-model="showPreviewDialog"
@@ -853,6 +909,8 @@ import {
   buildKnowledgeGraph,
   getDocumentDownloadLink,
   getDocumentDownloadProxyUrl,
+  getDocumentMarkdownDownloadUrl,
+  getDocumentParsedMarkdown,
   getDocumentPreviewUrl,
   getFaqImportTemplateUrl,
   getKnowledgeGraphNodeDetail,
@@ -861,6 +919,7 @@ import {
   getKnowledgeImagePreviewUrl,
   type ChunkItem,
   type DocumentItem,
+  type DocumentMarkdownResult,
   type FaqKnowledgeItem,
   type KnowledgeGraphEntityRef,
   type KnowledgeGraphEventRef,
@@ -1875,7 +1934,7 @@ function faqAnswerPreview(answer: string): string {
 }
 
 function canViewChunks(doc: DocumentItem): boolean {
-  return doc.status === "completed" && doc.chunk_count > 0;
+  return (doc.status === "completed" && doc.chunk_count > 0) || doc.has_parsed_markdown;
 }
 
 function isDocumentSelectable(row: DocumentItem): boolean {
@@ -2293,13 +2352,55 @@ const drawerSize = computed(() => (window.innerWidth <= 768 ? "100%" : "720px"))
 const editingChunkId = ref<number | null>(null);
 const editingChunkContent = ref("");
 const savingChunkId = ref<number | null>(null);
+const showParsedMarkdownDialog = ref(false);
+const parsedMarkdownLoading = ref(false);
+const parsedMarkdownDownloading = ref(false);
+const parsedMarkdownResult = ref<DocumentMarkdownResult | null>(null);
+const parsedMarkdownHtml = computed(() =>
+  parsedMarkdownResult.value ? renderChunkContent(parsedMarkdownResult.value.content) : ""
+);
 
 async function openChunksDrawer(doc: DocumentItem) {
   selectedChunksDoc.value = doc;
   activeChunkNames.value = [];
+  parsedMarkdownResult.value = null;
   cancelEditChunk();
   showChunksDrawer.value = true;
   await refreshChunks();
+}
+
+async function previewParsedMarkdown() {
+  if (!selectedChunksDoc.value?.has_parsed_markdown) return;
+  parsedMarkdownLoading.value = true;
+  showParsedMarkdownDialog.value = true;
+  try {
+    parsedMarkdownResult.value = await getDocumentParsedMarkdown(selectedChunksDoc.value.id);
+  } catch {
+    parsedMarkdownResult.value = null;
+    showParsedMarkdownDialog.value = false;
+    ElMessage.error("Markdown 解析结果加载失败");
+  } finally {
+    parsedMarkdownLoading.value = false;
+  }
+}
+
+function parsedMarkdownDownloadFilename(doc: DocumentItem): string {
+  const basename = doc.filename.replace(/\.[^.]+$/, "").trim() || "document";
+  return `${basename}-parsed.md`;
+}
+
+async function downloadParsedMarkdown() {
+  const doc = selectedChunksDoc.value;
+  if (!doc?.has_parsed_markdown) return;
+  parsedMarkdownDownloading.value = true;
+  try {
+    const blob = await fetchBlobFromUrl(getDocumentMarkdownDownloadUrl(doc.id));
+    triggerBrowserDownload(blob, parsedMarkdownDownloadFilename(doc));
+  } catch {
+    ElMessage.error("Markdown 解析结果下载失败");
+  } finally {
+    parsedMarkdownDownloading.value = false;
+  }
 }
 
 async function refreshChunks() {
@@ -3529,9 +3630,34 @@ function rewriteChunkImageUrls(content: string): string {
 
 .chunks-toolbar {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: flex-end;
   padding-bottom: 12px;
   border-bottom: 1px solid #e5e7eb;
+}
+
+.parsed-markdown-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  color: #64748b;
+  background: #f8fafc;
+  font-size: 12px;
+}
+
+.parsed-markdown-preview {
+  min-height: 240px;
+  max-height: 65vh;
+  padding: 20px 24px;
+  overflow: auto;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fff;
 }
 
 .chunks-list {

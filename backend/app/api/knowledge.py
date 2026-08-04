@@ -40,6 +40,7 @@ from app.schemas.knowledge import (
     DocumentBatchParseRequest,
     DocumentBatchParseResponse,
     DocumentListResponse,
+    DocumentMarkdownResponse,
     DocumentResponse,
     FaqKnowledgeListResponse,
     FaqKnowledgeImportResponse,
@@ -54,6 +55,7 @@ from app.services.doc_service import (
     ACTIVE_PARSE_STATUSES,
     DEFAULT_DOCUMENT_CHUNK_CONFIG,
     DEFAULT_DOCUMENT_CHUNK_STRATEGY,
+    clear_document_parsed_result,
     delete_document,
     delete_kb_faq,
     delete_knowledge_base_documents,
@@ -112,6 +114,16 @@ def _is_visible_to_user(kb: KnowledgeBase, user: dict) -> bool:
     if (kb.visibility_mode or "all") != "custom":
         return True
     return int(user.get("id") or 0) in _normalize_visible_user_ids(kb.visible_user_ids or [])
+
+
+async def _get_visible_document(session, doc_id: int, user: dict) -> Document:
+    doc = await session.get(Document, doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    kb = await session.get(KnowledgeBase, doc.knowledge_base_id)
+    if not kb or not _is_visible_to_user(kb, user):
+        raise HTTPException(status_code=404, detail="文档不存在")
+    return doc
 
 
 def _knowledge_base_response(kb: KnowledgeBase, document_count: int = 0) -> KnowledgeBaseResponse:
@@ -1256,6 +1268,7 @@ async def parse_kb_documents_batch(
             doc.status = "queued"
             doc.error_message = None
             doc.chunk_count = 0
+            clear_document_parsed_result(doc)
             queued += 1
             enqueue_jobs.append((doc.id, kb_id))
             docs.append(DocumentResponse.model_validate(doc))
@@ -1477,6 +1490,47 @@ async def get_document_chunks(
         return ChunkListResponse(
             chunks=[ChunkResponse.model_validate(c) for c in chunks],
             total=len(chunks),
+        )
+
+
+@router.get("/documents/{doc_id}/markdown", response_model=DocumentMarkdownResponse)
+async def get_document_parsed_markdown(
+    doc_id: int,
+    user: dict = Depends(get_current_user),
+):
+    async with async_session() as session:
+        doc = await _get_visible_document(session, doc_id, user)
+        if not doc.has_parsed_markdown:
+            raise HTTPException(status_code=404, detail="Markdown 解析结果不存在，请先解析文档")
+        return DocumentMarkdownResponse(
+            document_id=doc.id,
+            filename=doc.filename,
+            content=doc.parsed_markdown or "",
+            parse_engine=doc.parse_engine,
+            parse_model=doc.parse_model,
+            parse_version=doc.parse_version,
+            parse_metadata=doc.parse_metadata or {},
+            parsed_at=doc.parsed_at,
+        )
+
+
+@router.get("/documents/{doc_id}/markdown/download")
+async def download_document_parsed_markdown(
+    doc_id: int,
+    user: dict = Depends(get_current_user),
+):
+    async with async_session() as session:
+        doc = await _get_visible_document(session, doc_id, user)
+        if not doc.has_parsed_markdown:
+            raise HTTPException(status_code=404, detail="Markdown 解析结果不存在，请先解析文档")
+        filename = f"{Path(doc.filename).stem or 'document'}-parsed.md"
+        return Response(
+            content=(doc.parsed_markdown or "").encode("utf-8"),
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Content-Disposition": content_disposition("attachment", filename),
+                "Cache-Control": "no-store",
+            },
         )
 
 

@@ -71,9 +71,24 @@ class Document(Base):
         nullable=False,
         server_default="{}",
     )
+    parsed_markdown: Mapped[str | None] = mapped_column(Text, nullable=True)
+    parse_engine: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    parse_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    parse_version: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    parse_metadata: Mapped[dict] = mapped_column(
+        JSONB,
+        default=dict,
+        nullable=False,
+        server_default="{}",
+    )
+    parsed_at: Mapped[DateTime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[DateTime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+    @property
+    def has_parsed_markdown(self) -> bool:
+        return bool((self.parsed_markdown or "").strip())
 
 
 class DocumentChunk(Base):

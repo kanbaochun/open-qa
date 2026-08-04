@@ -14,7 +14,7 @@
 | 数据 | 实际落点 | 说明 |
 | --- | --- | --- |
 | 原始文件 | 本地 `backend/uploads/` + MinIO | 同一份原文件保存两份；解析时以 MinIO 为准 |
-| 解析后的完整 Markdown | 不单独持久化 | 只作为进程内中间结果；最终保存在各切片的 `chunk_content` 中 |
+| 解析后的完整 Markdown | PostgreSQL `documents.parsed_markdown` | 解析完成、进入切片前即保存；可在切片页面预览或下载 |
 | 解析产生的图片 | MinIO `images/...` | URL 被写回 Markdown，最终随切片正文落库 |
 | 文档元数据和状态 | PostgreSQL `documents` | 包括文件名、MinIO 地址、状态、切片数和错误信息 |
 | 切片、摘要、检索文本 | PostgreSQL `document_chunks` | 每个切片一行 |
@@ -41,7 +41,8 @@ flowchart TD
     L --> M{文件类型}
     M -->|CSV/XLSX| N[按表格记录直接构造切片]
     M -->|其他格式| O[解析成 Markdown]
-    O --> P[documents: chunking]
+    O --> O1[保存完整 Markdown 与解析元数据]
+    O1 --> P[documents: chunking]
     N --> P
     P --> Q[生成 ChunkItem: summary + content]
     Q --> R[组装 search_chunk]
@@ -161,7 +162,7 @@ failed <──────────── 任一步异常 ──────�
 | `completed` | 新切片写入完成，允许参与检索 |
 | `failed` | 任一步失败；具体原因写入 `error_message` |
 
-重新解析时，提交阶段就会清空 `error_message` 并把 `chunk_count` 置 0。旧切片并不会在此时删除，而是在新向量全部生成成功之后，于落库事务中统一替换。
+重新解析时，提交阶段就会清空 `error_message`、`chunk_count` 以及上一版 Markdown 解析结果，避免预览到与本次任务不一致的旧中间产物。旧切片并不会在此时删除，而是在新向量全部生成成功之后，于落库事务中统一替换。
 
 ### 4.3 队列模型与重启恢复
 
@@ -184,7 +185,7 @@ failed <──────────── 任一步异常 ──────�
 | `.doc` | LibreOffice 转 PDF，再走 PDF 解析 | 调用 `soffice --headless` 生成临时 PDF，后续与普通 PDF 完全共用解析流程；运行环境必须安装 LibreOffice 或配置 `SOFFICE_BINARY` |
 | `.docx` | `python-docx` 本地解析 | 按段落和表格原始顺序输出；识别标题、列表；表格转 HTML；内嵌图片上传 MinIO 后写 Markdown URL |
 | `.wps` | 本地 WPS 分支 | 若是 docx-like ZIP 则按 DOCX 解析；否则从二进制中抽取 UTF-16LE/ASCII 可读文本，扫描件、加密或复杂压缩内容可能失败 |
-| `.pdf` | 可读 PDF 本地解析，失败回退 MarkItDown | `pdfplumber` 提取正文和表格，过滤页眉页脚区域；图片经 PyMuPDF/pdfplumber 渲染并上传 MinIO；扫描 PDF 回退 MarkItDown/OCR 插件 |
+| `.pdf` | 可读 PDF 本地解析，扫描版回退 MinerU VLM | `pdfplumber` 提取正文和表格，过滤页眉页脚区域；图片经 PyMuPDF/pdfplumber 渲染并上传 MinIO；文本层不可读时切换 `mineru_vlm`，默认使用 `qwen3.6-flash` |
 | `.ofd` | 电子发票 XML 优先，否则转 PDF | 当前优先只识别 `original_invoice.xml` 并结构化为 Markdown；其他 OFD 回退 easyofd 转 PDF，再进入 PDF 分支 |
 | `.ods` | MarkItDown | 作为普通文档解析，不走逐行表格切片 |
 | 图片 | MarkItDown + LLM 图片描述 | 使用专门中文提示词描述主体、文字、表格、票据等，关闭思考取决于配置 |
@@ -198,7 +199,7 @@ PDF 本地解析的结构：
 - 识别到的表格从正文字符中排除，再整体转为 HTML `<table>`，避免正文与表格重复。
 - 抽取图片时会过滤不可解码和近乎纯黑的异常图片；单张图片失败不会中断整份 PDF。
 
-所有解析图片上传至独立的 `images/{随机目录}/...`，最终 URL 嵌入 Markdown。完整 Markdown 不另存一列，因此切片后若要还原全文，只能按 `chunk_index` 拼接 `chunk_content`；LLM 重叠切片可能导致重复行。
+所有解析图片上传至独立的 `images/{随机目录}/...`，最终 URL 嵌入 Markdown。完整 Markdown 会在解析成功后、切片开始前写入 `documents.parsed_markdown`，因此即使后续切片或 Embedding 失败，仍可查看本次成功产出的解析中间结果，无需通过切片反向拼接全文。
 
 ### 5.1 已存在但未进入主链路的解析代码
 
@@ -318,6 +319,24 @@ knowledge_bases 1 ───── N documents 1 ───── N document_chunk
 
 当前只有 `document_id` 普通索引；没有 `(document_id, chunk_index)` 唯一约束，也没有 HNSW/IVFFlat 向量索引。向量查询直接按 cosine distance 排序，数据量增大后需要单独评估索引策略。
 
+`documents` 同时保存解析中间结果：
+
+| 字段 | 含义 |
+| --- | --- |
+| `parsed_markdown` | 解析器输出的完整 Markdown，不放入文档列表响应 |
+| `parse_engine` | 实际解析器，例如 `readable_pdf`、`mineru_vlm` |
+| `parse_model` | VLM 等解析路径使用的模型；本地解析可为空 |
+| `parse_version` | 解析器实现版本 |
+| `parse_metadata` | 页数、路由原因等结构化解析元数据 |
+| `parsed_at` | 本次解析产物写入时间 |
+
+文档列表只返回 `has_parsed_markdown` 和解析器摘要信息，避免把大段 Markdown 混入分页响应。正文通过独立接口按需读取：
+
+- `GET /api/knowledge/documents/{doc_id}/markdown`：返回数据库中的 Markdown 与解析元数据，用于前端预览。
+- `GET /api/knowledge/documents/{doc_id}/markdown/download`：以 UTF-8 `text/markdown` 附件下载，文件名为 `{原文件名}-parsed.md`。
+
+两个接口都会校验当前用户对所属知识库的可见性，不存在、无权限或尚未产出 Markdown 时返回 404。前端在“查看切片”抽屉提供预览和下载按钮；预览使用与切片一致的 Markdown 渲染及 HTML 清洗逻辑。
+
 ### 7.2 替换旧切片
 
 Embedding 全部生成且数量校验一致后，才开启新数据库会话：
@@ -383,9 +402,9 @@ Embedding 全部生成且数量校验一致后，才开启新数据库会话：
 
 队列去重只在本进程有效，数据库也没有任务租约、抢占或幂等锁。部署多个 Uvicorn worker/副本时可能重复解析和互相覆盖切片。
 
-### P1：完整解析结果不可追溯
+### P1：解析结果已保存当前版本，但尚未版本化
 
-完整 Markdown 和解析器版本/参数没有单独保存。发生切片丢内容、解析结果变化或需要重新切片时，只能重新下载原文件再解析，无法区分“解析变化”和“切片变化”。建议增加解析产物或版本化中间层。
+当前会保存最新一次完整 Markdown、解析器/模型/版本和解析元数据，可用于预览、下载和定位切片问题；重新解析开始时会清空旧结果，并在新解析成功后覆盖。系统尚未保留历史版本，也尚未提供“直接使用已存 Markdown 重新切片”的入口。迁移前已完成的旧文档不会自动回填，需重新解析后才会出现预览和下载按钮。
 
 ### P1：LLM 分批切片可能局部漏内容
 
@@ -452,7 +471,7 @@ LLM 返回范围的完整覆盖主要靠 prompt 约束。代码会把最后一�
 2. 增加 LLM 行号范围的无缝覆盖校验和批次级确定性回退。
 3. 对齐切片上限与 Embedding 上限，消除静默截断。
 4. 将队列改为具备数据库租约或外部 broker 的可靠任务系统，确保多实例幂等。
-5. 保存解析后的 Markdown、解析器版本和解析参数，使“重新切片”不必“重新解析”。
+5. 在现有最新解析结果之上增加版本历史，并支持直接使用已存 Markdown 重新切片。
 6. 为解析图片增加任务级对象清单和成功/失败补偿清理。
 7. 补服务端文件大小、魔数和压缩资源限制，并按数据量规划 pgvector ANN 索引。
 8. 清理 Milvus、远程解析和格式支持方面的历史残留，统一前后端能力声明。

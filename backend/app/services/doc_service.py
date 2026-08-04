@@ -4,7 +4,7 @@ import asyncio
 import base64
 import csv
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 import html
 from html.parser import HTMLParser
 from io import BytesIO, StringIO
@@ -3230,6 +3230,26 @@ async def save_markdown_document(kb_id: int, title: str, content: str) -> Docume
     )
 
 
+def clear_document_parsed_result(doc: Document) -> None:
+    """Clear stale parser output before a new parse attempt starts."""
+    doc.parsed_markdown = None
+    doc.parse_engine = None
+    doc.parse_model = None
+    doc.parse_version = None
+    doc.parse_metadata = {}
+    doc.parsed_at = None
+
+
+def apply_document_parsed_result(doc: Document, parsed: ParsedDocument) -> None:
+    """Persist the parser output without coupling chunk storage to parser internals."""
+    doc.parsed_markdown = parsed.markdown
+    doc.parse_engine = parsed.parser or None
+    doc.parse_model = parsed.model or None
+    doc.parse_version = parsed.parser_version or None
+    doc.parse_metadata = dict(parsed.metadata or {})
+    doc.parsed_at = datetime.now(timezone.utc)
+
+
 async def start_document_parse(doc_id: int, kb_id: int) -> DocumentResponse | None:
     """Mark a document as queued before the parse worker starts."""
     async with async_session() as session:
@@ -3247,6 +3267,7 @@ async def start_document_parse(doc_id: int, kb_id: int) -> DocumentResponse | No
         doc.status = "queued"
         doc.error_message = None
         doc.chunk_count = 0
+        clear_document_parsed_result(doc)
         await session.commit()
         await session.refresh(doc)
         return DocumentResponse.model_validate(doc)
@@ -3264,6 +3285,7 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
 
         doc.status = "queued"
         doc.chunk_count = 0
+        clear_document_parsed_result(doc)
         await session.commit()
         await session.refresh(doc)
 
@@ -3290,6 +3312,7 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
                     doc.status = "parsing"
                     await session.commit()
 
+            parsed: ParsedDocument | None = None
             if is_spreadsheet_file(filename):
                 text = ""
             else:
@@ -3310,6 +3333,8 @@ async def parse_document_to_kb(doc_id: int, kb_id: int) -> DocumentResponse | No
             doc = await session.get(Document, doc_id)
             if doc:
                 doc.status = "chunking"
+                if parsed is not None:
+                    apply_document_parsed_result(doc, parsed)
                 await session.commit()
 
         if is_spreadsheet_file(filename):
@@ -3441,6 +3466,7 @@ async def ingest_document_to_kb(
                     doc.status = "parsing"
                     await session.commit()
 
+            parsed: ParsedDocument | None = None
             if is_spreadsheet_file(file.filename):
                 text = ""
             else:
@@ -3467,6 +3493,8 @@ async def ingest_document_to_kb(
             doc = await session.get(Document, doc_id)
             if doc:
                 doc.status = "chunking"
+                if parsed is not None:
+                    apply_document_parsed_result(doc, parsed)
                 await session.commit()
 
         # Chunk text

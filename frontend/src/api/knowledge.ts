@@ -29,6 +29,11 @@ export interface DocumentItem {
   chunk_count: number;
   chunk_strategy: string;
   chunk_config: Record<string, any>;
+  has_parsed_markdown: boolean;
+  parse_engine?: string | null;
+  parse_model?: string | null;
+  parse_version?: string | null;
+  parsed_at?: string | null;
   created_at: string;
 }
 
@@ -52,6 +57,17 @@ export interface DocumentDownloadLinkResponse {
   public_url?: string | null;
   proxy_url?: string | null;
   expires_in?: number | null;
+}
+
+export interface DocumentMarkdownResult {
+  document_id: number;
+  filename: string;
+  content: string;
+  parse_engine?: string | null;
+  parse_model?: string | null;
+  parse_version?: string | null;
+  parse_metadata: Record<string, unknown>;
+  parsed_at?: string | null;
 }
 
 export interface EmbeddingModelConfig {
@@ -442,6 +458,15 @@ export async function getDocumentChunks(
   return res.data;
 }
 
+export async function getDocumentParsedMarkdown(
+  docId: number
+): Promise<DocumentMarkdownResult> {
+  const res = await client.get<DocumentMarkdownResult>(
+    `/knowledge/documents/${docId}/markdown`
+  );
+  return res.data;
+}
+
 export async function updateDocumentChunk(
   docId: number,
   chunkId: number,
@@ -585,6 +610,10 @@ export function getPreviewUrl(kbId: number, docId: number): string {
 
 export function getDocumentDownloadProxyUrl(kbId: number, docId: number): string {
   return withToken(apiUrl(`/knowledge/bases/${kbId}/documents/${docId}/download-proxy`));
+}
+
+export function getDocumentMarkdownDownloadUrl(docId: number): string {
+  return withToken(apiUrl(`/knowledge/documents/${docId}/markdown/download`));
 }
 
 export function getDocumentPreviewUrl(kbId: number, doc: DocumentItem): string {

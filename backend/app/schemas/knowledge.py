@@ -60,6 +60,11 @@ class DocumentResponse(BaseModel):
     chunk_count: int
     chunk_strategy: str
     chunk_config: dict
+    has_parsed_markdown: bool = False
+    parse_engine: str | None = None
+    parse_model: str | None = None
+    parse_version: str | None = None
+    parsed_at: datetime | None = None
     created_at: datetime
 
 
@@ -79,6 +84,17 @@ class DocumentBatchParseResponse(BaseModel):
     documents: list[DocumentResponse]
     total: int
     queued: int
+
+
+class DocumentMarkdownResponse(BaseModel):
+    document_id: int
+    filename: str
+    content: str
+    parse_engine: str | None = None
+    parse_model: str | None = None
+    parse_version: str | None = None
+    parse_metadata: dict = Field(default_factory=dict)
+    parsed_at: datetime | None = None
 
 
 # ── 常见问题知识 ────────────────────────────────────────
