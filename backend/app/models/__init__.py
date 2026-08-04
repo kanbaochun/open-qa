@@ -10,6 +10,7 @@ from app.models.account import (
 )
 from app.models.base import Base
 from app.models.chat import ConsultationMetric, Conversation, Message
+from app.models.hindsight_memory import HindsightMemoryOutbox
 from app.models.consult_page import ConsultPageConfig
 from app.models.knowledge import Document, DocumentChunk, KnowledgeBase, KnowledgeFaq, KnowledgeFaqChunk
 from app.models.quality import MessageQualityFeedback
@@ -31,6 +32,7 @@ __all__ = [
     "Conversation",
     "Message",
     "ConsultationMetric",
+    "HindsightMemoryOutbox",
     "ConsultPageConfig",
     "Document",
     "DocumentChunk",

@@ -16,6 +16,16 @@ from langchain_anthropic import ChatAnthropic
 from langchain_openai import ChatOpenAI
 
 from app.config import settings
+from app.core.hindsight_memory import (
+    HINDSIGHT_PRIVATE_TOOL_NAMES,
+    MEMORY_USAGE_PROMPT,
+    append_memory_context,
+    create_memory_tools,
+    current_user_query,
+    hindsight_should_inject,
+    recall_memory_context,
+    trim_messages_to_recent_turns,
+)
 from app.schemas.agent_prompt import AGENT_SYSTEM_PROMPT
 from app.services.doc_service import (
     get_chunk_search_items_by_document_and_indices,
@@ -212,6 +222,7 @@ def create_agent(
     system_prompt: str | None = None,
     agent_skill_files: dict[str, dict[str, str]] | None = None,
     work_dir: Path | None = None,
+    memory_bank_id: str | None = None,
 ):
     """Create a DeepAgent with knowledge search tools.
 
@@ -479,9 +490,12 @@ def create_agent(
     tools = [bm25_search, vector_search, find_chunk_by_id, search_uploaded_skills]
     if settings.GRAPH_RETRIEVAL_ENABLED:
         tools.append(graph_search)
+    memory_tools = create_memory_tools(memory_bank_id)
+    tools.extend(memory_tools)
 
     combined_system_prompt = (
         (system_prompt or AGENT_SYSTEM_PROMPT)
+        + (MEMORY_USAGE_PROMPT if memory_tools and MEMORY_USAGE_PROMPT not in (system_prompt or "") else "")
         + NO_REPEAT_TOOL_CALL_PROMPT
         + MARKDOWN_LINK_FORMAT_PROMPT
     )
@@ -504,6 +518,7 @@ async def stream_agent_response(
     knowledge_base_ids: list[int] | None = None,
     system_prompt: str | None = None,
     model_config: dict | None = None,
+    memory_bank_id: str | None = None,
 ):
     """Stream agent responses as structured (event_type, data_dict) tuples.
 
@@ -520,17 +535,27 @@ async def stream_agent_response(
     full_thinking: list[str] = []
     tool_call_args_map: dict[str, dict] = {}
     loop = asyncio.get_running_loop()
-    agent_skill_files = await build_enabled_agent_skill_files()
+    agent_skill_files, memory_context = await asyncio.gather(
+        build_enabled_agent_skill_files(),
+        recall_memory_context(memory_bank_id, current_user_query(messages)),
+    )
     work_dir = LLM_WIKI_DIR if should_use_llm_wiki_dir(messages) else AGENT_TMP_DIR
+    effective_system_prompt = append_memory_context(system_prompt or AGENT_SYSTEM_PROMPT, memory_context)
+    effective_messages = (
+        trim_messages_to_recent_turns(messages)
+        if memory_bank_id and hindsight_should_inject()
+        else messages
+    )
 
     agent = create_agent(
         knowledge_base_id=knowledge_base_id,
         knowledge_base_ids=knowledge_base_ids,
         tool_loop=loop,
-        system_prompt=system_prompt,
+        system_prompt=effective_system_prompt,
         model_config=model_config,
         agent_skill_files=agent_skill_files,
         work_dir=work_dir,
+        memory_bank_id=memory_bank_id,
     )
     queue: asyncio.Queue = asyncio.Queue()
 
@@ -540,7 +565,7 @@ async def stream_agent_response(
 
         try:
             for mode, data in agent.stream(
-                {"messages": messages, "files": agent_skill_files},
+                {"messages": effective_messages, "files": agent_skill_files},
                 stream_mode=["messages", "updates"],
             ):
                 emit(("item", mode, data))
@@ -590,6 +615,8 @@ async def stream_agent_response(
             if "tools" in data:
                 for msg in data["tools"].get("messages", []):
                     if isinstance(msg, ToolMessage):
+                        if msg.name in HINDSIGHT_PRIVATE_TOOL_NAMES:
+                            continue
                         args = tool_call_args_map.get(msg.tool_call_id, {})
                         content = format_tool_content_for_client(msg.content)
                         yield ("tool_result", {

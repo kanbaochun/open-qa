@@ -111,6 +111,8 @@ ARM64 机器如果镜像支持 ARM64，可在 `docker run` 中增加：
 
 ## 3. 后端配置
 
+如启用 Hindsight 长期记忆，请同时完成 [Hindsight 长期记忆接入](./hindsight-memory-integration.md) 中的配置。生产环境必须替换 `HINDSIGHT_BANK_SECRET`；数据库迁移会创建异步 Retain 所需的 Outbox 表。
+
 ### 3.1 创建环境变量
 
 ```bash

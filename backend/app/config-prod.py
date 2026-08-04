@@ -22,6 +22,27 @@ class Settings(BaseSettings):
     LLM_REWRITE_TIMEOUT_SECONDS: float = 30.0
     LLM_STREAM_IDLE_TIMEOUT_SECONDS: float = 60.0
 
+    # Hindsight 长期记忆
+    HINDSIGHT_ENABLED: bool = True
+    HINDSIGHT_MODE: str = "full"
+    HINDSIGHT_BASE_URL: str = "http://10.200.3.128:8018"
+    HINDSIGHT_API_KEY: str = ""
+    HINDSIGHT_BANK_NAMESPACE: str = "openqa"
+    HINDSIGHT_BANK_SECRET: str = "open-qa-local-memory-secret"
+    HINDSIGHT_TIMEOUT_SECONDS: float = 3.0
+    HINDSIGHT_RECALL_BUDGET: str = "low"
+    HINDSIGHT_RECALL_MAX_TOKENS: int = 1200
+    HINDSIGHT_RECALL_MAX_RESULTS: int = 8
+    HINDSIGHT_RECENT_TURNS: int = 6
+    HINDSIGHT_AGENT_RECALL_TOOL: bool = True
+    HINDSIGHT_RETAIN_ASYNC: bool = True
+    HINDSIGHT_RETAIN_EXTRACTION_MODE: str = "concise"
+    HINDSIGHT_ENABLE_OBSERVATIONS: bool = True
+    HINDSIGHT_PERSIST_GUESTS: bool = False
+    HINDSIGHT_PUBLIC_LONG_TERM_ENABLED: bool = False
+    HINDSIGHT_OUTBOX_POLL_SECONDS: float = 2.0
+    HINDSIGHT_OUTBOX_MAX_RETRIES: int = 5
+
     # 向量模型配置
     # EMBEDDING_URL: str = "http://models.test.cai-inc.com/bge-m3/v1/embeddings"
     EMBEDDING_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings"

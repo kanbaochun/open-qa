@@ -8,7 +8,9 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.exc import ProgrammingError
 from starlette.responses import StreamingResponse
+from app.config import settings
 from app.core.agent import stream_agent_response
+from app.core.hindsight_memory import build_memory_bank_id
 from app.core.security import get_current_user
 from app.api.consult_page import (
     ensure_public_robot_enabled,
@@ -20,6 +22,7 @@ from app.models.base import async_session
 from app.models.chat import ConsultationMetric
 from app.models.knowledge import KnowledgeBase
 from app.services.service_record_service import create_service_record
+from app.services.hindsight_memory_service import enqueue_turn_memory
 from app.services.sensitive_word_service import find_sensitive_word
 
 logger = logging.getLogger(__name__)
@@ -150,7 +153,7 @@ async def _ensure_knowledge_bases(knowledge_base_ids: list[int]) -> None:
 
 @router.post("/stream")
 async def stream_chat_endpoint(body: dict, user: dict = Depends(get_current_user)):
-    return await _stream_chat(body)
+    return await _stream_chat(body, authenticated_user=user)
 
 
 @router.post("/public-stream")
@@ -160,7 +163,7 @@ async def public_stream_chat_endpoint(body: dict):
 
 @router.post("/direct-stream")
 async def direct_stream_chat_endpoint(body: dict, user: dict = Depends(get_current_user)):
-    return await _stream_direct_chat(body, source="admin")
+    return await _stream_direct_chat(body, source="admin", authenticated_user=user)
 
 
 @router.post("/public-direct-stream")
@@ -168,7 +171,28 @@ async def public_direct_stream_chat_endpoint(body: dict):
     return await _stream_direct_chat(body, source="consult")
 
 
-async def _stream_direct_chat(body: dict, source: str):
+def _resolve_memory_identity(
+    *,
+    authenticated_user: dict[str, Any] | None,
+    request_source: str,
+    requested_user_id: str,
+    requested_user_type: str,
+) -> tuple[str, str] | None:
+    if authenticated_user:
+        user_id = str(authenticated_user.get("id") or "").strip()
+        return (f"account:{user_id}", "formal") if user_id else None
+    if request_source != "consult" or not settings.HINDSIGHT_PUBLIC_LONG_TERM_ENABLED:
+        return None
+    if requested_user_type == "guest" and not settings.HINDSIGHT_PERSIST_GUESTS:
+        return None
+    return (f"public:{requested_user_id}", requested_user_type) if requested_user_id else None
+
+
+async def _stream_direct_chat(
+    body: dict,
+    source: str,
+    authenticated_user: dict[str, Any] | None = None,
+):
     content = str(body.get("content", "")).strip()
     images = _parse_image_inputs(body.get("images"))
     chat_history = _parse_history(body.get("history"))
@@ -180,6 +204,13 @@ async def _stream_direct_chat(body: dict, source: str):
     assistant_message_id = str(body.get("assistant_message_id") or f"msg_assistant_{uuid4().hex}").strip()[:120]
     robot_id = str(body.get("robot_id") or "").strip()[:120]
     robot_name = str(body.get("robot_name") or "").strip()[:120]
+    memory_identity = _resolve_memory_identity(
+        authenticated_user=authenticated_user,
+        request_source=request_source,
+        requested_user_id=user_id,
+        requested_user_type=user_type,
+    )
+    memory_bank_id = build_memory_bank_id(robot_id or "default", memory_identity[0]) if memory_identity else None
 
     if not content and not images:
         raise HTTPException(status_code=400, detail="Content is required")
@@ -256,6 +287,7 @@ async def _stream_direct_chat(body: dict, source: str):
                     knowledge_base_ids=[],
                     system_prompt=prompts.get("answer"),
                     model_config=model_config,
+                    memory_bank_id=memory_bank_id,
                 ):
                     if event_type == "token":
                         chunk = str(data.get("content", ""))
@@ -283,6 +315,18 @@ async def _stream_direct_chat(body: dict, source: str):
                 error_message=error_message,
             )
             await save_service_record(answer or error_message)
+            if status == "success" and not blocked_reply and answer:
+                await enqueue_turn_memory(
+                    bank_id=memory_bank_id,
+                    service_id=service_id,
+                    user_message_id=user_message_id,
+                    assistant_message_id=assistant_message_id,
+                    robot_id=robot_id or "default",
+                    user_id=memory_identity[0] if memory_identity else "",
+                    user_type=memory_identity[1] if memory_identity else user_type,
+                    question=content or "[图片]",
+                    answer=answer,
+                )
 
     return StreamingResponse(
         event_stream(),
@@ -295,7 +339,7 @@ async def _stream_direct_chat(body: dict, source: str):
     )
 
 
-async def _stream_chat(body: dict):
+async def _stream_chat(body: dict, authenticated_user: dict[str, Any] | None = None):
     content = str(body.get("content", "")).strip()
     images = _parse_image_inputs(body.get("images"))
     knowledge_base_ids = _parse_int_list(body.get("knowledge_base_ids"), "knowledge_base_ids")
@@ -308,6 +352,13 @@ async def _stream_chat(body: dict):
     assistant_message_id = str(body.get("assistant_message_id") or f"msg_assistant_{uuid4().hex}").strip()[:120]
     robot_id = str(body.get("robot_id") or "").strip()[:120]
     robot_name = str(body.get("robot_name") or "").strip()[:120]
+    memory_identity = _resolve_memory_identity(
+        authenticated_user=authenticated_user,
+        request_source=source,
+        requested_user_id=user_id,
+        requested_user_type=user_type,
+    )
+    memory_bank_id = build_memory_bank_id(robot_id or "default", memory_identity[0]) if memory_identity else None
 
     if not content and not images:
         raise HTTPException(status_code=400, detail="Content is required")
@@ -385,6 +436,7 @@ async def _stream_chat(body: dict):
                     knowledge_base_ids=knowledge_base_ids,
                     system_prompt=prompts.get("answer"),
                     model_config=model_config,
+                    memory_bank_id=memory_bank_id,
                 ):
                     if event_type == "token":
                         answer += str(data.get("content", ""))
@@ -408,6 +460,18 @@ async def _stream_chat(body: dict):
                 error_message=error_message,
             )
             await save_service_record(answer or error_message)
+            if status == "success" and not blocked_reply and answer:
+                await enqueue_turn_memory(
+                    bank_id=memory_bank_id,
+                    service_id=service_id,
+                    user_message_id=user_message_id,
+                    assistant_message_id=assistant_message_id,
+                    robot_id=robot_id or "default",
+                    user_id=memory_identity[0] if memory_identity else "",
+                    user_type=memory_identity[1] if memory_identity else user_type,
+                    question=content or "[图片]",
+                    answer=answer,
+                )
 
     return StreamingResponse(
         event_stream(),

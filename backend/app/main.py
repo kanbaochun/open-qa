@@ -17,6 +17,11 @@ from app.api.service_records import router as service_records_router
 from app.api.skills import router as skills_router
 from app.api.sensitive_words import router as sensitive_words_router
 from app.models.base import engine
+from app.core.hindsight_memory import close_hindsight_client
+from app.services.hindsight_memory_service import (
+    start_hindsight_memory_worker,
+    stop_hindsight_memory_worker,
+)
 from app.services.parse_queue import (
     enqueue_pending_document_parses,
     start_parse_worker,
@@ -51,6 +56,7 @@ async def _annotation_scheduler():
 async def lifespan(app: FastAPI):
     global annotation_task
     start_parse_worker()
+    start_hindsight_memory_worker()
     annotation_task = asyncio.create_task(_annotation_scheduler())
 
     try:
@@ -66,6 +72,8 @@ async def lifespan(app: FastAPI):
     if annotation_task:
         annotation_task.cancel()
     await stop_parse_worker()
+    await stop_hindsight_memory_worker()
+    close_hindsight_client()
     await engine.dispose()
 
 
