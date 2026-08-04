@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+from datetime import datetime, timezone
 from html import escape
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
+from zoneinfo import ZoneInfo
 
 from hindsight_client import Hindsight
 from hindsight_langgraph import create_hindsight_tools
@@ -22,8 +24,11 @@ HINDSIGHT_PRIVATE_TOOL_NAMES = frozenset(
 VALID_HINDSIGHT_MODES = frozenset({"off", "shadow", "recall", "full"})
 _client: Hindsight | None = None
 _ensured_banks: set[str] = set()
+BEIJING_TIMEZONE = ZoneInfo("Asia/Shanghai")
 
 DEFAULT_RETAIN_MISSION = """只提取与用户长期交互有关的信息：用户明确提供的身份、角色、偏好、长期目标、业务约束、选择、决定，以及已执行操作的明确结果。忽略寒暄、感谢、临时表达、用户单纯提出的问题、知识库原文、工具参数、敏感凭据，以及未经用户确认的助手业务结论。"""
+
+DEFAULT_OBSERVATIONS_MISSION = """跟踪新事实中值得长期记住的用户身份、偏好、目标、约束、决定、操作结果及反复出现的模式。所有新建或更新的 observation 文本及其生成理由必须使用简体中文；即使来源事实或已有 observation 是英文，也要将自然语言内容翻译为简体中文，同时保留产品名、组织名、代码标识符等专有名词的原始写法。"""
 
 MEMORY_USAGE_PROMPT = """
 
@@ -196,6 +201,7 @@ async def retain_memory_item(
     context: str,
     metadata: dict[str, str],
     tags: list[str],
+    timestamp: datetime | None = None,
 ) -> None:
     """Submit one idempotent retain operation to Hindsight."""
     client = _get_client()
@@ -206,12 +212,18 @@ async def retain_memory_item(
             retain_mission=DEFAULT_RETAIN_MISSION,
             retain_extraction_mode=str(settings.HINDSIGHT_RETAIN_EXTRACTION_MODE or "concise"),
             enable_observations=bool(settings.HINDSIGHT_ENABLE_OBSERVATIONS),
+            observations_mission=DEFAULT_OBSERVATIONS_MISSION,
             reflect_mission="基于用户的长期偏好、事实、决定和交互经验进行审慎总结，不把记忆当作权威业务知识。",
         )
         _ensured_banks.add(bank_id)
+    memory_timestamp = timestamp or datetime.now(timezone.utc)
+    if memory_timestamp.tzinfo is None or memory_timestamp.utcoffset() is None:
+        memory_timestamp = memory_timestamp.replace(tzinfo=timezone.utc)
+
     await client.aretain(
         bank_id=bank_id,
         content=content,
+        timestamp=memory_timestamp.astimezone(BEIJING_TIMEZONE),
         context=context,
         document_id=document_id,
         metadata=metadata,

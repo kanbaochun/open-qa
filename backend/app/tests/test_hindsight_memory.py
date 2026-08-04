@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -134,14 +135,18 @@ async def test_retain_ensures_bank_and_uses_idempotent_operation(monkeypatch: py
         "context": "Open QA 问答",
         "metadata": {"source": "open-qa"},
         "tags": ["chat"],
+        "timestamp": datetime(2026, 8, 4, 12, 0, tzinfo=timezone.utc),
     }
 
     await hindsight_memory.retain_memory_item(**kwargs)
     await hindsight_memory.retain_memory_item(**kwargs)
 
     assert [name for name, _ in calls] == ["bank", "retain", "retain"]
+    assert calls[0][1]["observations_mission"] == hindsight_memory.DEFAULT_OBSERVATIONS_MISSION
+    assert "必须使用简体中文" in calls[0][1]["observations_mission"]
     assert calls[1][1]["operation_id"] == calls[2][1]["operation_id"]
     assert calls[1][1]["update_mode"] == "replace"
+    assert calls[1][1]["timestamp"].isoformat() == "2026-08-04T20:00:00+08:00"
 
 
 def test_memory_tools_only_expose_recall(monkeypatch: pytest.MonkeyPatch):

@@ -121,6 +121,7 @@ async def _claim_next_item() -> dict | None:
             "context": item.context,
             "metadata": dict(item.memory_metadata or {}),
             "tags": list(item.tags or []),
+            "timestamp": item.created_at,
             "attempts": item.attempts,
         }
         await session.commit()
@@ -158,6 +159,7 @@ async def _deliver_one() -> bool:
             context=item["context"],
             metadata=item["metadata"],
             tags=item["tags"],
+            timestamp=item["timestamp"],
         )
     except Exception as exc:
         logger.exception("Hindsight retain delivery failed for outbox %s", item["id"])
