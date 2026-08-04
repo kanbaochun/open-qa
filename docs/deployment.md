@@ -30,8 +30,9 @@ docker --version
 - Docker：用于 PostgreSQL/MinIO
 - Nginx：用于线上静态文件和 `/api` 代理
 
-文档解析不再依赖 LibreOffice。`.doc` 和 `.ppt` 老格式需要先转换为 `.docx`
-和 `.pptx` 后上传；`.odt` 和 `.rtf` 当前不支持。
+Office 文档统一 PDF 解析依赖 LibreOffice。默认情况下，`.doc`、`.docx`、`.docm`、
+`.ppt`、`.pptx` 和 `.pptm` 会先通过 `soffice` 转为 PDF，再进入 PDF 解析流程；
+`.odt` 和 `.rtf` 当前不支持。
 
 ## 2. 启动基础服务
 
@@ -144,6 +145,7 @@ SOFFICE_BINARY=
 OFFICE_PREVIEW_LIBRARY_PATH=
 
 DOCUMENT_PARSE_ENGINE=readable_pdf
+DOCUMENT_OFFICE_PARSE_MODE=pdf
 DOCUMENT_READABLE_PDF_FALLBACK=mineru_vlm
 DOCUMENT_VLM_PROTOCOL=generic_json
 DOCUMENT_VLM_MODEL=qwen3.6-flash
@@ -160,13 +162,14 @@ DOCUMENT_PARSE_MARKITDOWN_ENABLE_THINKING=false
 - `EMBEDDING_DIM`：向量维度，必须与数据库 `Vector(...)` 维度一致，当前默认 1024。
 - `MINIO_ENDPOINT`：后端访问 MinIO 的内网地址，不要带 `http://`。
 - `MINIO_PUBLIC_BASE_URL`：前端或 Markdown 图片最终访问 MinIO 的地址，需要浏览器可访问。
-- `SOFFICE_BINARY`：Office 原文件预览使用的 `soffice` 路径。留空时自动查找 `soffice`/`libreoffice`；ARM 环境需安装对应架构的 LibreOffice。
+- `SOFFICE_BINARY`：Office 转 PDF 使用的 `soffice` 路径。留空时自动查找 `soffice`/`libreoffice`；ARM 环境需安装对应架构的 LibreOffice。
 - `OFFICE_PREVIEW_LIBRARY_PATH`：LibreOffice 依赖库路径，多个路径用系统路径分隔符连接；通常留空，仅在运行时报动态库缺失时配置。
 - `DOCUMENT_PARSE_ENGINE=readable_pdf`：PDF 默认本地提取可靠文本层；扫描 PDF 自动转入 `mineru_vlm`。
+- `DOCUMENT_OFFICE_PARSE_MODE=pdf`：六类 Word/PowerPoint 文件先转 PDF，再使用 `DOCUMENT_PARSE_ENGINE` 指定的 PDF 解析器。改为 `legacy` 可立即恢复原有独立格式解析分支。
 - `DOCUMENT_READABLE_PDF_FALLBACK=mineru_vlm`：只有文本层不可读时才触发 VLM。
 - `DOCUMENT_VLM_PROTOCOL=generic_json`、`DOCUMENT_VLM_MODEL=qwen3.6-flash`：扫描 PDF 使用通用多模态 JSON 协议和 qwen3.6-flash。
 - 如需恢复原解析方式，可设置 `DOCUMENT_PARSE_ENGINE=markitdown`。
-- `.docx`、`.pptx` 原文件预览会通过 LibreOffice 转 PDF 后在浏览器内展示；文档解析入库仍走 MarkItDown/内置解析链路。
+- `.doc/.docx/.docm/.ppt/.pptx/.pptm` 的统一 PDF 路由只影响解析入库；数据库仍保存原文件，切换为 `legacy` 不需要迁移或重新上传。
 - `.ofd` 文件会先通过 `easyofd` 转成 PDF，再进入 MarkItDown 的 PDF 解析、切片和入库流程。
 - 扫描 PDF 会渲染页面并交给 qwen3.6-flash 识别；可读 PDF 不调用模型。
 

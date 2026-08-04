@@ -28,6 +28,7 @@ PDF 字节
 
 ```env
 DOCUMENT_PARSE_ENGINE=readable_pdf
+DOCUMENT_OFFICE_PARSE_MODE=pdf
 DOCUMENT_READABLE_PDF_FALLBACK=mineru_vlm
 DOCUMENT_VLM_PROTOCOL=generic_json
 DOCUMENT_VLM_MODEL=qwen3.6-flash
@@ -38,6 +39,7 @@ DOCUMENT_VLM_MODEL=qwen3.6-flash
 ```text
 可读 PDF -> readable_pdf
 扫描 PDF/无可靠文本层 -> mineru_vlm -> qwen3.6-flash
+doc/docx/docm/ppt/pptx/pptm -> LibreOffice -> PDF -> 上述同一流程
 其他文件格式 -> 原有解析逻辑
 ```
 
@@ -47,7 +49,7 @@ DOCUMENT_VLM_MODEL=qwen3.6-flash
 DOCUMENT_PARSE_ENGINE=markitdown
 ```
 
-也可以设置 `DOCUMENT_PARSE_ENGINE=mineru_vlm` 强制所有 PDF 使用 VLM。修改配置后重启后端即可。三套解析器返回相同的 `ParsedDocument`，后续切片、Embedding、数据库和向量入库代码不需要切换或迁移。`readable_pdf` 只接管 PDF；Markdown、TXT、Office、OFD 和表格文件仍走原有逻辑。
+也可以设置 `DOCUMENT_PARSE_ENGINE=mineru_vlm` 强制所有 PDF（包括 Office 转换产物）使用 VLM。修改配置后重启后端即可。三套解析器返回相同的 `ParsedDocument`，后续切片、Embedding、数据库和向量入库代码不需要切换或迁移。若需让 Office 恢复原来的独立解析路径，设置 `DOCUMENT_OFFICE_PARSE_MODE=legacy`；该开关不影响 PDF、Markdown、TXT、OFD 和表格文件。
 
 只有 `UnreadablePdfError` 会触发扫描件路由。依赖缺失、PDF 损坏、资源限制或解析器内部错误不会被误判成扫描件。
 

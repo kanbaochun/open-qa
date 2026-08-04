@@ -152,7 +152,7 @@
 
         <section v-else class="chat-view">
           <article
-            v-for="message in renderedMessages"
+            v-for="message in messages"
             :key="message.id"
             class="message-row"
             :class="message.role"
@@ -211,7 +211,7 @@
                     @click="handleMarkdownClick"
                   >
                   </div>
-                  <div v-if="message.messageId !== 'streaming'" class="assistant-actions">
+                  <div v-if="!isStreamingAssistant(message)" class="assistant-actions">
                     <button
                       type="button"
                       class="assistant-action-btn"
@@ -594,20 +594,6 @@ function mergeHeatRecommendedQuestions(
 
   return result.slice(0, 48);
 }
-
-const renderedMessages = computed(() => {
-  const items = [...messages.value];
-  if (streaming.value) {
-    items.push({
-      id: 0,
-      messageId: "streaming",
-      role: "assistant",
-      content: streamingContent.value,
-      sources: [...streamingSources.value],
-    });
-  }
-  return items;
-});
 
 onMounted(() => {
   voiceSupported.value = Boolean(getSpeechRecognitionConstructor());
@@ -1106,6 +1092,16 @@ function buildHistory(): ChatHistoryMessage[] {
     }));
 }
 
+function updateAssistantMessage(messageId: string, patch: Partial<ConsultMessage>) {
+  const index = messages.value.findIndex((message) => message.messageId === messageId);
+  if (index < 0) return;
+  messages.value[index] = { ...messages.value[index], ...patch };
+}
+
+function removeAssistantMessage(messageId: string) {
+  messages.value = messages.value.filter((message) => message.messageId !== messageId);
+}
+
 async function handleSend() {
   const content = inputValue.value.trim();
   if (robotUnavailable.value) return;
@@ -1123,12 +1119,21 @@ async function handleSend() {
   const history = buildHistory();
   const userMessageId = createMessageId("user");
   const assistantMessageId = createMessageId("assistant");
+  const messageTimestamp = Date.now();
   messages.value.push({
-    id: Date.now(),
+    id: messageTimestamp,
     messageId: userMessageId,
     role: "user",
     content,
     images,
+  });
+  syncConversation();
+  messages.value.push({
+    id: messageTimestamp + 1,
+    messageId: assistantMessageId,
+    role: "assistant",
+    content: "",
+    sources: [],
   });
   inputValue.value = "";
   pendingImages.value = [];
@@ -1143,12 +1148,31 @@ async function handleSend() {
   resetSourceOpenState();
   errorText.value = "";
   shouldStickToBottom.value = true;
-  syncConversation();
   scrollToBottom();
+
+  let pendingContent = "";
+  let contentFrame: number | null = null;
+  const flushPendingContent = () => {
+    contentFrame = null;
+    if (!pendingContent) return;
+    streamingContent.value += pendingContent;
+    pendingContent = "";
+    updateAssistantMessage(assistantMessageId, { content: streamingContent.value });
+  };
+  const scheduleContentFlush = () => {
+    if (contentFrame !== null) return;
+    contentFrame = window.requestAnimationFrame(flushPendingContent);
+  };
+  const cancelContentFlush = () => {
+    if (contentFrame !== null) window.cancelAnimationFrame(contentFrame);
+    contentFrame = null;
+    pendingContent = "";
+  };
 
   await streamPublicChat(content, pageConfig.value.knowledgeBaseIds || [], history, 5, {
     onToken: (chunk) => {
-      streamingContent.value += chunk;
+      pendingContent += chunk;
+      scheduleContentFlush();
     },
     onThinking: (event) => {
       streamingThinking.value += event.content;
@@ -1158,12 +1182,12 @@ async function handleSend() {
         streamingSources.value,
         parseSourceLinks(event.content),
       );
+      updateAssistantMessage(assistantMessageId, { sources: [...streamingSources.value] });
     },
     onDone: (fullText) => {
-      messages.value.push({
-        id: Date.now() + 1,
-        messageId: assistantMessageId,
-        role: "assistant",
+      if (contentFrame !== null) window.cancelAnimationFrame(contentFrame);
+      flushPendingContent();
+      updateAssistantMessage(assistantMessageId, {
         content: fullText || streamingContent.value,
         sources: [...streamingSources.value],
       });
@@ -1180,12 +1204,16 @@ async function handleSend() {
     onError: (err) => {
       if (err.name === "AbortError") {
         if (stopRequested.value) {
+          if (contentFrame !== null) window.cancelAnimationFrame(contentFrame);
+          flushPendingContent();
           finalizeStoppedAnswer();
         } else {
+          cancelContentFlush();
           resetStreamingState();
         }
         return;
       }
+      cancelContentFlush();
       resetStreamingState();
       errorText.value = err.message || "咨询服务暂时不可用";
     },
@@ -1208,7 +1236,11 @@ function stopGenerating() {
   activeAbortController.value?.abort();
 }
 
-function resetStreamingState() {
+function resetStreamingState(removeActiveMessage = true) {
+  const assistantMessageId = activeAssistantMessageId.value;
+  if (removeActiveMessage && assistantMessageId) {
+    removeAssistantMessage(assistantMessageId);
+  }
   streaming.value = false;
   streamingContent.value = "";
   streamingThinking.value = "";
@@ -1221,14 +1253,14 @@ function resetStreamingState() {
 
 function finalizeStoppedAnswer() {
   const content = streamingContent.value.trim() || "回答已停止。";
-  messages.value.push({
-    id: Date.now() + 1,
-    messageId: activeAssistantMessageId.value || createMessageId("assistant"),
-    role: "assistant",
-    content,
-    sources: [...streamingSources.value],
-  });
-  resetStreamingState();
+  const assistantMessageId = activeAssistantMessageId.value;
+  if (assistantMessageId) {
+    updateAssistantMessage(assistantMessageId, {
+      content,
+      sources: [...streamingSources.value],
+    });
+  }
+  resetStreamingState(false);
   syncConversation();
 }
 
@@ -1550,7 +1582,7 @@ function mergeSources(current: SourceLink[], incoming: SourceLink[]): SourceLink
 }
 
 async function submitFeedback(message: ConsultMessage, feedbackType: QualityFeedbackType) {
-  if (message.role !== "assistant" || message.messageId === "streaming") return;
+  if (message.role !== "assistant" || isStreamingAssistant(message)) return;
   const question = findQuestionBefore(message);
   try {
     const record = await submitQualityFeedback({
@@ -1591,7 +1623,7 @@ function findQuestionBefore(message: ConsultMessage) {
 }
 
 function getAssistantStage(message: ConsultMessage): AnswerStage {
-  if (message.messageId !== "streaming") return "completed";
+  if (!isStreamingAssistant(message)) return "completed";
   if (streamingContent.value.trim()) return "generating";
   if (streamingThinking.value.trim() || message.sources?.length) return "thinking";
   return "retrieving";
@@ -1610,7 +1642,11 @@ function getAssistantStageLabel(message: ConsultMessage) {
 
 function isSourcesOpen(message: ConsultMessage) {
   if (openedSourceMessages.value.has(message.messageId)) return true;
-  return message.messageId === "streaming" && getAssistantStage(message) !== "generating";
+  return isStreamingAssistant(message) && getAssistantStage(message) !== "generating";
+}
+
+function isStreamingAssistant(message: ConsultMessage) {
+  return streaming.value && message.messageId === activeAssistantMessageId.value;
 }
 
 function resetSourceOpenState() {

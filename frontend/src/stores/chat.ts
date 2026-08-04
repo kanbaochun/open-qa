@@ -37,6 +37,7 @@ export const useChatStore = defineStore("chat", () => {
   const selectedRobot = ref<ChatRobotSelection | null>(null);
   const streamingContent = ref("");
   const streamingThinking = ref("");
+  const streamingMessageId = ref<number | null>(null);
   const isStreaming = ref(false);
   const toolCalls = ref<ToolCallEvent[]>([]);
   const streamError = ref("");
@@ -123,6 +124,7 @@ export const useChatStore = defineStore("chat", () => {
     messages.value = [];
     streamingContent.value = "";
     streamingThinking.value = "";
+    streamingMessageId.value = null;
     toolCalls.value = [];
     streamError.value = "";
     isStreaming.value = false;
@@ -140,6 +142,7 @@ export const useChatStore = defineStore("chat", () => {
     messages.value = [...conv.messages];
     streamingContent.value = "";
     streamingThinking.value = "";
+    streamingMessageId.value = null;
     toolCalls.value = [];
     streamError.value = "";
     isStreaming.value = false;
@@ -162,6 +165,7 @@ export const useChatStore = defineStore("chat", () => {
       messages.value = [];
       selectedRobot.value = null;
       selectedKnowledgeBaseIds.value = [];
+      streamingMessageId.value = null;
       messageThinkings.value = new Map();
       messageToolCalls.value = new Map();
     }
@@ -199,15 +203,55 @@ export const useChatStore = defineStore("chat", () => {
       conv.title = content.length > 50 ? content.slice(0, 50) + "..." : content;
     }
     syncCurrentConversation();
+    const assistantMessageId = now + 1;
+    messages.value.push({
+      id: assistantMessageId,
+      conversation_id: currentConversationId.value ?? 0,
+      role: "assistant",
+      content: "",
+      thinking: null,
+      tool_calls: null,
+      created_at: new Date().toISOString(),
+    });
     streamingContent.value = "";
     streamingThinking.value = "";
+    streamingMessageId.value = assistantMessageId;
     toolCalls.value = [];
     isStreaming.value = true;
+
+    let pendingContent = "";
+    let contentFrame: number | null = null;
+
+    const updateAssistantMessage = (patch: Partial<Message>) => {
+      const index = messages.value.findIndex((message) => message.id === assistantMessageId);
+      if (index < 0) return;
+      messages.value[index] = { ...messages.value[index], ...patch };
+    };
+    const flushPendingContent = () => {
+      contentFrame = null;
+      if (!pendingContent) return;
+      streamingContent.value += pendingContent;
+      pendingContent = "";
+      updateAssistantMessage({ content: streamingContent.value });
+    };
+    const scheduleContentFlush = () => {
+      if (contentFrame !== null) return;
+      contentFrame = window.requestAnimationFrame(flushPendingContent);
+    };
+    const cancelContentFlush = () => {
+      if (contentFrame !== null) window.cancelAnimationFrame(contentFrame);
+      contentFrame = null;
+      pendingContent = "";
+    };
+    const removeAssistantMessage = () => {
+      messages.value = messages.value.filter((message) => message.id !== assistantMessageId);
+    };
 
     try {
       const cbs: chatApi.ChatStreamCallbacks = {
         onToken: (chunk: string) => {
-          streamingContent.value += chunk;
+          pendingContent += chunk;
+          scheduleContentFlush();
         },
         onThinking: (event: chatApi.ThinkingEvent) => {
           streamingThinking.value += event.content;
@@ -216,34 +260,36 @@ export const useChatStore = defineStore("chat", () => {
           toolCalls.value.push(event);
         },
         onDone: (fullText: string, fullThinking?: string) => {
-          const assistantMsg: Message = {
-            id: Date.now() + 1,
-            conversation_id: currentConversationId.value ?? 0,
-            role: "assistant",
-            content: fullText,
+          if (contentFrame !== null) window.cancelAnimationFrame(contentFrame);
+          flushPendingContent();
+          const finalContent = fullText || streamingContent.value;
+          updateAssistantMessage({
+            content: finalContent,
             thinking: fullThinking || null,
             tool_calls: toolCalls.value.length > 0 ? [...toolCalls.value] : null,
-            created_at: new Date().toISOString(),
-          };
-          messages.value.push(assistantMsg);
+          });
 
           if (fullThinking) {
-            messageThinkings.value.set(assistantMsg.id, fullThinking);
+            messageThinkings.value.set(assistantMessageId, fullThinking);
           }
           if (toolCalls.value.length > 0) {
-            messageToolCalls.value.set(assistantMsg.id, [...toolCalls.value]);
+            messageToolCalls.value.set(assistantMessageId, [...toolCalls.value]);
           }
 
           streamingContent.value = "";
           streamingThinking.value = "";
+          streamingMessageId.value = null;
           toolCalls.value = [];
           isStreaming.value = false;
           syncCurrentConversation();
         },
         onError: (err: Error) => {
+          cancelContentFlush();
+          removeAssistantMessage();
           isStreaming.value = false;
           streamingContent.value = "";
           streamingThinking.value = "";
+          streamingMessageId.value = null;
           toolCalls.value = [];
           streamError.value = err.message || "消息发送失败";
           console.error("Stream error:", err);
@@ -260,9 +306,12 @@ export const useChatStore = defineStore("chat", () => {
         selectedRobot.value.name,
       );
     } catch (err) {
+      cancelContentFlush();
+      removeAssistantMessage();
       isStreaming.value = false;
       streamingContent.value = "";
       streamingThinking.value = "";
+      streamingMessageId.value = null;
       toolCalls.value = [];
       streamError.value = err instanceof Error ? err.message : String(err);
       console.error("Stream error:", err);
@@ -277,6 +326,7 @@ export const useChatStore = defineStore("chat", () => {
     selectedRobot,
     streamingContent,
     streamingThinking,
+    streamingMessageId,
     toolCalls,
     streamError,
     isStreaming,

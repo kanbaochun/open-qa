@@ -660,15 +660,9 @@
                           v-for="message in chatStore.messages"
                           :key="message.id"
                           :message="message"
-                          :thinking="chatStore.messageThinkings.get(message.id)"
-                          :tool-calls="chatStore.messageToolCalls.get(message.id)"
-                        />
-                        <ChatMessage
-                          v-if="chatStore.isStreaming || chatStore.streamingContent"
-                          :message="streamingMessage"
-                          :streaming="true"
-                          :thinking="chatStore.streamingThinking"
-                          :tool-calls="chatStore.toolCalls"
+                          :streaming="chatStore.isStreaming && message.id === chatStore.streamingMessageId"
+                          :thinking="chatStore.isStreaming && message.id === chatStore.streamingMessageId ? chatStore.streamingThinking : chatStore.messageThinkings.get(message.id)"
+                          :tool-calls="chatStore.isStreaming && message.id === chatStore.streamingMessageId ? chatStore.toolCalls : chatStore.messageToolCalls.get(message.id)"
                         />
                       </template>
                       <div v-else class="robot-test-empty">
@@ -804,7 +798,6 @@ import { useKnowledgeStore } from "@/stores/knowledge";
 import { useChatStore } from "@/stores/chat";
 import ChatInput from "@/components/ChatInput.vue";
 import ChatMessage from "@/components/ChatMessage.vue";
-import type { Message } from "@/api/chat";
 import {
   defaultPromptConfig,
   defaultModelConfig,
@@ -903,16 +896,6 @@ const isCurrentRobotConversation = computed(() => {
     chatStore.currentConversationId,
   );
 });
-
-const streamingMessage = computed<Message>(() => ({
-  id: -1,
-  conversation_id: chatStore.currentConversationId || 0,
-  role: "assistant",
-  content: chatStore.streamingContent || "正在思考...",
-  thinking: chatStore.streamingThinking || null,
-  tool_calls: chatStore.toolCalls.length ? chatStore.toolCalls : null,
-  created_at: new Date().toISOString(),
-}));
 
 onMounted(() => {
   chatStore.loadConversations();

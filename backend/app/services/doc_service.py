@@ -55,6 +55,10 @@ ALLOWED_EXTENSIONS = {
     ".pdf",
     ".doc",
     ".docx",
+    ".docm",
+    ".ppt",
+    ".pptx",
+    ".pptm",
     ".ofd",
     ".ods",
     ".wps",
@@ -78,7 +82,8 @@ IMAGE_DIRECT_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".t
 ACTIVE_PARSE_STATUSES = {"queued", "parsing", "chunking"}
 OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION = {".ofd"}
 LEGACY_WORD_EXTENSIONS_REQUIRING_PDF_CONVERSION = {".doc"}
-OFFICE_EXTENSIONS_SUPPORTING_PDF_CONVERSION = {".doc", ".docx", ".ods"}
+OFFICE_PDF_PARSE_EXTENSIONS = {".doc", ".docx", ".docm", ".ppt", ".pptx", ".pptm"}
+OFFICE_EXTENSIONS_SUPPORTING_PDF_CONVERSION = OFFICE_PDF_PARSE_EXTENSIONS | {".ods"}
 OOXML_EXTENSIONS_WITH_NATIVE_MARKDOWN = {".docx"}
 WPS_EXTENSIONS_WITH_NATIVE_MARKDOWN = {".wps"}
 LEGACY_OFFICE_EXTENSIONS_REQUIRING_UPGRADE = {".ppt"}
@@ -1961,6 +1966,18 @@ def convert_document_to_pdf_bytes(content: bytes, filename: str) -> tuple[bytes,
     return content, filename
 
 
+def should_convert_office_to_pdf(filename: str) -> bool:
+    if Path(filename).suffix.lower() not in OFFICE_PDF_PARSE_EXTENSIONS:
+        return False
+    mode = (settings.DOCUMENT_OFFICE_PARSE_MODE or "pdf").strip().lower()
+    if mode not in {"pdf", "legacy"}:
+        raise ValueError(
+            "DOCUMENT_OFFICE_PARSE_MODE 仅支持 pdf 或 legacy，"
+            f"当前值: {settings.DOCUMENT_OFFICE_PARSE_MODE}"
+        )
+    return mode == "pdf"
+
+
 async def parse_document_for_mineu(content: bytes, filename: str) -> dict:
     parsed = await parse_document(content, filename, engine="mineru_vlm")
     return {
@@ -2096,6 +2113,14 @@ async def parse_document(
     source_content = content
     source_filename = filename
     ext = Path(filename).suffix.lower()
+    office_converted = should_convert_office_to_pdf(filename)
+
+    if office_converted:
+        source_content, source_filename = await asyncio.to_thread(
+            convert_document_to_pdf_bytes,
+            content,
+            filename,
+        )
 
     if selected_engine == "mineru_vlm" and ext in OFD_EXTENSIONS_REQUIRING_PDF_CONVERSION:
         invoice_markdown = await parse_ofd_content_to_markdown(content, filename)
@@ -2117,12 +2142,21 @@ async def parse_document(
         )
 
     registry = ParserRegistry()
-    return await registry.parse(
+    parsed = await registry.parse(
         source_content,
         source_filename,
         legacy_parser=_parse_document_content_legacy,
         engine=selected_engine,
     )
+    if office_converted:
+        parsed.metadata.update(
+            {
+                "office_parse_mode": "pdf",
+                "office_source_extension": ext,
+                "office_converted_filename": source_filename,
+            }
+        )
+    return parsed
 
 
 async def parse_document_content(content: bytes, filename: str) -> str:

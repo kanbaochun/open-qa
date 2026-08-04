@@ -67,17 +67,9 @@
           v-for="msg in messages"
           :key="msg.id"
           :message="msg"
-          :thinking="getThinking(msg.id)"
-          :tool-calls="getToolCalls(msg.id)"
-          @open-source="openSourceDrawer"
-        />
-        <!-- Streaming message -->
-        <ChatMessage
-          v-if="isStreaming && (streamingContent || streamingThinking || toolCalls.length > 0)"
-          :message="{ id: 0, conversation_id: 0, role: 'assistant', content: streamingContent, created_at: '' }"
-          :streaming="true"
-          :thinking="streamingThinking"
-          :tool-calls="toolCalls"
+          :streaming="isStreaming && msg.id === streamingMessageId"
+          :thinking="isStreaming && msg.id === streamingMessageId ? streamingThinking : getThinking(msg.id)"
+          :tool-calls="isStreaming && msg.id === streamingMessageId ? toolCalls : getToolCalls(msg.id)"
           @open-source="openSourceDrawer"
         />
       </div>
@@ -163,7 +155,7 @@ import {
 const marked = new Marked();
 const chatStore = useChatStore();
 const knowledgeStore = useKnowledgeStore();
-const { messages, selectedKnowledgeBaseIds, selectedRobot, isStreaming, streamingContent, streamingThinking, toolCalls, streamError, messageThinkings, messageToolCalls } = storeToRefs(chatStore);
+const { messages, selectedKnowledgeBaseIds, selectedRobot, isStreaming, streamingContent, streamingThinking, streamingMessageId, toolCalls, streamError, messageThinkings, messageToolCalls } = storeToRefs(chatStore);
 const { knowledgeBases } = storeToRefs(knowledgeStore);
 const robots = ref<ConsultPageConfig[]>([]);
 const robotsLoading = ref(false);

@@ -82,7 +82,7 @@ flowchart TD
 后端按扩展名允许以下类型：
 
 ```text
-pdf, doc, docx, ofd, ods, wps,
+pdf, doc, docx, docm, ppt, pptx, pptm, ofd, ods, wps,
 md, markdown, txt,
 xlsx, csv,
 png, jpg, jpeg, gif, bmp, webp, tif, tiff
@@ -182,8 +182,8 @@ failed <──────────── 任一步异常 ──────�
 | 格式 | 当前解析路径 | 重要细节 |
 | --- | --- | --- |
 | `.md/.markdown/.txt` | 直接解码 | 先尝试 `utf-8-sig`，失败后用 UTF-8 replacement 字符容错；不自动识别 GBK 等编码 |
-| `.doc` | LibreOffice 转 PDF，再走 PDF 解析 | 调用 `soffice --headless` 生成临时 PDF，后续与普通 PDF 完全共用解析流程；运行环境必须安装 LibreOffice 或配置 `SOFFICE_BINARY` |
-| `.docx` | `python-docx` 本地解析 | 按段落和表格原始顺序输出；识别标题、列表；表格转 HTML；内嵌图片上传 MinIO 后写 Markdown URL |
+| `.doc/.docx/.docm` | 默认 LibreOffice 转 PDF，再走 PDF 解析 | `DOCUMENT_OFFICE_PARSE_MODE=pdf` 时调用 `soffice --headless`；转换后的 PDF 使用 `DOCUMENT_PARSE_ENGINE`，可读文本走 `readable_pdf`，扫描内容自动回退 VLM |
+| `.ppt/.pptx/.pptm` | 默认 LibreOffice 转 PDF，再走 PDF 解析 | 每张幻灯片转换为 PDF 页面，后续与普通 PDF 共用解析、图片、切片和落库过程 |
 | `.wps` | 本地 WPS 分支 | 若是 docx-like ZIP 则按 DOCX 解析；否则从二进制中抽取 UTF-16LE/ASCII 可读文本，扫描件、加密或复杂压缩内容可能失败 |
 | `.pdf` | 可读 PDF 本地解析，扫描版回退 MinerU VLM | `pdfplumber` 提取正文和表格，过滤页眉页脚区域；图片经 PyMuPDF/pdfplumber 渲染并上传 MinIO；文本层不可读时切换 `mineru_vlm`，默认使用 `qwen3.6-flash` |
 | `.ofd` | 电子发票 XML 优先，否则转 PDF | 当前优先只识别 `original_invoice.xml` 并结构化为 Markdown；其他 OFD 回退 easyofd 转 PDF，再进入 PDF 分支 |
@@ -204,10 +204,9 @@ PDF 本地解析的结构：
 ### 5.1 已存在但未进入主链路的解析代码
 
 - `DOCUMENT_PARSE_URL` 及一组远程解析表单配置仍在，但 `parse_document_content` 不调用远程解析服务。
-- `DOCUMENT_PARSE_ENGINE` 即使配置成非 `markitdown/auto` 也只记录 warning，实际仍走当前固定分支。
+- `DOCUMENT_OFFICE_PARSE_MODE=legacy` 时不会在统一入口预转换 Office 文件，原字节和文件名会直接交回旧解析注册器；原有 DOCX/PPTX/MarkItDown 等实现未删除。
 - 通用 OFD XML 文本抽取函数存在，但 `parse_ofd_content_to_markdown_sync` 当前只调用电子发票抽取。
-- PPTX 解析函数存在，但 `.pptx` 不在允许上传扩展名中，也不在原生 OOXML 分支集合中。
-- `.ppt/.odt/.rtf` 有友好的错误函数或前端展示痕迹，但后端扩展名校验会更早拒绝这些格式。
+- `.odt/.rtf` 有友好的错误函数或前端展示痕迹，但后端扩展名校验会更早拒绝这些格式。
 
 ## 6. 切片流程
 
@@ -427,10 +426,10 @@ LLM 返回范围的完整覆盖主要靠 prompt 约束。代码会把最后一�
 
 可以用 outbox/清理任务、幂等对象键和单事务状态更新降低不一致概率。
 
-### P2：格式声明与实际能力不完全一致
+### P2：仍有部分格式声明与实际能力不完全一致
 
 - 前端提示包含 ODT/RTF，但后端不允许上传。
-- PPTX 解析实现存在，但当前不可上传。
+- Word/PowerPoint 六类格式已统一接入 LibreOffice→PDF，并保留 `legacy` 回滚路径。
 - `DOCUMENT_PARSE_URL` 等远程解析配置仍保留，但主链路不使用。
 - `pymilvus` 依赖和 `collection_name` 命名仍易让人误以为向量写入 Milvus。
 
@@ -456,6 +455,7 @@ LLM 返回范围的完整覆盖主要靠 prompt 约束。代码会把最后一�
 | --- | --- |
 | `DOCUMENT_PARSE_WORKER_CONCURRENCY` | 进程内解析 worker 数及解析 semaphore 上限 |
 | `DOCUMENT_PARSE_TIMEOUT_SECONDS` | MarkItDown LLM 客户端/遗留远程解析请求超时 |
+| `DOCUMENT_OFFICE_PARSE_MODE` | `pdf`：Office 先转 PDF；`legacy`：恢复原有独立格式解析分支 |
 | `DOCUMENT_PARSE_EXTRACT_PDF_IMAGES` | 是否提取并上传 PDF 图片 |
 | `DOCUMENT_PARSE_MARKITDOWN_ENABLE_PLUGINS` | 是否启用 MarkItDown 插件/OCR 能力 |
 | `LLM_CHUNK_CONCURRENCY` | LLM 切片和表格摘要并发，代码硬上限 10 |
