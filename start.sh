@@ -38,9 +38,9 @@ echo "=== 服务启动中 ==="
 echo "后端: http://${BACKEND_HOST:-0.0.0.0}:${BACKEND_PORT:-8000}"
 echo "API文档: http://localhost:${BACKEND_PORT:-8000}/docs"
 if [ "${FRONTEND_HTTPS:-true}" = "true" ]; then
-    echo "前端: https://localhost:${FRONTEND_PORT:-5173}"
+    echo "前端: https://localhost:${FRONTEND_PORT:-8001}"
 else
-    echo "前端: http://localhost:${FRONTEND_PORT:-5173}"
+    echo "前端: http://localhost:${FRONTEND_PORT:-8001}"
 fi
 echo ""
 echo "按 Ctrl+C 停止前后端服务"

@@ -47,7 +47,7 @@ export default defineConfig(({ mode }) => {
       },
     },
     server: {
-      port: 5173,
+      port: 8001,
       https: httpsConfig,
       proxy: {
         "/api": {
