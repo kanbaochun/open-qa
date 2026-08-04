@@ -60,5 +60,5 @@ def render_document_markdown(pages: list[ParsedPage]) -> str:
         blocks = [render_block(block) for block in page.blocks]
         body = "\n\n".join(block for block in blocks if block.strip())
         if body:
-            page_markdown.append(f"<!-- page:{page.page_index + 1} -->\n\n{body}")
+            page_markdown.append(body)
     return "\n\n".join(page_markdown).strip()

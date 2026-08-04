@@ -87,6 +87,8 @@ async def test_readable_pdf_parser_returns_unified_structure_without_models():
     assert "# Readable PDF" in parsed.markdown
     assert "This is a readable native PDF text layer" in parsed.markdown
     assert "Repeated document header" not in parsed.markdown
+    assert "## 第 1 页" not in parsed.markdown
+    assert "## 第 2 页" not in parsed.markdown
     assert any(block.type == "header" for block in parsed.pages[0].blocks)
     assert any(block.type == "page_number" for block in parsed.pages[0].blocks)
 
@@ -209,7 +211,8 @@ async def test_readable_pdf_parser_crops_and_uploads_embedded_images():
     assert len(uploads) == 1
     assert len(parsed.assets) == 1
     assert parsed.assets[0].block_type == "image"
-    assert "![第 1 页图片](https://files.test/" in parsed.markdown
+    assert "![图片](https://files.test/" in parsed.markdown
+    assert "第 1 页" not in parsed.markdown
 
 
 async def test_readable_pdf_parser_extracts_regular_tables_without_duplicate_cell_text():

@@ -3,6 +3,7 @@ import sys
 from types import SimpleNamespace
 
 from PIL import Image
+from reportlab.pdfgen import canvas
 
 from app.services import doc_service
 from app.services.doc_service import (
@@ -15,6 +16,21 @@ from app.services.doc_service import (
     _pdf_header_footer_margin,
     _upload_pdf_images,
 )
+
+
+async def test_legacy_pdf_markdown_does_not_add_page_number_heading(monkeypatch):
+    source = BytesIO()
+    document = canvas.Canvas(source, pagesize=(400, 600))
+    document.drawString(40, 540, "Readable PDF text without generated page number headings.")
+    document.showPage()
+    document.save()
+    monkeypatch.setattr(doc_service.settings, "DOCUMENT_PARSE_EXTRACT_PDF_IMAGES", False)
+
+    markdown = await doc_service.parse_readable_pdf_to_markdown(source.getvalue(), "sample.pdf")
+
+    assert markdown is not None
+    assert "Readable PDF text" in markdown
+    assert "## 第 1 页" not in markdown
 
 
 def test_normalize_pdf_text_removes_layout_indentation_and_large_blank_areas():

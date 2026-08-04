@@ -66,6 +66,7 @@ def test_markdown_renderer_marks_model_descriptions_and_uses_asset_urls():
     assert "# 标题" in markdown
     assert "![图片](https://files.test/chart.png)" in markdown
     assert "图片模型描述：一张折线图" in markdown
+    assert "<!-- page:" not in markdown
 
 
 def test_table_content_removes_active_html_and_unsafe_attributes():

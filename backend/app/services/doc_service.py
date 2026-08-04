@@ -1243,8 +1243,6 @@ def _parse_readable_pdf_to_markdown_sync(content: bytes, filename: str) -> str |
 
     with pdfplumber.open(BytesIO(content)) as pdf:
         for page_index, page in enumerate(pdf.pages, start=1):
-            parts.extend([f"## 第 {page_index} 页", ""])
-
             tables = [
                 table
                 for table in page.find_tables()
@@ -1266,7 +1264,7 @@ def _parse_readable_pdf_to_markdown_sync(content: bytes, filename: str) -> str |
                 image_url = image_item.get("url", "")
                 if not image_url:
                     continue
-                parts.append(f"![第 {page_index} 页图片 {image_index}]({image_url})")
+                parts.append(f"![图片 {image_index}]({image_url})")
                 parts.append("")
 
     markdown = "\n".join(parts).rstrip()
