@@ -73,6 +73,32 @@ def _readable_pdf_with_table_bytes() -> bytes:
     return output.getvalue()
 
 
+def _readable_pdf_with_watermarks_bytes() -> bytes:
+    output = BytesIO()
+    document = canvas.Canvas(output, pagesize=(400, 600))
+    for page_number in range(1, 4):
+        document.saveState()
+        if hasattr(document, "setFillAlpha"):
+            document.setFillAlpha(0.1)
+        document.setFont("Helvetica-Bold", 42)
+        document.translate(200, 300)
+        document.rotate(45)
+        document.drawCentredString(0, 0, "CONFIDENTIAL")
+        document.restoreState()
+
+        document._code.append("/Artifact BMC")
+        document.setFont("Helvetica-Bold", 30)
+        document.drawCentredString(200, 380, "REMOVE-ME")
+        document._code.append("EMC")
+
+        document.setFont("Helvetica", 11)
+        document.drawString(40, 520, "CONFIDENTIAL is a legitimate body term.")
+        document.drawString(40, 495, f"Readable page {page_number} content must remain after filtering.")
+        document.showPage()
+    document.save()
+    return output.getvalue()
+
+
 async def test_readable_pdf_parser_returns_unified_structure_without_models():
     parser = ReadablePdfParser(extract_images=False)
 
@@ -224,3 +250,16 @@ async def test_readable_pdf_parser_extracts_regular_tables_without_duplicate_cel
     assert "<td>Name</td><td>Value</td>" in parsed.markdown
     assert parsed.markdown.count("Alpha") == 1
     assert any(block.type == "table" for block in parsed.pages[0].blocks)
+
+
+async def test_readable_pdf_parser_filters_artifact_and_repeated_watermarks_only():
+    parser = ReadablePdfParser(extract_images=False)
+
+    parsed = await parser.parse(_readable_pdf_with_watermarks_bytes(), "watermarked.pdf")
+
+    assert parsed.markdown.count("CONFIDENTIAL") == 3
+    assert "REMOVE-ME" not in parsed.markdown
+    assert "Readable page 3 content must remain" in parsed.markdown
+    assert parsed.metadata["watermark_filter"]["artifact_char_count"] > 0
+    assert parsed.metadata["watermark_filter"]["repeated_char_count"] > 0
+    assert parsed.metadata["watermark_filter"]["affected_page_count"] == 3

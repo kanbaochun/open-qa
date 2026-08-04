@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 import hashlib
 import html
@@ -32,7 +32,7 @@ from app.services.document_parser.readable_pdf.quality import assess_text_layer,
 
 logger = logging.getLogger(__name__)
 
-PARSER_VERSION = "openqa-readable-pdf-1"
+PARSER_VERSION = "openqa-readable-pdf-2"
 PAGE_NUMBER_RE = re.compile(r"^(?:第\s*)?[-—–]?\s*\d+\s*[-—–]?(?:\s*页)?$", re.I)
 LIST_RE = re.compile(r"^(?:[-*•●○▪]|\d+[.)、]|[（(]?[一二三四五六七八九十]+[)）、.])\s*")
 
@@ -50,6 +50,117 @@ def _inside_bbox(char: dict[str, Any], bbox: tuple[float, float, float, float]) 
     x = (float(char.get("x0", 0)) + float(char.get("x1", 0))) / 2
     y = (float(char.get("top", 0)) + float(char.get("bottom", 0))) / 2
     return bbox[0] <= x <= bbox[2] and bbox[1] <= y <= bbox[3]
+
+
+def _is_artifact_char(char: dict[str, Any]) -> bool:
+    """PDF Artifact marked content is pagination or decoration, not document content."""
+    return str(char.get("tag") or "").strip().lower() == "artifact"
+
+
+def _char_rotation(char: dict[str, Any]) -> float:
+    matrix = char.get("matrix")
+    if not isinstance(matrix, (tuple, list)) or len(matrix) < 2:
+        return 0.0
+    try:
+        return math.degrees(math.atan2(float(matrix[1]), float(matrix[0])))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _looks_like_watermark_char(char: dict[str, Any], page) -> bool:
+    text = str(char.get("text") or "").strip()
+    if not text:
+        return False
+    width = max(1.0, float(page.width or 0))
+    height = max(1.0, float(page.height or 0))
+    center_x = (float(char.get("x0", 0)) + float(char.get("x1", 0))) / 2 / width
+    center_y = (float(char.get("top", 0)) + float(char.get("bottom", 0))) / 2 / height
+    if not (0.08 <= center_x <= 0.92 and 0.08 <= center_y <= 0.92):
+        return False
+    rotation = abs(_char_rotation(char)) % 180
+    rotated = 8 <= rotation <= 172
+    font_size = float(char.get("size", 0) or 0)
+    large = font_size >= max(18.0, min(width, height) * 0.035)
+    return rotated or large
+
+
+def _watermark_char_signature(char: dict[str, Any], page) -> tuple[Any, ...]:
+    """Build a layout-stable signature for repeated watermark characters."""
+    width = max(1.0, float(page.width or 0))
+    height = max(1.0, float(page.height or 0))
+    center_x = (float(char.get("x0", 0)) + float(char.get("x1", 0))) / 2 / width
+    center_y = (float(char.get("top", 0)) + float(char.get("bottom", 0))) / 2 / height
+    font_name = str(char.get("fontname") or "").split("+")[-1]
+    return (
+        str(char.get("text") or "").strip(),
+        font_name,
+        round(center_x, 2),
+        round(center_y, 2),
+        round(float(char.get("size", 0) or 0) / height, 3),
+        round(_char_rotation(char) / 5) * 5,
+    )
+
+
+def _filter_watermark_chars(pages: list[Any]) -> tuple[list[Any], dict[str, int]]:
+    """Remove explicit artifacts and repeated central rotated/large text from extraction."""
+    page_count = len(pages)
+    occurrences: dict[tuple[Any, ...], set[int]] = defaultdict(set)
+    for page_index, page in enumerate(pages):
+        for char in page.chars or []:
+            if _is_artifact_char(char) or not _looks_like_watermark_char(char, page):
+                continue
+            occurrences[_watermark_char_signature(char, page)].add(page_index)
+
+    repeated_threshold = max(2, math.ceil(page_count * 0.6))
+    repeated_signatures = {
+        signature
+        for signature, page_indices in occurrences.items()
+        if len(page_indices) >= repeated_threshold
+    }
+
+    artifact_char_count = 0
+    repeated_char_count = 0
+    affected_pages: set[int] = set()
+    filtered_pages: list[Any] = []
+    for page_index, page in enumerate(pages):
+        page_artifact_count = 0
+        page_repeated_count = 0
+        for char in page.chars or []:
+            if _is_artifact_char(char):
+                page_artifact_count += 1
+            elif (
+                _looks_like_watermark_char(char, page)
+                and _watermark_char_signature(char, page) in repeated_signatures
+            ):
+                page_repeated_count += 1
+
+        artifact_char_count += page_artifact_count
+        repeated_char_count += page_repeated_count
+        if page_artifact_count or page_repeated_count:
+            affected_pages.add(page_index)
+
+        filtered_pages.append(
+            page.filter(
+                lambda obj, current_page=page: not (
+                    obj.get("object_type") == "char"
+                    and (
+                        _is_artifact_char(obj)
+                        or (
+                            _looks_like_watermark_char(obj, current_page)
+                            and _watermark_char_signature(obj, current_page)
+                            in repeated_signatures
+                        )
+                    )
+                )
+            )
+        )
+
+    return filtered_pages, {
+        "removed_char_count": artifact_char_count + repeated_char_count,
+        "artifact_char_count": artifact_char_count,
+        "repeated_char_count": repeated_char_count,
+        "affected_page_count": len(affected_pages),
+    }
 
 
 def _line_signature(text: str) -> str:
@@ -271,7 +382,8 @@ class ReadablePdfParser:
             if page_count > self.max_pages:
                 raise DocumentLimitError(f"PDF 页数 {page_count} 超过 {self.max_pages} 页限制")
 
-            page_texts = [(page.extract_text() or "") for page in plumber_pdf.pages]
+            filtered_pages, watermark_filter = _filter_watermark_chars(plumber_pdf.pages)
+            page_texts = [(page.extract_text() or "") for page in filtered_pages]
             quality = assess_text_layer(
                 page_texts,
                 min_text_chars=self.min_text_chars,
@@ -285,7 +397,7 @@ class ReadablePdfParser:
 
             page_tables: list[list[Any]] = []
             page_lines: list[list[_Line]] = []
-            for page in plumber_pdf.pages:
+            for page in filtered_pages:
                 try:
                     tables = [
                         table
@@ -312,7 +424,7 @@ class ReadablePdfParser:
             repeated_threshold = max(2, math.ceil(page_count * 0.5))
             repeated_edges = {signature for signature, count in edge_counts.items() if count >= repeated_threshold}
 
-            if self.extract_images and any(page.images for page in plumber_pdf.pages):
+            if self.extract_images and any(page.images for page in filtered_pages):
                 try:
                     pdfium_document = pdfium.PdfDocument(BytesIO(content))
                 except Exception:
@@ -320,7 +432,7 @@ class ReadablePdfParser:
 
             pages: list[ParsedPage] = []
             assets: list[ParsedAsset] = []
-            for page_index, (page, tables, lines) in enumerate(zip(plumber_pdf.pages, page_tables, page_lines)):
+            for page_index, (page, tables, lines) in enumerate(zip(filtered_pages, page_tables, page_lines)):
                 blocks: list[ContentBlock] = []
                 body_sizes = [line.size for line in lines if not line.edge and line.size > 0]
                 median_size = statistics.median(body_sizes) if body_sizes else 0
@@ -393,6 +505,7 @@ class ReadablePdfParser:
                     "page_count": page_count,
                     "asset_count": len(assets),
                     "text_layer_quality": quality.to_dict(),
+                    "watermark_filter": watermark_filter,
                     "repeated_header_footer_count": len(repeated_edges),
                     "elapsed_seconds": round(time.monotonic() - started, 3),
                     "pipeline_used": False,
