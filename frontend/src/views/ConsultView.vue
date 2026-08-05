@@ -280,7 +280,7 @@
             ref="composerInputRef"
             v-model="inputValue"
             :placeholder="activePlaceholder"
-            @keydown.enter.exact.prevent="handleSend"
+            @keydown.enter.exact="handleComposerEnter"
             @paste="handleInputPaste"
           />
           <input
@@ -1100,6 +1100,13 @@ function updateAssistantMessage(messageId: string, patch: Partial<ConsultMessage
 
 function removeAssistantMessage(messageId: string) {
   messages.value = messages.value.filter((message) => message.messageId !== messageId);
+}
+
+function handleComposerEnter(event: KeyboardEvent) {
+  // Enter confirms the current candidate while a Chinese IME is composing.
+  if (event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  void handleSend();
 }
 
 async function handleSend() {

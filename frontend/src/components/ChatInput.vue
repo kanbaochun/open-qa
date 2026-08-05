@@ -8,7 +8,7 @@
         :disabled="disabled"
         :placeholder="isChatting ? '继续输入智能问答需求' : '输入问题，开始智能问答'"
         rows="1"
-        @keydown.enter.exact.prevent="handleSend"
+        @keydown.enter.exact="handleEnter"
         @input="autoResize"
       />
       <div class="input-toolbar">
@@ -80,6 +80,13 @@ function autoResize() {
       el.style.height = Math.min(el.scrollHeight, 160) + "px";
     }
   });
+}
+
+function handleEnter(event: KeyboardEvent) {
+  // Enter confirms the current candidate while a Chinese IME is composing.
+  if (event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  handleSend();
 }
 
 function handleSend() {
