@@ -30,6 +30,59 @@ DEFAULT_RETAIN_MISSION = """只提取与用户长期交互有关的信息：用�
 
 DEFAULT_OBSERVATIONS_MISSION = """跟踪新事实中值得长期记住的用户身份、偏好、目标、约束、决定、操作结果及反复出现的模式。所有新建或更新的 observation 文本及其生成理由必须使用简体中文；即使来源事实或已有 observation 是英文，也要将自然语言内容翻译为简体中文，同时保留产品名、组织名、代码标识符等专有名词的原始写法。"""
 
+PROVINCIAL_ADMINISTRATIVE_REGIONS = (
+    "北京", "天津", "河北", "山西", "内蒙古", "辽宁", "吉林", "黑龙江",
+    "上海", "江苏", "浙江", "安徽", "福建", "江西", "山东", "河南",
+    "湖北", "湖南", "广东", "广西", "海南", "重庆", "四川", "贵州",
+    "云南", "西藏", "陕西", "甘肃", "青海", "宁夏", "新疆", "香港",
+    "澳门", "台湾",
+)
+
+DEFAULT_ENTITY_LABELS = [
+    {
+        "key": "user_role",
+        "description": "用户在采购业务中的角色",
+        "type": "value",
+        "optional": True,
+        "tag": True,
+        "values": [
+            {"value": "purchaser", "description": "采购人"},
+            {"value": "supplier", "description": "供应商"},
+            {"value": "expert", "description": "评审专家"},
+        ],
+    },
+    {
+        "key": "topic",
+        "description": "对话涉及的业务主题",
+        "type": "multi-values",
+        "optional": True,
+        "tag": True,
+        "values": [
+            {"value": "procurement_policy", "description": "采购政策"},
+            {"value": "document_upload", "description": "文件上传"},
+            {"value": "knowledge_base", "description": "知识库"},
+            {"value": "system_usage", "description": "系统使用"},
+        ],
+    },
+    {
+        "key": "organization",
+        "description": "对话中明确提到的组织机构",
+        "type": "text",
+        "optional": True,
+    },
+    {
+        "key": "administrative_region",
+        "description": "对话明确涉及的中国省级行政区，统一使用短名称；可同时选择多个地区",
+        "type": "multi-values",
+        "optional": True,
+        "tag": True,
+        "values": [
+            {"value": region, "description": f"中国省级行政区：{region}"}
+            for region in PROVINCIAL_ADMINISTRATIVE_REGIONS
+        ],
+    },
+]
+
 MEMORY_USAGE_PROMPT = """
 
 ## 长期记忆使用规则
@@ -214,6 +267,13 @@ async def retain_memory_item(
             enable_observations=bool(settings.HINDSIGHT_ENABLE_OBSERVATIONS),
             observations_mission=DEFAULT_OBSERVATIONS_MISSION,
             reflect_mission="基于用户的长期偏好、事实、决定和交互经验进行审慎总结，不把记忆当作权威业务知识。",
+        )
+        await client._aupdate_bank_config(
+            bank_id,
+            {
+                "entity_labels": DEFAULT_ENTITY_LABELS,
+                "entities_allow_free_form": True,
+            },
         )
         _ensured_banks.add(bank_id)
     memory_timestamp = timestamp or datetime.now(timezone.utc)

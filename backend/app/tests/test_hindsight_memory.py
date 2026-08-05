@@ -122,6 +122,9 @@ async def test_retain_ensures_bank_and_uses_idempotent_operation(monkeypatch: py
         async def acreate_bank(self, **kwargs):
             calls.append(("bank", kwargs))
 
+        async def _aupdate_bank_config(self, bank_id, updates):
+            calls.append(("config", {"bank_id": bank_id, "updates": updates}))
+
         async def aretain(self, **kwargs):
             calls.append(("retain", kwargs))
 
@@ -141,12 +144,20 @@ async def test_retain_ensures_bank_and_uses_idempotent_operation(monkeypatch: py
     await hindsight_memory.retain_memory_item(**kwargs)
     await hindsight_memory.retain_memory_item(**kwargs)
 
-    assert [name for name, _ in calls] == ["bank", "retain", "retain"]
+    assert [name for name, _ in calls] == ["bank", "config", "retain", "retain"]
     assert calls[0][1]["observations_mission"] == hindsight_memory.DEFAULT_OBSERVATIONS_MISSION
     assert "必须使用简体中文" in calls[0][1]["observations_mission"]
-    assert calls[1][1]["operation_id"] == calls[2][1]["operation_id"]
-    assert calls[1][1]["update_mode"] == "replace"
-    assert calls[1][1]["timestamp"].isoformat() == "2026-08-04T20:00:00+08:00"
+    assert calls[1][1]["updates"]["entities_allow_free_form"] is True
+    region_label = next(
+        label
+        for label in calls[1][1]["updates"]["entity_labels"]
+        if label["key"] == "administrative_region"
+    )
+    assert region_label["type"] == "multi-values"
+    assert {item["value"] for item in region_label["values"]} >= {"上海", "浙江"}
+    assert calls[2][1]["operation_id"] == calls[3][1]["operation_id"]
+    assert calls[2][1]["update_mode"] == "replace"
+    assert calls[2][1]["timestamp"].isoformat() == "2026-08-04T20:00:00+08:00"
 
 
 def test_memory_tools_only_expose_recall(monkeypatch: pytest.MonkeyPatch):
