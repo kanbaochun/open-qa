@@ -151,10 +151,31 @@ async def test_retain_ensures_bank_and_uses_idempotent_operation(monkeypatch: py
     region_label = next(
         label
         for label in calls[1][1]["updates"]["entity_labels"]
-        if label["key"] == "administrative_region"
+        if label["key"] == "行政区划"
     )
     assert region_label["type"] == "multi-values"
     assert {item["value"] for item in region_label["values"]} >= {"上海", "浙江"}
+    role_label = next(
+        label
+        for label in calls[1][1]["updates"]["entity_labels"]
+        if label["key"] == "用户角色"
+    )
+    assert {item["value"] for item in role_label["values"]} == {
+        "采购人",
+        "供应商",
+        "评审专家",
+    }
+    topic_label = next(
+        label
+        for label in calls[1][1]["updates"]["entity_labels"]
+        if label["key"] == "业务主题"
+    )
+    assert {item["value"] for item in topic_label["values"]} == {
+        "采购政策",
+        "文件上传",
+        "知识库",
+        "系统使用",
+    }
     assert calls[2][1]["operation_id"] == calls[3][1]["operation_id"]
     assert calls[2][1]["update_mode"] == "replace"
     assert calls[2][1]["timestamp"].isoformat() == "2026-08-04T20:00:00+08:00"
