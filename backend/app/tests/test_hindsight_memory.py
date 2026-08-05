@@ -238,7 +238,7 @@ async def test_agent_stream_hides_private_memory_tool_results(monkeypatch: pytes
     captured = {}
 
     class FakeAgent:
-        def stream(self, state, stream_mode):
+        async def astream(self, state, stream_mode):
             captured["messages"] = state["messages"]
             yield "updates", {
                 "tools": {

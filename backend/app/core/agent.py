@@ -142,7 +142,8 @@ def _compact_repeated_tool_rounds(messages: list[Any]) -> list[Any]:
 class RepeatedToolCallCompactionMiddleware(AgentMiddleware):
     """Make provider-bound model history tolerant of repeated DeepAgent tool calls."""
 
-    def wrap_model_call(self, request: ModelRequest, handler) -> ModelResponse | AIMessage:
+    @staticmethod
+    def _compact_request(request: ModelRequest) -> ModelRequest:
         compacted_messages = _compact_repeated_tool_rounds(request.messages)
         if len(compacted_messages) != len(request.messages):
             logger.info(
@@ -161,7 +162,15 @@ class RepeatedToolCallCompactionMiddleware(AgentMiddleware):
                 runtime=request.runtime,
                 model_settings=request.model_settings,
             )
+        return request
+
+    def wrap_model_call(self, request: ModelRequest, handler) -> ModelResponse | AIMessage:
+        request = self._compact_request(request)
         return handler(request)
+
+    async def awrap_model_call(self, request: ModelRequest, handler) -> ModelResponse | AIMessage:
+        request = self._compact_request(request)
+        return await handler(request)
 
 
 def format_tool_content_for_client(content) -> str:
@@ -522,8 +531,8 @@ async def stream_agent_response(
 ):
     """Stream agent responses as structured (event_type, data_dict) tuples.
 
-    Runs the synchronous LangGraph agent.stream() in a thread to avoid
-    blocking the async event loop, bridging back via an asyncio.Queue.
+    Runs LangGraph through its native asynchronous stream interface so both
+    synchronous retrieval tools and async-only tools can be invoked safely.
 
     Yields tuples of (event_type, data_dict) for: token, tool_result, done, error.
 
@@ -557,30 +566,19 @@ async def stream_agent_response(
         work_dir=work_dir,
         memory_bank_id=memory_bank_id,
     )
-    queue: asyncio.Queue = asyncio.Queue()
-
-    def _run_in_thread():
-        def emit(item):
-            loop.call_soon_threadsafe(queue.put_nowait, item)
-
-        try:
-            for mode, data in agent.stream(
-                {"messages": effective_messages, "files": agent_skill_files},
-                stream_mode=["messages", "updates"],
-            ):
-                emit(("item", mode, data))
-            emit(("done", None, None))
-        except Exception as exc:
-            emit(("error", exc, None))
-
-    loop.run_in_executor(None, _run_in_thread)
+    stream = agent.astream(
+        {"messages": effective_messages, "files": agent_skill_files},
+        stream_mode=["messages", "updates"],
+    ).__aiter__()
 
     while True:
         try:
-            kind, a, b = await asyncio.wait_for(
-                queue.get(),
+            mode, data = await asyncio.wait_for(
+                anext(stream),
                 timeout=settings.LLM_STREAM_IDLE_TIMEOUT_SECONDS,
             )
+        except StopAsyncIteration:
+            break
         except asyncio.TimeoutError:
             logger.error(
                 "Agent stream timed out after %.1f seconds without data",
@@ -588,19 +586,10 @@ async def stream_agent_response(
             )
             yield ("error", {"message": "模型服务响应超时，请稍后重试"})
             return
-
-        if kind == "done":
-            break
-
-        if kind == "error":
+        except Exception as exc:
             logger.exception("Agent stream failed")
-            yield ("error", {"message": f"服务暂时不可用，请稍后重试: {a}"})
+            yield ("error", {"message": f"服务暂时不可用，请稍后重试: {exc}"})
             return
-
-        if kind != "item":
-            continue
-
-        mode, data = a, b
 
         if mode == "updates":
             if "model" in data:
