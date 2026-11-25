@@ -10,13 +10,13 @@ class Settings(BaseSettings):
     # 大模型配置
     LLM_API_KEY: str = "2fcca1f6bb584ddc97ec4a4e15042ff1"
     LLM_BASE_URL: str = "https://ai-gateway.zcygov.cn/api/biz-ai/ai-llm/openai"
-    LLM_MODEL: str = "deepseek-v4-pro"
+    LLM_MODEL: str = "Bailian-Qwen3.7-Plus"
     LLM_TEXT_API_KEY: str = "2fcca1f6bb584ddc97ec4a4e15042ff1"
     LLM_TEXT_BASE_URL: str = "https://ai-gateway.zcygov.cn/api/biz-ai/ai-llm/openai"
-    LLM_TEXT_MODEL: str = "deepseek-v4-pro"
+    LLM_TEXT_MODEL: str = "Bailian-Qwen3.7-Plus"
     LLM_MULTIMODAL_API_KEY: str = "2fcca1f6bb584ddc97ec4a4e15042ff1"
     LLM_MULTIMODAL_BASE_URL: str = "https://ai-gateway.zcygov.cn/api/biz-ai/ai-llm/openai"
-    LLM_MULTIMODAL_MODEL: str = "qwen3.6-flash"
+    LLM_MULTIMODAL_MODEL: str = "Bailian-Qwen3.7-Plus"
     LLM_MAX_RETRIES: int = 3
     LLM_TIMEOUT_SECONDS: float = 30.0
     LLM_REWRITE_TIMEOUT_SECONDS: float = 30.0
