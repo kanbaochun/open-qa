@@ -45,9 +45,9 @@ class Settings(BaseSettings):
 
     # 向量模型配置
     # EMBEDDING_URL: str = "http://models.test.cai-inc.com/bge-m3/v1/embeddings"
-    EMBEDDING_URL: str = "https://llm-6rmmi4c7gxwie1de.cn-beijing.maas.aliyuncs.com/api/v1/embeddings"
+    EMBEDDING_URL: str = "https://llm-6rmmi4c7gxwie1de.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/embeddings"
     EMBEDDING_API_KEY: str = "sk-9d4a585383054bb2abd1c1dc24993062"
-    EMBEDDING_BASE_URL: str = "https://llm-6rmmi4c7gxwie1de.cn-beijing.maas.aliyuncs.com/api/v1"
+    EMBEDDING_BASE_URL: str = "https://llm-6rmmi4c7gxwie1de.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
     EMBEDDING_MODEL: str = "qwen3.7-text-embedding"
     EMBEDDING_DIM: int = 1024
     EMBEDDING_TIMEOUT_SECONDS: float = 30.0
