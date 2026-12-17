@@ -8,15 +8,15 @@ class Settings(BaseSettings):
         extra="ignore",
     )
     # 大模型配置
-    LLM_API_KEY: str = "2fcca1f6bb584ddc97ec4a4e15042ff1"
-    LLM_BASE_URL: str = "https://ai-gateway.zcygov.cn/api/biz-ai/ai-llm/openai"
-    LLM_MODEL: str = "deepseek-v4-pro"
-    LLM_TEXT_API_KEY: str = "2fcca1f6bb584ddc97ec4a4e15042ff1"
-    LLM_TEXT_BASE_URL: str = "https://ai-gateway.zcygov.cn/api/biz-ai/ai-llm/openai"
-    LLM_TEXT_MODEL: str = "deepseek-v4-pro"
-    LLM_MULTIMODAL_API_KEY: str = "2fcca1f6bb584ddc97ec4a4e15042ff1"
-    LLM_MULTIMODAL_BASE_URL: str = "https://ai-gateway.zcygov.cn/api/biz-ai/ai-llm/openai"
-    LLM_MULTIMODAL_MODEL: str = "qwen3.6-flash"
+    LLM_API_KEY: str = "sk-9d4a585383054bb2abd1c1dc24993062"
+    LLM_BASE_URL: str = "https://llm-6rmmi4c7gxwie1de.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+    LLM_MODEL: str = "deepseek-v4.1-flash-1214"
+    LLM_TEXT_API_KEY: str = "sk-9d4a585383054bb2abd1c1dc24993062"
+    LLM_TEXT_BASE_URL: str = "https://llm-6rmmi4c7gxwie1de.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+    LLM_TEXT_MODEL: str = "deepseek-v4.1-flash-1214"
+    LLM_MULTIMODAL_API_KEY: str = "sk-9d4a585383054bb2abd1c1dc24993062"
+    LLM_MULTIMODAL_BASE_URL: str = "https://llm-6rmmi4c7gxwie1de.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+    LLM_MULTIMODAL_MODEL: str = "deepseek-v4.1-flash-1214"
     LLM_MAX_RETRIES: int = 3
     LLM_TIMEOUT_SECONDS: float = 30.0
     LLM_REWRITE_TIMEOUT_SECONDS: float = 30.0
@@ -45,9 +45,9 @@ class Settings(BaseSettings):
 
     # 向量模型配置
     # EMBEDDING_URL: str = "http://models.test.cai-inc.com/bge-m3/v1/embeddings"
-    EMBEDDING_URL: str = "http://models.prod.cai-inc.com/bge-m3/v1/embeddings"
-    EMBEDDING_API_KEY: str = "sk-6c597b5ce8d6467d93f602629a0df845"
-    EMBEDDING_BASE_URL: str = "http://models.prod.cai-inc.com/bge-m3/v1"
+    EMBEDDING_URL: str = "https://llm-6rmmi4c7gxwie1de.cn-beijing.maas.aliyuncs.com/api/v1/embeddings"
+    EMBEDDING_API_KEY: str = "sk-9d4a585383054bb2abd1c1dc24993062"
+    EMBEDDING_BASE_URL: str = "https://llm-6rmmi4c7gxwie1de.cn-beijing.maas.aliyuncs.com/api/v1"
     EMBEDDING_MODEL: str = "bge-m3"
     EMBEDDING_DIM: int = 1024
     EMBEDDING_TIMEOUT_SECONDS: float = 30.0
