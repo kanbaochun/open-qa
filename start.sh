@@ -33,14 +33,14 @@ echo "=== Open QA 本地启动 ==="
 echo "说明: 本脚本启动 Hindsight API、Open QA 后端和前端，不启动 MinIO / PostgreSQL。"
 echo ""
 
-"$HINDSIGHT_SCRIPT" &
+bash "$HINDSIGHT_SCRIPT" &
 HINDSIGHT_PID=$!
 
 HINDSIGHT_BASE_URL="${HINDSIGHT_BASE_URL:-http://127.0.0.1:${HINDSIGHT_PORT:-8888}}" \
-    "$BACKEND_SCRIPT" &
+    bash "$BACKEND_SCRIPT" &
 BACKEND_PID=$!
 
-"$FRONTEND_SCRIPT" &
+bash "$FRONTEND_SCRIPT" &
 FRONTEND_PID=$!
 
 echo ""
