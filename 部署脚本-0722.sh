@@ -23,5 +23,5 @@ npm run dev -- --host 0.0.0.0 --port 5173
 MINIO_ENDPOINT: str = "openqa-minio:10601"
 
 #
-MINIO_PUBLIC_BASE_URL: str = "http://172.20.3.92:10601"
+MINIO_PUBLIC_BASE_URL: str = "http://172.20.3.92:1060"
 
