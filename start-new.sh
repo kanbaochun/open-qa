@@ -15,7 +15,7 @@ docker run -d \
   -e POSTGRES_DB=openqa \
   -p 5432:5432 \
   -v openqa_pgdata:/var/lib/postgresql/data \
-  docker-image.cai-inc.com/base/tools/pgvector:pg17-20260626135221238
+  postgres:18
 
  # 存储容器
 docker run -d \
@@ -26,14 +26,14 @@ docker run -d \
   -p 9000:9000 \
   -p 9001:9001 \
   -v openqa_miniodata:/data \
-  docker-image.cai-inc.com/base/minio/minio:RELEASE.2025-07-23T15-54-02Z-20260626134827606 \
+  minio:202510 \
   server /data --console-address ":9001"
 
 # 初始化存储
 docker run --rm \
   --network openqa-net \
   --entrypoint /bin/sh \
-  docker-image.cai-inc.com/base/minio/minio:RELEASE.2025-07-23T15-54-02Z-20260626134827606 \
+  minio:202510 \
   -c 'mc alias set local http://openqa-minio:9000 admin gm0Hp7RMfhxQKiYaiUFkNXd && mc mb --ignore-existing local/open-qa && mc anonymous set download local/open-qa'
 
 # 后端容器
