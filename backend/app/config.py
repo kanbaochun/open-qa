@@ -65,7 +65,7 @@ class Settings(BaseSettings):
     MINIO_FILE_PREFIX: str = "files"
     MINIO_IMAGE_PREFIX: str = "images"
     MINIO_SECURE: bool = False
-    MINIO_PUBLIC_BASE_URL: str = "http://10.200.3.128:9000"   # 外网可访问ip
+    MINIO_PUBLIC_BASE_URL: str = "http://101.201.52.136:9000"   # 外网可访问ip
     MINIO_CONNECT_TIMEOUT_SECONDS: float = 5.0
     MINIO_READ_TIMEOUT_SECONDS: float = 600.0
     MINIO_MAX_RETRIES: int = 3
