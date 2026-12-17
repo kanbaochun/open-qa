@@ -147,7 +147,7 @@ class OpenAiVlmInferenceAdapter:
                             temperature=0,
                             response_format={"type": "json_object"},
                             extra_body={
-                                "chat_template_kwargs": {"enable_thinking": False},
+                                "enable_thinking": False,
                             },
                         ),
                         timeout=self.timeout_seconds + 5,

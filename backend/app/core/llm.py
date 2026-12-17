@@ -12,6 +12,8 @@ llm_client = AsyncOpenAI(
 
 
 async def create_chat_completion_with_retry(**kwargs: Any) -> Any:
+    # 百炼 OpenAI 兼容接口要求此参数位于请求体顶层。
+    kwargs["extra_body"] = {**(kwargs.get("extra_body") or {}), "enable_thinking": False}
     last_exc: Exception | None = None
     for attempt in range(1, settings.LLM_MAX_RETRIES + 1):
         try:

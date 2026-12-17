@@ -7,10 +7,7 @@ class ThinkingOffCompletions:
 
     def create(self, *args, **kwargs):
         extra_body = kwargs.pop("extra_body", {}) or {}
-        extra_body["chat_template_kwargs"] = {
-            **extra_body.get("chat_template_kwargs", {}),
-            "enable_thinking": False,
-        }
+        extra_body["enable_thinking"] = False
         kwargs["extra_body"] = extra_body
         return self._completions.create(*args, **kwargs)
 

@@ -487,7 +487,7 @@ def create_agent(
             max_retries=settings.LLM_MAX_RETRIES,
             extra_body={
                 "top_k": 20,
-                "chat_template_kwargs": {"enable_thinking": False},
+                "enable_thinking": False,
             },
         )
 

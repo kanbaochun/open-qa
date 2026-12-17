@@ -255,7 +255,7 @@ async def extract_event_from_chunk(content: str) -> ExtractedEvent:
             timeout=settings.LLM_REWRITE_TIMEOUT_SECONDS,
             extra_body={
                 "top_k": 20,
-                "chat_template_kwargs": {"enable_thinking": False},
+                "enable_thinking": False,
             },
         )
         payload = _extract_json_object(response.choices[0].message.content or "")

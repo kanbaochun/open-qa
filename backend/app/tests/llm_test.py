@@ -13,6 +13,7 @@ completion = client.chat.completions.create(
     messages=[
         {"role": "system", "content": "You are a helpful assistant."},
         {"role": "user", "content": "你是谁？"},
-    ]
+    ],
+    extra_body={"enable_thinking": False},
 )
 print(completion.model_dump_json())

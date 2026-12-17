@@ -573,7 +573,12 @@ async def _call_auto_annotation_model(setting: AutoAnnotationSetting, prompt: st
             api_key=(setting.api_key or settings.LLM_TEXT_API_KEY or settings.LLM_API_KEY).strip(),
             base_url=(setting.api_base_url or settings.LLM_TEXT_BASE_URL or settings.LLM_BASE_URL).strip(),
         )
-        response = await client.chat.completions.create(model=model, messages=messages, stream=False)
+        response = await client.chat.completions.create(
+            model=model,
+            messages=messages,
+            stream=False,
+            extra_body={"enable_thinking": False},
+        )
     else:
         response = await create_chat_completion_with_retry(model=model, messages=messages, stream=False)
     return response.choices[0].message.content or ""

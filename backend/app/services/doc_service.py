@@ -1995,10 +1995,7 @@ class _ThinkingOffCompletions:
 
     def create(self, *args, **kwargs):
         extra_body = kwargs.pop("extra_body", {}) or {}
-        extra_body["chat_template_kwargs"] = {
-            **extra_body.get("chat_template_kwargs", {}),
-            "enable_thinking": False,
-        }
+        extra_body["enable_thinking"] = False
         kwargs["extra_body"] = extra_body
         return self._completions.create(*args, **kwargs)
 
@@ -2026,8 +2023,6 @@ def _build_markitdown_llm_client():
         timeout=settings.DOCUMENT_PARSE_TIMEOUT_SECONDS,
         max_retries=settings.LLM_MAX_RETRIES,
     )
-    if settings.DOCUMENT_PARSE_MARKITDOWN_ENABLE_THINKING:
-        return client
     return _ThinkingOffClient(client)
 
 
@@ -2623,9 +2618,7 @@ async def query_llm_for_markdown_split(messages: list[dict[str, str]]) -> str:
         stream=False,
         extra_body={
             "top_k": settings.LLM_CHUNK_TOP_K,
-            "chat_template_kwargs": {
-                "enable_thinking": settings.LLM_CHUNK_ENABLE_THINKING,
-            },
+            "enable_thinking": False,
         },
     )
     return response.choices[0].message.content or ""
@@ -2762,9 +2755,7 @@ async def query_llm_for_chunk_summary(content: str) -> str:
         stream=False,
         extra_body={
             "top_k": settings.LLM_CHUNK_TOP_K,
-            "chat_template_kwargs": {
-                "enable_thinking": settings.LLM_CHUNK_ENABLE_THINKING,
-            },
+            "enable_thinking": False,
         },
     )
     return (response.choices[0].message.content or "").strip()
