@@ -48,7 +48,7 @@ echo "=== 服务启动中 ==="
 echo "Hindsight API: http://localhost:${HINDSIGHT_PORT:-8888}"
 echo "后端: http://${BACKEND_HOST:-0.0.0.0}:${BACKEND_PORT:-8000}"
 echo "API文档: http://localhost:${BACKEND_PORT:-8000}/docs"
-if [ "${FRONTEND_HTTPS:-true}" = "true" ]; then
+if [ "${FRONTEND_HTTPS:-false}" = "true" ]; then
     echo "前端: https://localhost:${FRONTEND_PORT:-8001}"
 else
     echo "前端: http://localhost:${FRONTEND_PORT:-8001}"

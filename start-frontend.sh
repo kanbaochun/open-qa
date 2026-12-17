@@ -9,7 +9,7 @@ CERT_CRT="$CERT_DIR/localhost.crt"
 
 HOST="${FRONTEND_HOST:-0.0.0.0}"
 PORT="${FRONTEND_PORT:-8001}"
-HTTPS="${FRONTEND_HTTPS:-true}"
+HTTPS="${FRONTEND_HTTPS:-false}"
 API_PROXY_TARGET="${VITE_DEV_API_PROXY_TARGET:-http://localhost:${BACKEND_PORT:-8000}}"
 INSTALL_DEPS="${INSTALL_FRONTEND_DEPS:-auto}"
 
@@ -47,5 +47,6 @@ fi
 
 echo "启动前端: http://localhost:$PORT"
 exec env \
+    VITE_DEV_HTTPS=false \
     VITE_DEV_API_PROXY_TARGET="$API_PROXY_TARGET" \
     npm run dev -- --host "$HOST" --port "$PORT"
